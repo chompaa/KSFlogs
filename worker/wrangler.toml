@@ -14,4 +14,4 @@ bucket_name = "ksflogs-recs"
 [[d1_databases]]
 binding = "DB"
 database_name = "ksflogs"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "4cebaad3-f930-4a0e-b5cb-ae78850da0f4"
