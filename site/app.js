@@ -1,0 +1,819 @@
+{
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const C = { s1: '#338ced', s2: '#e76624', s3: '#00a888', s4: '#d28e05', s5: '#e24d8b', s6: '#0aac23', s7: '#9887ef', s8: '#eb6263', mute: '#8a8a8a', ink: '#e6e6e6', lk: '#3db0ff', gr: '#2bdd66', acc: '#ffb100' };
+const KIND_COL = ['#5f6b7c', C.s3, C.s4, C.s8, C.s2, C.s5, C.s7, C.s6];
+const RAMP = ['#0f4a96', '#1757ac', '#1b64be', '#2370cd', '#257de0', '#338ced', '#519ced', '#6aabf1', '#84b9f3', '#9dc8f7', '#b6d5f8', '#cce3fd'];
+const f0 = v => isFinite(v) ? Math.round(v).toLocaleString('en-US') : '—';
+const f1 = v => isFinite(v) ? v.toFixed(1) : '—';
+const f2 = v => isFinite(v) ? v.toFixed(2) : '—';
+const f3 = v => isFinite(v) ? v.toFixed(3) : '—';
+const pc = v => isFinite(v) ? (v * 100).toFixed(1) + '%' : '—';
+const sgn = (v, f = f1) => isFinite(v) ? (v > 0 ? '+' : '') + f(v) : '—';
+const kE = v => isFinite(v) ? (v / 1000).toLocaleString('en-US', { maximumFractionDigits: 0 }) + 'k' : '—';
+const tfmt = s => { if (!isFinite(s)) return '—'; if (s < 0) return '−' + tfmt(-s); const m = Math.floor(s / 60), r = s - m * 60; return (m ? m + ':' + (r < 10 ? '0' : '') : '') + r.toFixed(3); };
+const mmss = s => { if (s < 0) return '-' + mmss(-s); const m = Math.floor(s / 60), r = Math.floor(s - m * 60); return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r; };
+// Warcraft Logs parse colours (percentile → item quality)
+const QCOL = p => !isFinite(p) ? '#777' : p >= 100 ? '#e5cc80' : p >= 99 ? '#e268a8' : p >= 95 ? '#ff8000' : p >= 75 ? '#a335ee' : p >= 50 ? '#0070ff' : p >= 25 ? '#1eff00' : '#9d9d9d';
+const parseCell = p => isFinite(p) ? `<span class="parse" style="color:${QCOL(p)}">${Math.floor(p)}</span>` : '<span style="color:#555">–</span>';
+const KC = { W: 'W', A: 'A', S: 'S', D: 'D' };
+
+// ------------------------------------------------------------------ reference data (ksf.surf record replays)
+const MAPS = new Map(), MAPS_BY_ID = new Map();
+for (const row of (window.KSF_MAPS_RAW || '').split(';')) {
+  const p = row.split(','); if (p.length < 9) continue;
+  const m = { id: +p[0], name: p[1], linear: p[2] === '1', tier: +p[3], cps: +p[4], bonuses: +p[5], maxvel: +p[6] || 3500, completions: +p[7], wr: +p[8] };
+  MAPS.set(m.name, m); MAPS_BY_ID.set(m.id, m);
+}
+const REF = window.KSF_REF || { runs: [], recs: {}, stage: {} };
+const LOCAL_KEY = 'ksflogs:uploads';
+let LOCAL = []; try { LOCAL = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'); } catch (e) { LOCAL = []; }
+const allRefRuns = () => REF.runs.concat(LOCAL);
+$('#dbInfo').textContent = `Parses vs ${REF.runs.length.toLocaleString()} ksf.surf record replays on ${new Set(REF.runs.map(r => r.map)).size} maps` + (LOCAL.length ? ` + ${LOCAL.length} of your uploads` : '');
+
+// percentile = share of reference runs you beat (ties count half), like a WCL parse
+function pctl(val, arr, higher) {
+  if (!isFinite(val) || !arr.length) return NaN;
+  let worse = 0, eq = 0;
+  for (const v of arr) { if (!isFinite(v)) continue; if (v === val) eq++; else if (higher ? v < val : v > val) worse++; }
+  const n = arr.filter(isFinite).length; if (!n) return NaN;
+  const p = 100 * (worse + eq * 0.5) / n;
+  return worse === n ? 100 : Math.min(99.9, p);
+}
+const METRICS = [
+  { k: 'sync', n: 'Sync', hi: true, f: pc, d: 'Ticks where the mouse turned the same way as the held strafe key' },
+  { k: 'acc', n: 'Strafe accuracy', hi: true, f: pc, d: 'Ticks that gained speed vs. pressing nothing' },
+  { k: 'airEff', n: 'Air strafe efficiency', hi: true, f: pc, d: 'Speed gained from air strafing ÷ best possible' },
+  { k: 'angDev', n: 'Air angle error', hi: false, f: v => f3(v) + '°', d: 'Mean |wish angle − optimal|' },
+  { k: 'yawDev', n: 'Yaw speed match', hi: false, f: v => pc(1 - v), d: 'Median turn rate vs. the ideal atan(30/v), closeness to 100%' },
+  { k: 'impMed', n: 'Boarding angle', hi: false, f: v => f1(v) + '°', d: 'Median angle you hit each ramp at (0° = tangent)' },
+  { k: 'slamRate', n: 'Slam-free boards', hi: true, f: pc, d: 'Share of ramp boards under the slam threshold' },
+  { k: 'keepPct', n: 'Speed kept', hi: true, f: pc, d: 'Avoidable kinetic-energy loss relative to average speed' },
+  { k: 'dead', n: 'Dead air ticks', hi: false, f: f0, d: 'Airborne ticks with no movement key' }
+];
+function derive(s) {
+  return Object.assign({}, s, {
+    yawDev: isFinite(s.yaw) ? Math.abs(1 - s.yaw) : NaN,
+    slamRate: s.boards ? 1 - s.slams / s.boards : NaN,
+    keepPct: s.avg ? Math.max(0, 1 - (s.lostE * 1000) / (0.5 * s.avg * s.avg) / 20) : NaN
+  });
+}
+
+// ------------------------------------------------------------------ state
+const S = { runs: [], A: null, B: null, seg: 0, range: null, mode: 'analyze', view: 'tables', type: 'summary', cursor: 0, playing: false, mapGeo: null };
+function b64ToBuf(b64) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function guessMap(name) {
+  const fi = KSF.parseFilename(name);
+  if (fi && REF.stage[fi.mapId]) return REF.stage[fi.mapId];
+  const m = /(surf_[a-z0-9_\-]+)/i.exec(name || ''); if (m && MAPS.has(m[1].toLowerCase())) return m[1].toLowerCase();
+  try { const st = JSON.parse(localStorage.getItem('ksflogs:file:' + name) || '{}'); if (st.map) return st.map; } catch (e) { }
+  return null;
+}
+function loadRun(buf, name, meta) {
+  const rec = KSF.parse(buf, name);
+  if (rec.n < 2) throw new Error('No frames found in ' + name);
+  const mapName = (meta && meta.map) || guessMap(name);
+  const map = mapName ? MAPS.get(mapName) : null;
+  const R = KSF.analyze(rec, { linear: map ? map.linear : null, maxvel: map ? map.maxvel : 0 });
+  const sum = KSF.summarize(R);
+  const fi = rec.fileInfo || {};
+  const ref = REF.runs.find(r => r.file === name.replace(/^.*\//, '')) || null;
+  let store = {}; try { store = JSON.parse(localStorage.getItem('ksflogs:file:' + name) || '{}'); } catch (e) { }
+  const run = { buf, rec, R, sum, name, map, ref, meta: Object.assign({ player: (ref && ref.player) || store.player || 'Unknown surfer' }, meta || {}) };
+  run.parses = computeParses(run);
+  return run;
+}
+function remember(run) {
+  if (run.ref || !run.map || run.meta.sample) return;
+  const key = run.name;
+  if (LOCAL.some(r => r.file === key)) return;
+  LOCAL.push({ map: run.map.name, rank: null, player: run.meta.player, time: run.sum.ticks * 0.015, file: key, s: run.sum, local: 1 });
+  try { localStorage.setItem(LOCAL_KEY, JSON.stringify(LOCAL.slice(-400))); } catch (e) { }
+}
+function computeParses(run) {
+  const self = run.name.replace(/^.*\//, '');
+  const others = allRefRuns().filter(r => r.file !== self);
+  const sameMap = run.map ? others.filter(r => r.map === run.map.name) : [];
+  const ds = derive(run.sum);
+  // compare skill metrics against the most like-for-like pool available: same map, else similar maps, else everything
+  let pool = sameMap, poolName = run.map ? run.map.name + ' record replays' : '';
+  if (pool.length < 5 && run.map) { pool = others.filter(r => { const m = MAPS.get(r.map); return m && m.linear === run.map.linear && Math.abs(m.tier - run.map.tier) <= 1; }); poolName = `T${Math.max(1, run.map.tier - 1)}–${run.map.tier + 1} ${run.map.linear ? 'linear' : 'staged'} maps`; }
+  if (pool.length < 20) { pool = others; poolName = 'all maps'; }
+  const out = { metrics: {}, zones: [], time: null, nGlobal: pool.length, poolName, nMap: sameMap.length };
+  const dpool = pool.map(r => derive(r.s));
+  for (const m of METRICS) out.metrics[m.k] = { v: ds[m.k], p: pctl(ds[m.k], dpool.map(d => d[m.k]), m.hi) };
+  out.metrics.avg = { v: ds.avg, p: pctl(ds.avg, sameMap.map(r => r.s.avg), true) };
+  run.sum.zones.forEach((z, k) => {
+    const arr = sameMap.filter(r => r.s.zones.length === run.sum.zones.length).map(r => r.s.zones[k][0]);
+    out.zones.push({ ticks: z[0], p: pctl(z[0], arr, false), n: arr.length, best: arr.length ? Math.min(...arr) : NaN });
+  });
+  // time parse against the map's real leaderboard (top 20 from ksf.surf + completions)
+  if (run.map) {
+    const t = run.ref ? run.ref.time : run.sum.ticks * 0.015, lb = (REF.recs[run.map.name] || []).slice().sort((a, b) => a - b), comp = run.map.completions || lb.length;
+    let rank = null, p = NaN, note = '';
+    if (lb.length && t <= lb[0] + 0.0015) { rank = 1; p = 100; note = 'World record'; }
+    else if (lb.length && t <= lb[lb.length - 1] + 0.0015) { rank = 1 + lb.filter(x => x < t - 0.0015).length; p = 100 * (1 - (rank - 1) / Math.max(1, comp)); note = `#${rank} of ${comp.toLocaleString()} completions`; }
+    else if (lb.length) { p = Math.min(99.9, 100 * (1 - lb.length / Math.max(1, comp))); note = `outside the top ${lb.length}`; rank = null; out.timeUpper = true; }
+    else if (run.map.wr) { p = t <= run.map.wr + 0.0015 ? 100 : NaN; note = 'no leaderboard bundled'; }
+    out.time = { t, rank, p, note, wr: run.map.wr };
+  }
+  return out;
+}
+function addRun(run, makeActive) {
+  const i = S.runs.findIndex(r => r.name === run.name); if (i >= 0) S.runs[i] = run; else S.runs.push(run);
+  remember(run);
+  if (makeActive || !S.A) { S.A = run; S.seg = 0; S.range = null; S.cursor = run.R.startI; }
+  else if (!S.B) S.B = run;
+  renderAll();
+}
+async function handleFiles(files) {
+  const bsp = [...files].filter(f => /\.(bsp|zip|bz2)$/i.test(f.name));
+  for (const f of bsp) { try { S.mapGeo = await KSFBSP.loadMapFile(f); flash(`Loaded map geometry ${S.mapGeo.name} (${S.mapGeo.geo.tris.toLocaleString()} triangles)`); if (S.mode === 'replay') renderAll(); } catch (e) { flash(e.message, true); } }
+  const recs = [...files].filter(f => !/\.(bsp|zip|bz2)$/i.test(f.name));
+  let first = true;
+  for (const f of recs) { try { const run = loadRun(await f.arrayBuffer(), f.name); addRun(run, first); first = false; } catch (e) { flash(e.message, true); } }
+}
+$('#fileA').addEventListener('change', e => { handleFiles(e.target.files); e.target.value = ''; });
+let dragDepth = 0;
+addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('#drop').classList.add('on'); });
+addEventListener('dragleave', () => { if (--dragDepth <= 0) $('#drop').classList.remove('on'); });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; $('#drop').classList.remove('on'); handleFiles(e.dataTransfer.files); });
+function flash(msg, bad) { const el = $('#rtitle'); el.innerHTML = `<span style="color:${bad ? '#ff5a5a' : '#2bdd66'}">${esc(msg)}</span>`; setTimeout(renderTitle, 4000); }
+
+// map search (all ksf maps)
+const q = $('#q'), sugg = $('#sugg');
+q.addEventListener('input', () => {
+  const v = q.value.trim().toLowerCase(); if (v.length < 2) { sugg.style.display = 'none'; return; }
+  const hits = [...MAPS.values()].filter(m => m.name.includes(v)).sort((a, b) => b.completions - a.completions).slice(0, 14);
+  sugg.innerHTML = hits.map(m => `<div data-m="${esc(m.name)}"><span>${esc(m.name)}</span><span style="color:#888">T${m.tier} · ${m.linear ? 'linear' : 'staged'} · WR ${f3(m.wr)}</span></div>`).join('') || '<div style="color:#888">No map found</div>';
+  sugg.style.display = 'block';
+});
+sugg.addEventListener('click', e => { const d = e.target.closest('[data-m]'); if (!d) return; sugg.style.display = 'none'; q.value = ''; S.mapPage = d.dataset.m; setMode('rankings'); });
+addEventListener('click', e => { if (!e.target.closest('.srch') && !e.target.closest('#sugg')) sugg.style.display = 'none'; });
+
+// ------------------------------------------------------------------ chrome: title, fight bar, tabs
+const ICONS = {
+  analyze: '<svg viewBox="0 0 16 16"><path d="M8 3C4 3 1.5 8 1.5 8S4 13 8 13s6.5-5 6.5-5S12 3 8 3zm0 8a3 3 0 110-6 3 3 0 010 6z"/></svg>',
+  compare: '<svg viewBox="0 0 16 16"><path d="M2 2h5v12H2zM9 2h5v12H9zM3 4h3v1H3zM10 7h3v1h-3z"/></svg>',
+  rankings: '<svg viewBox="0 0 16 16"><path d="M1 3h14v2H1zM1 7h10v2H1zM1 11h6v2H1z"/></svg>',
+  replay: '<svg viewBox="0 0 16 16"><path d="M3 1h10v14l-5-3-5 3z"/></svg>',
+  tables: '<svg viewBox="0 0 16 16"><path d="M1 2h14v12H1zm1 1v3h5V3zm6 0v3h6V3zM2 7v3h5V7zm6 0v3h6V7zm-6 4v2h5v-2zm6 0v2h6v-2z"/></svg>',
+  timelines: '<svg viewBox="0 0 16 16"><path d="M8 1a7 7 0 100 14A7 7 0 008 1zm0 1.6a5.4 5.4 0 110 10.8A5.4 5.4 0 018 2.6zM7.3 4h1.4v4l3 1.8-.7 1.2L7.3 9z"/></svg>',
+  events: '<svg viewBox="0 0 16 16"><path d="M1 3h2v2H1zm4 0h10v2H5zM1 7h2v2H1zm4 0h10v2H5zm-4 4h2v2H1zm4 0h10v2H5z"/></svg>',
+  queries: '<svg viewBox="0 0 16 16"><path d="M8 1a5 5 0 00-5 5c0 4 5 9 5 9s5-5 5-9a5 5 0 00-5-5zm0 7a2 2 0 110-4 2 2 0 010 4z"/></svg>'
+};
+const MODES = [['analyze', 'Analyze'], ['compare', 'Compare'], ['rankings', 'Rankings'], ['replay', 'Replay']];
+const VIEWS = [['tables', 'Tables'], ['timelines', 'Timelines'], ['events', 'Events'], ['queries', 'Log format']];
+const TYPES = [['summary', 'Summary'], ['gained', 'Speed Gained'], ['lost', 'Speed Lost'], ['strafes', 'Strafes'], ['ramps', 'Ramps & Boarding'], ['angles', 'Strafe Angles'], ['losses', 'Losses'], ['resources', 'Resources'], ['inputs', 'Inputs']];
+$('#modeTabs').innerHTML = MODES.map(([k, l]) => `<button class="itab" data-k="${k}">${ICONS[k]}${l}</button>`).join('');
+$('#viewTabs').innerHTML = VIEWS.map(([k, l]) => `<button class="itab" data-k="${k}">${ICONS[k]}${l}</button>`).join('');
+$('#modeTabs').onclick = e => { const b = e.target.closest('.itab'); if (b) setMode(b.dataset.k); };
+$('#viewTabs').onclick = e => { const b = e.target.closest('.itab'); if (b) { S.view = b.dataset.k; if (S.mode !== 'analyze') S.mode = 'analyze'; syncHash(); renderAll(); } };
+$('#typeTabs').onclick = e => { const b = e.target.closest('.ttab'); if (b) { S.type = b.dataset.k; S.mode = 'analyze'; if (S.view !== 'tables' && S.view !== 'timelines') S.view = 'tables'; syncHash(); renderAll(); } };
+function setMode(m) { S.mode = m; syncHash(); renderAll(); }
+function syncHash() { const h = S.mode === 'analyze' ? `${S.view}-${S.type}` : S.mode; if (location.hash.slice(1) !== h) history.replaceState(null, '', '#' + h); }
+function readHash() {
+  const h = location.hash.slice(1);
+  if (MODES.some(m => m[0] === h)) { S.mode = h; return; }
+  if (h === 'maps') { S.mode = 'rankings'; return; }
+  const [v, t] = h.split('-'); if (VIEWS.some(x => x[0] === v)) { S.mode = 'analyze'; S.view = v; if (TYPES.some(x => x[0] === t)) S.type = t; }
+}
+addEventListener('hashchange', () => { readHash(); renderAll(); });
+
+function renderTitle() {
+  const A = S.A; if (!A) return;
+  const fi = A.rec.fileInfo;
+  $('#rtitle').innerHTML = `Report: <b>${esc(A.map ? A.map.name : 'Unknown map')}</b> — ${esc(A.meta.player)} · ${esc(A.name)}${fi ? ' · recorded ' + esc(fi.date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })) : ''} · ${A.rec.n.toLocaleString()} ticks` +
+    (S.runs.length > 1 ? ` · <span class="dd" id="runPick" style="color:#3db0ff">${S.runs.length} logs loaded</span>` : '');
+  const rp = $('#runPick'); if (rp) rp.onclick = () => { const i = (S.runs.indexOf(S.A) + 1) % S.runs.length; S.A = S.runs[i]; S.seg = 0; S.range = null; S.cursor = S.A.R.startI; renderAll(); };
+}
+function renderChrome() {
+  const A = S.A, R = A.R, m = A.map;
+  renderTitle();
+  const t = (R.endI - R.startI) * R.opt.dt, tp = A.parses.time;
+  const tierCol = m ? ['#9d9d9d', '#1eff00', '#1eff00', '#0070ff', '#0070ff', '#a335ee', '#a335ee', '#ff8000', '#e268a8'][m.tier] || '#fff' : '#777';
+  $('#tier').textContent = m ? 'T' + m.tier : '?'; $('#tier').style.background = `linear-gradient(135deg,${tierCol}55,#0b1626)`; $('#tier').style.borderColor = tierCol;
+  $('#mapName').textContent = (m ? m.name : 'Pick map…') + (m ? ` (${m.linear ? 'Linear' : 'Staged'})` : '');
+  $('#mapSt').innerHTML = `Completion (${tfmt(tp ? tp.t : t)}) <i>${A.rec.fileInfo ? A.rec.fileInfo.date.toLocaleDateString() : ''}</i>` + (tp && isFinite(tp.p) ? ` <span style="color:${QCOL(tp.p)};margin-left:6px">${esc(tp.note)}</span>` : '');
+  const seg = R.segments[S.seg];
+  $('#zoneName').textContent = S.range ? 'Custom range' : (seg.kind === 'run' ? (m && !m.linear ? 'All Stages' : 'All Checkpoints') : seg.name);
+  $('#zoneSub').textContent = S.range ? `${tfmt(relT(S.range[0]))} – ${tfmt(relT(S.range[1]))}` : (seg.kind === 'run' ? 'Entire Run' : tfmt((seg.b - seg.a) * R.opt.dt));
+  $('#pName').textContent = A.meta.player; $('#pName').style.color = tp && isFinite(tp.p) ? QCOL(tp.p) : '#ff7d0a';
+  $('#segRow').innerHTML = R.segments.map((s, i) => `<span data-i="${i}" class="${i === S.seg && !S.range ? 'on' : ''}">${esc(s.kind === 'run' ? 'Run' : s.name)}</span>`).join('');
+  document.querySelectorAll('#modeTabs .itab').forEach(b => b.classList.toggle('on', b.dataset.k === S.mode));
+  document.querySelectorAll('#viewTabs .itab').forEach(b => b.classList.toggle('on', S.mode === 'analyze' && b.dataset.k === S.view));
+  $('#typeTabs').innerHTML = TYPES.map(([k, l]) => `<button class="ttab ${S.mode === 'analyze' && S.type === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('');
+  $('#typeTabs').style.display = S.mode === 'analyze' && (S.view === 'tables' || S.view === 'timelines') ? '' : 'none';
+}
+$('#segRow').onclick = e => { const s = e.target.closest('[data-i]'); if (!s) return; S.seg = +s.dataset.i; S.range = null; renderAll(); };
+$('#zoneSel').onclick = () => { const R = S.A.R; S.seg = (S.seg + 1) % R.segments.length; S.range = null; renderAll(); };
+$('#boss').onclick = () => { const v = prompt2(); };
+function prompt2() { q.focus(); q.placeholder = 'Type the map this replay was run on…'; S.pickMapFor = S.A; }
+sugg.addEventListener('click', e => {
+  const d = e.target.closest('[data-m]'); if (!d || !S.pickMapFor) return;
+  const run = S.pickMapFor; S.pickMapFor = null;
+  try { localStorage.setItem('ksflogs:file:' + run.name, JSON.stringify({ map: d.dataset.m })); } catch (err) { }
+  const fresh = loadRun(run.buf, run.name, Object.assign({}, run.meta, { map: d.dataset.m }));
+  addRun(fresh, true); S.mode = 'analyze'; renderAll();
+}, true);
+function cur() { const R = S.A.R; if (S.range) return S.range; const s = R.segments[S.seg]; return [s.a, s.b]; }
+const relT = i => S.A.R.T.t[i] - S.A.R.T.t[S.A.R.startI];
+function setRange(a, b) { if (b - a < 2) return; S.range = [a, b]; renderAll(); }
+
+// ------------------------------------------------------------------ charts (navy WCL graph look)
+function niceTicks(lo, hi, n) { const span = hi - lo || 1, s0 = span / n, mag = Math.pow(10, Math.floor(Math.log10(s0))), r = s0 / mag; const st = (r < 1.5 ? 1 : r < 3 ? 2 : r < 7 ? 5 : 10) * mag, o = []; for (let v = Math.ceil(lo / st) * st; v <= hi + 1e-9; v += st) o.push(+v.toFixed(10)); return o; }
+class TimeChart {
+  constructor(el, cfg) {
+    this.el = el; this.cfg = cfg; el.classList.add('chart');
+    el.innerHTML = `<canvas></canvas><canvas style="position:absolute;inset:0"></canvas><div class="tip"></div>`;
+    [this.cv, this.ov] = el.querySelectorAll('canvas'); this.tip = el.querySelector('.tip');
+    this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(el);
+    const ov = this.ov; ov.style.touchAction = 'pan-y';
+    ov.addEventListener('pointerdown', e => { this.drag = { x0: e.offsetX, x1: e.offsetX }; ov.setPointerCapture(e.pointerId); });
+    ov.addEventListener('pointermove', e => { if (this.drag) this.drag.x1 = e.offsetX; this.hover(e.offsetX, e.offsetY); });
+    ov.addEventListener('pointerup', e => { const d = this.drag; this.drag = null; if (!d) return; if (Math.abs(d.x1 - d.x0) > 6) setRange(this.tickAt(Math.min(d.x0, d.x1)), this.tickAt(Math.max(d.x0, d.x1))); else { S.cursor = this.tickAt(d.x0); if (this.cfg.onClick) this.cfg.onClick(S.cursor); } this.overlay(null); });
+    ov.addEventListener('pointerleave', () => { if (!this.drag) { this.tip.style.display = 'none'; this.overlay(null); } });
+  }
+  tickAt(px) { const { a, b } = this.cfg, T = S.A.R.T.t; const t = this.t0 + (px - this.L) / this.W * (this.t1 - this.t0); let lo = a, hi = b; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (T[m] < t) lo = m; else hi = m; } return Math.max(a, Math.min(b, (t - T[lo] < T[hi] - t) ? lo : hi)); }
+  xOf(i) { return this.L + (S.A.R.T.t[i] - this.t0) / (this.t1 - this.t0) * this.W; }
+  yOf(v) { return this.Tp + (1 - (v - this.y0) / (this.y1 - this.y0)) * this.H; }
+  draw() {
+    const cfg = this.cfg, R = S.A.R, el = this.el, dpr = devicePixelRatio || 1, w = el.clientWidth, h = cfg.height || 200; if (!w) return;
+    for (const c of [this.cv, this.ov]) { c.width = w * dpr; c.height = h * dpr; c.style.height = h + 'px'; }
+    const g = this.cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const a = cfg.a, b = cfg.b; this.L = 44; this.Rp = 6; this.Tp = 6; this.B = 18; this.W = w - this.L - this.Rp; this.H = h - this.Tp - this.B;
+    this.t0 = R.T.t[a]; this.t1 = R.T.t[b] || this.t0 + 1;
+    let lo = Infinity, hi = -Infinity;
+    for (const s of cfg.series) for (let i = a; i <= b; i++) { const v = s.get(i); if (isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+    if (cfg.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+    if (cfg.yMin !== undefined) lo = cfg.yMin; if (cfg.yMax !== undefined) hi = cfg.yMax;
+    if (!isFinite(lo)) { lo = 0; hi = 1; } if (hi === lo) { hi += 1; lo -= 1; }
+    if (cfg.yMax === undefined) hi += (hi - lo) * .06; if (cfg.yMin === undefined && !(cfg.zero && lo === 0)) lo -= (hi - lo) * .06;
+    this.y0 = lo; this.y1 = hi;
+    g.font = '9.5px Verdana,sans-serif';
+    if (S.range && cfg.showRange !== false) { /* selected range shading like WCL */ }
+    for (const bd of (cfg.bands || [])) { if (bd.b < a || bd.a > b) continue; g.fillStyle = bd.color; const x0 = this.xOf(Math.max(a, bd.a)), x1 = this.xOf(Math.min(b, bd.b)); g.fillRect(x0, this.Tp, Math.max(1, x1 - x0), this.H); }
+    g.strokeStyle = '#1b2148'; g.fillStyle = '#c8c8c8'; g.textAlign = 'right'; g.textBaseline = 'middle'; g.lineWidth = 1;
+    for (const v of niceTicks(lo, hi, 4)) { const y = Math.round(this.yOf(v)) + .5; g.beginPath(); g.moveTo(this.L, y); g.lineTo(w - this.Rp, y); g.stroke(); g.fillText((cfg.yFmt || f0)(v), this.L - 5, y); }
+    if (cfg.yLabel) { g.save(); g.translate(9, this.Tp + this.H / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.font = 'bold 9.5px Verdana'; g.fillText(cfg.yLabel, 0, 0); g.restore(); }
+    g.textAlign = 'center'; g.textBaseline = 'top'; const base = R.T.t[R.startI];
+    for (const v of niceTicks(this.t0 - base, this.t1 - base, Math.max(2, Math.floor(this.W / 70)))) { const x = this.L + (v + base - this.t0) / (this.t1 - this.t0) * this.W; if (x < this.L - 1 || x > w - this.Rp + 1) continue; g.fillText(Math.abs(this.t1 - this.t0) < 4 ? v.toFixed(2) + 's' : mmss(v), x, h - this.B + 5); }
+    g.setLineDash([3, 3]); g.strokeStyle = '#5a6aa0'; g.textAlign = 'left';
+    for (const m of (cfg.markers || [])) { if (m.i <= a || m.i >= b) continue; const x = Math.round(this.xOf(m.i)) + .5; g.beginPath(); g.moveTo(x, this.Tp); g.lineTo(x, this.Tp + this.H); g.stroke(); if (m.label) { g.fillStyle = '#aab'; g.fillText(m.label, x + 3, this.Tp + 1); } }
+    g.setLineDash([]);
+    g.save(); g.beginPath(); g.rect(this.L, this.Tp, this.W, this.H); g.clip();
+    if (cfg.area) { const ar = cfg.area; g.fillStyle = ar.color; let seg = []; const flush = () => { if (seg.length > 1) { g.beginPath(); seg.forEach(([x, l], k) => k ? g.lineTo(x, this.yOf(l)) : g.moveTo(x, this.yOf(l))); for (let k = seg.length - 1; k >= 0; k--) g.lineTo(seg[k][0], this.yOf(seg[k][2])); g.closePath(); g.fill(); } seg = []; }; for (let i = a; i <= b; i++) { const l = ar.lo(i), hh = ar.hi(i); if (!isFinite(l) || !isFinite(hh)) { flush(); continue; } seg.push([this.xOf(i), l, hh]); } flush(); }
+    for (const s of cfg.series) {
+      g.strokeStyle = s.color; g.lineWidth = s.width || 1.5; g.globalAlpha = s.alpha || 1;
+      if (s.bars) { g.fillStyle = s.color; const y0 = this.yOf(Math.max(lo, Math.min(hi, 0))), bw = Math.max(2, s.bw || 3); for (const [i, v] of s.points()) { if (i < a || i > b || !isFinite(v)) continue; const x = this.xOf(i), y = this.yOf(v); g.fillStyle = s.colorOf ? s.colorOf(i, v) : s.color; g.fillRect(x - bw / 2, Math.min(y, y0), bw, Math.abs(y0 - y) || 1); } g.globalAlpha = 1; continue; }
+      g.beginPath(); let pen = false, lastCol = -1, mn = 0, mx = 0; const dense = (b - a) > this.W * 1.5;
+      for (let i = a; i <= b; i++) {
+        const v = s.get(i); if (!isFinite(v)) { pen = false; continue; }
+        const x = this.xOf(i), y = this.yOf(v);
+        if (dense) { const col = Math.floor(x); if (col === lastCol && pen) { if (y < mn) { mn = y; g.lineTo(x, y); } if (y > mx) { mx = y; g.lineTo(x, y); } continue; } lastCol = col; mn = mx = y; }
+        if (pen) g.lineTo(x, y); else { g.moveTo(x, y); pen = true; }
+      }
+      g.stroke();
+      if (s.fill) { g.globalAlpha = .18; g.lineTo(this.xOf(b), this.yOf(Math.max(lo, 0))); g.lineTo(this.xOf(a), this.yOf(Math.max(lo, 0))); g.fillStyle = s.color; g.fill(); }
+      g.globalAlpha = 1;
+    }
+    g.restore(); this.overlay(null);
+  }
+  overlay(hx) {
+    const g = this.ov.getContext('2d'), dpr = devicePixelRatio || 1; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, this.ov.width, this.ov.height);
+    if (this.drag && Math.abs(this.drag.x1 - this.drag.x0) > 2) { g.fillStyle = 'rgba(40,50,160,.45)'; const x = Math.min(this.drag.x0, this.drag.x1); g.fillRect(x, this.Tp, Math.abs(this.drag.x1 - this.drag.x0), this.H); }
+    if (hx != null) { g.strokeStyle = '#ddd'; g.beginPath(); g.moveTo(Math.round(hx) + .5, this.Tp); g.lineTo(Math.round(hx) + .5, this.Tp + this.H); g.stroke(); }
+  }
+  hover(px, py) {
+    if (px < this.L || px > this.L + this.W) { this.tip.style.display = 'none'; this.overlay(null); return; }
+    const i = this.tickAt(px), x = this.xOf(i); this.overlay(x);
+    let html = `<b>${tfmt(relT(i))}</b> <span style="color:#999">tick ${i} · ${KSF.KIND_NAMES[S.A.R.T.kind[i]]}</span>`;
+    for (const s of this.cfg.series) if (!s.bars) html += `<div><span class="k" style="background:${s.color}"></span>${esc(s.name)}: <b class="num">${(s.fmt || this.cfg.yFmt || f1)(s.get(i))}</b></div>`;
+    if (this.cfg.extra) html += this.cfg.extra(i);
+    this.tip.innerHTML = html; this.tip.style.display = 'block';
+    const tw = this.tip.offsetWidth; let left = px + 14; if (left + tw > this.el.clientWidth) left = px - tw - 14;
+    this.tip.style.left = Math.max(0, left) + 'px'; this.tip.style.top = Math.max(0, Math.min(py - 10, (this.cfg.height || 200) - this.tip.offsetHeight)) + 'px';
+  }
+}
+class Bars {
+  constructor(el, cfg) { this.el = el; this.cfg = cfg; el.classList.add('chart'); el.innerHTML = `<canvas></canvas><div class="tip"></div>`; this.cv = el.querySelector('canvas'); this.tip = el.querySelector('.tip'); new ResizeObserver(() => this.draw()).observe(el); this.cv.addEventListener('pointermove', e => this.hover(e.offsetX, e.offsetY)); this.cv.addEventListener('pointerleave', () => { this.tip.style.display = 'none'; }); this.cv.addEventListener('click', e => { const k = this.idx(e.offsetX); if (k >= 0 && cfg.onClick) cfg.onClick(k); }); }
+  idx(px) { const n = this.cfg.values.length; const k = Math.floor((px - this.L) / this.W * n); return k >= 0 && k < n ? k : -1; }
+  draw() {
+    const cfg = this.cfg, w = this.el.clientWidth, h = cfg.height || 170, dpr = devicePixelRatio || 1; if (!w) return;
+    this.cv.width = w * dpr; this.cv.height = h * dpr; this.cv.style.height = h + 'px';
+    const g = this.cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.L = 42; this.W = w - this.L - 6; const T = 6, H = h - T - 20;
+    const vals = cfg.values; let lo = Math.min(0, ...vals.filter(isFinite)), hi = Math.max(0, ...vals.filter(isFinite)); if (cfg.yMax !== undefined) hi = cfg.yMax; if (cfg.yMin !== undefined) lo = cfg.yMin; if (hi === lo) hi = lo + 1;
+    const yOf = v => T + (1 - (v - lo) / (hi - lo)) * H;
+    g.font = '9.5px Verdana'; g.strokeStyle = '#1b2148'; g.fillStyle = '#c8c8c8'; g.textAlign = 'right'; g.textBaseline = 'middle';
+    for (const v of niceTicks(lo, hi, 4)) { const y = Math.round(yOf(v)) + .5; g.beginPath(); g.moveTo(this.L, y); g.lineTo(w - 6, y); g.stroke(); g.fillText((cfg.yFmt || f0)(v), this.L - 5, y); }
+    const n = vals.length, bw = this.W / n, gap = n > 60 ? 0 : 2;
+    for (let k = 0; k < n; k++) { const v = vals[k]; if (!isFinite(v)) continue; const y = yOf(Math.max(lo, Math.min(hi, v))), y0 = yOf(0); g.fillStyle = cfg.color ? cfg.color(k, v) : '#3ecf5e'; g.fillRect(this.L + k * bw + gap / 2, Math.min(y, y0), Math.max(1, bw - gap), Math.max(1, Math.abs(y0 - y))); }
+    g.fillStyle = '#c8c8c8'; g.textAlign = 'center'; g.textBaseline = 'top';
+    const step = Math.ceil(n / Math.max(2, Math.floor(this.W / 55)));
+    for (let k = 0; k < n; k += step) g.fillText(cfg.labels[k], this.L + (k + .5) * bw, h - 15);
+    if (cfg.vline !== undefined) { const x = this.L + cfg.vline * bw; g.strokeStyle = '#fff'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, T); g.lineTo(x, T + H); g.stroke(); g.setLineDash([]); }
+  }
+  hover(px, py) { const k = this.idx(px); if (k < 0) { this.tip.style.display = 'none'; return; } this.tip.innerHTML = this.cfg.tip(k); this.tip.style.display = 'block'; const tw = this.tip.offsetWidth; let l = px + 12; if (l + tw > this.el.clientWidth) l = px - tw - 12; this.tip.style.left = Math.max(0, l) + 'px'; this.tip.style.top = Math.max(0, py - 30) + 'px'; }
+}
+
+// ------------------------------------------------------------------ helpers
+let mounts = [];
+const mount = (id, fn) => { mounts.push([id, fn]); return `<div id="${id}"></div>`; };
+function flushMounts() { const m = mounts; mounts = []; for (const [id, fn] of m) { const el = document.getElementById(id); if (el) fn(el); } }
+const panel = (title, sub, body) => `<div class="panel"><h3>${title}${sub ? `<small>${sub}</small>` : ''}</h3><div class="pb">${body}</div></div>`;
+const legend = items => `<div class="legend">${items.map(([n, c]) => `<span><i style="background:${c}"></i>${n}</span>`).join('')}</div>`;
+function zoneMarkers() { const R = S.A.R; return R.stages.map(s => ({ i: s.a, label: s.name.split(' → ')[0] })).concat([{ i: R.endI, label: 'End' }]); }
+function rampBands(alpha = .16) { return S.A.R.ramps.map(r => ({ a: r.a, b: r.b, color: r.slam ? `rgba(235,98,99,${alpha + .1})` : `rgba(0,168,136,${alpha})` })); }
+function barCell(v, max, col, label) { const w = max > 0 ? Math.max(0, Math.min(100, Math.abs(v) / max * 100)) : 0; return `<div class="bar"><span style="width:${w}%;background:${col}"></span><em class="num">${label}</em></div>`; }
+function sortable(tableEl, rows, cols, onRow) {
+  let key = null, dir = -1;
+  const paint = () => {
+    const rs = rows.slice(); if (key !== null) rs.sort((p, q2) => { const x = cols[key].v(p), y = cols[key].v(q2); return ((isFinite(x) ? x : -1e18) - (isFinite(y) ? y : -1e18)) * dir; });
+    tableEl.innerHTML = `<thead><tr>${cols.map((c, k) => `<th class="${c.r ? 'r' : ''}" data-k="${k}" title="${esc(c.t || '')}">${c.h}${key === k ? (dir < 0 ? ' ▾' : ' ▴') : ''}</th>`).join('')}</tr></thead><tbody>${rs.map(r => `<tr class="hl" data-n="${rows.indexOf(r)}">${cols.map(c => `<td class="${c.r ? 'r num' : ''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody>`;
+  };
+  tableEl.addEventListener('click', e => { const th = e.target.closest('th'); if (th) { const k = +th.dataset.k; if (key === k) dir = -dir; else { key = k; dir = -1; } paint(); return; } const tr = e.target.closest('tr[data-n]'); if (tr && onRow) onRow(rows[+tr.dataset.n]); });
+  paint();
+}
+const ic = (t, bg) => `<span class="ic" style="${bg ? 'background:' + bg : ''}">${t}</span>`;
+
+// ------------------------------------------------------------------ graph panel (top of every Tables view)
+function graphPanel(cfg) {
+  const id = 'gp' + Math.random().toString(36).slice(2, 7);
+  return `<div class="gpanel"><div class="gh"><span class="dd">Ignore Ticks After Finish</span><span class="sp"></span>${S.range ? `<span>Range ${tfmt(relT(S.range[0]))} – ${tfmt(relT(S.range[1]))}</span><span class="dd" id="clr" style="color:#3db0ff">Clear</span>` : '<span style="color:#9aa">Drag across the graph to select a time range</span>'}</div>${cfg.legend ? legend(cfg.legend) : ''}<div class="gb">${mount(id, el => new TimeChart(el, cfg))}</div></div>`;
+}
+document.addEventListener('click', e => { if (e.target.id === 'clr') { S.range = null; renderAll(); } });
+
+// ------------------------------------------------------------------ render
+function renderAll() {
+  if (!S.A) return;
+  readHashOnce();
+  renderChrome();
+  const el = $('#content'); mounts = [];
+  stopReplay();
+  let html = '';
+  try {
+    if (S.mode === 'rankings') html = V.rankings();
+    else if (S.mode === 'compare') html = V.compare();
+    else if (S.mode === 'replay') html = V.replay();
+    else if (S.view === 'timelines') html = V.timelines();
+    else if (S.view === 'events') html = V.events();
+    else if (S.view === 'queries') html = V.format();
+    else html = (V[S.type] || V.summary)();
+  } catch (err) { console.error(err); html = panel('Error', '', esc(err.stack || err.message)); }
+  $('#filters').innerHTML = filterRow();
+  el.innerHTML = html; flushMounts();
+}
+let hashRead = false; function readHashOnce() { if (!hashRead) { hashRead = true; readHash(); } }
+function filterRow() {
+  if (S.mode !== 'analyze') return '';
+  const R = S.A.R;
+  return `<span class="dd">${S.A.map && !S.A.map.linear ? 'All Stages' : 'All Checkpoints'}</span><span class="dd">All Surfaces</span><span class="sp"></span>` +
+    ['Air', 'Ramp', 'Ground'].map(k => `<span class="lnk">${k}</span>`).join('') + `<span class="lnk on dd">Cast By Key</span>`;
+}
+
+const V = {};
+// ---------- Summary
+V.summary = () => {
+  const A = S.A, R = A.R, T = R.T, [a, b] = cur(), s = R.stats(a, b), P = A.parses, bud = s.budget;
+  const gains = [['Gravity (height → speed)', bud.gravity, C.s1, 'GRV'], ['Air strafing', bud.airGain, '#3ecf5e', 'AIR'], ['Ramp strafing', bud.rampGain, C.s3, 'RMP'], ['Boosters / pushes', bud.push, C.s7, 'PSH']].filter(x => x[1] > 0);
+  const spent = [['Boarding ramps (clean)', bud.boarding, C.s3, 'BRD'], ['Riding ramps (surface clip)', bud.riding, C.s3, 'RID'], ['Steering into ramps', bud.steer, C.s4, 'STR'], ['sv_maxvelocity cap (' + R.maxvel + '/axis)', bud.cap, '#777', 'CAP'], ['Teleports', bud.teleport, C.s7, 'TP']].filter(x => Math.abs(x[1]) > 1);
+  const lost = [['Ramp seams & multi-plane hits', bud.seam, C.s5, 'SEM'], ['Slammed boards', bud.slam, C.s8, 'SLM'], ['Air strafe errors', bud.airErr, C.s2, 'AIR'], ['Ramp strafe errors', bud.rampErr, C.s3, 'RMP'], ['Walls & ceilings', bud.wall, C.s8, 'WAL'], ['Landings', bud.floor, C.s2, 'LND'], ['Ground friction', bud.ground, C.s4, 'GND']].filter(x => x[1] < -1);
+  const table = (rows, sign) => { const sum = rows.reduce((p, x) => p + Math.abs(x[1]), 0) || 1, mx = Math.max(1, ...rows.map(x => Math.abs(x[1]))); return `<table><thead><tr><th>Name</th><th>Amount</th><th class="r">%</th></tr></thead><tbody>${rows.map(([n, v, c, t]) => `<tr><td>${ic(t)}<span class="ab">${n}</span></td><td style="width:58%">${barCell(v, mx, c, (v > 0 ? '+' : '') + kE(v))}</td><td class="r num">${pc(Math.abs(v) / sum)}</td></tr>`).join('') || '<tr><td colspan=3 style="color:#777">None</td></tr>'}</tbody></table>`; };
+  const pm = P.metrics, tp = P.time;
+  const kp = (l, v, d, p) => `<div><div class="l">${l}</div><div class="v num" style="color:${isFinite(p) ? QCOL(p) : '#fff'}">${v}</div><div class="d">${d}${isFinite(p) ? ` · parse ${Math.floor(p)}` : ''}</div></div>`;
+  return graphPanel({ a, b, height: 190, yLabel: 'Speed (u/s)', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal speed', C.s1], ['3D speed', C.s2], ['Ramp contact', 'rgba(0,168,136,.6)'], ['Slammed board', 'rgba(235,98,99,.7)']], series: [{ name: '3D speed', color: C.s2, get: i => T.spd3[i], width: 1.2 }, { name: 'Horizontal', color: C.s1, get: i => T.spd[i], fill: true }] }) +
+  `<div class="kp">
+    ${kp('Time', tfmt(s.time), tp && tp.note ? esc(tp.note) : `${s.ticks} ticks`, S.range || R.segments[S.seg].kind !== 'run' ? NaN : tp && tp.p)}
+    ${kp('Avg speed', f0(s.avgSpd), `u/s · ${f1(s.avgSpd * .015)} units/tick`, pm.avg.p)}
+    ${kp('Sync', pc(s.sync), 'mouse with key', pm.sync.p)}
+    ${kp('Strafe accuracy', pc(s.accuracy), 'gaining ticks', pm.acc.p)}
+    ${kp('Air strafe eff.', pc(s.airEff), `${sgn(s.airGainV)} / ${f1(s.airOptV)} u/s`, pm.airEff.p)}
+    ${kp('Air angle error', f3(s.angDev) + '°', `${pc(s.overPct)} over-turned`, pm.angDev.p)}
+    ${kp('Boarding angle', f1(A.sum.impMed) + '°', `${A.sum.boards} boards · ${A.sum.slams} slams`, pm.impMed.p)}
+    ${kp('Top speed', f0(s.maxSpd3), `3D · map maxvel ${R.maxvel}/axis`, NaN)}
+  </div>
+  <div class="grid3">
+    ${panel('Speed Gained', 'kinetic energy ½v² added', table(gains))}
+    ${panel('Speed Spent', 'unavoidable: boarding, riding, cap', table(spent))}
+    ${panel('Speed Lost', 'avoidable: seams, slams, errors, walls', table(lost))}
+  </div>
+  ${panel(A.map && !A.map.linear ? 'Stages' : 'Checkpoints', `split parses vs ${P.nMap} ${A.map ? esc(A.map.name) : ''} record replays`, '<div class="scroll"><table id="t-z"></table></div>')}
+  <div class="grid2">
+    ${panel('Deaths', 'biggest avoidable speed losses', '<table id="t-d"></table>')}
+    ${panel('Parses', `vs ${P.nGlobal} record replays (${esc(P.poolName)})`, '<table id="t-p"></table>')}
+  </div>` + mount('m-sum', () => {
+    const zrows = R.stages.map((z, k) => Object.assign({ z, k }, R.stats(z.a, z.b), { pz: P.zones[k] || {} }));
+    sortable($('#t-z'), zrows, [
+      { h: 'Zone', f: r => `${ic(A.map && !A.map.linear ? 'S' + r.z.index : 'CP')}<span class="ab">${esc(r.z.name)}</span>`, v: r => r.k },
+      { h: 'Parse', r: 1, f: r => parseCell(r.pz.p), v: r => r.pz.p }, { h: 'Time', r: 1, f: r => tfmt(r.time), v: r => r.time },
+      { h: 'Best ref', r: 1, f: r => isFinite(r.pz.best) ? tfmt(r.pz.best * .015) : '—', v: r => r.pz.best },
+      { h: 'Entry u/s', r: 1, f: r => f0(r.v0), v: r => r.v0 }, { h: 'Exit u/s', r: 1, f: r => f0(r.v1), v: r => r.v1 },
+      { h: 'Sync', r: 1, f: r => pc(r.sync), v: r => r.sync }, { h: 'Accuracy', r: 1, f: r => pc(r.accuracy), v: r => r.accuracy }, { h: 'Losses', r: 1, f: r => r.losses.length, v: r => r.losses.length }
+    ], r => { S.seg = R.segments.findIndex(x => x.a === r.z.a && x.b === r.z.b); S.range = null; renderAll(); });
+    const deaths = s.losses.slice().sort((p, q2) => (q2.v0 - q2.v1) - (p.v0 - p.v1)).slice(0, 8);
+    sortable($('#t-d'), deaths, [{ h: 'Name', f: r => `${ic('✖', '#5a1c1c')}<span class="ab">${esc(r.kind)}</span>`, v: () => 0 }, { h: 'Time', r: 1, f: r => mmss(relT(r.i)) + '.' + String(Math.floor((relT(r.i) % 1) * 1000)).padStart(3, '0'), v: r => r.i }, { h: 'Speed', r: 1, f: r => f0(r.v0) + ' → ' + f0(r.v1), v: r => r.v1 }, { h: 'Δ', r: 1, f: r => `<span class="${r.v1 < r.v0 ? 'neg' : 'pos'}">${sgn(r.v1 - r.v0, f0)}</span>`, v: r => r.v1 - r.v0 }], r => { S.cursor = r.i; setMode('replay'); });
+    const prow = METRICS.map(m => ({ m, x: P.metrics[m.k] }));
+    sortable($('#t-p'), prow, [{ h: 'Metric', f: r => `<span title="${esc(r.m.d)}">${r.m.n}</span>`, v: () => 0 }, { h: 'Parse', r: 1, f: r => parseCell(r.x.p), v: r => r.x.p }, { h: 'Value', r: 1, f: r => r.m.f(r.x.v), v: r => r.x.v }]);
+  });
+};
+// ---------- Speed gained / lost (Damage Done / Damage Taken)
+function perSecond(fn) { const R = S.A.R, [a, b] = cur(), pts = []; let acc = 0, i0 = a; for (let i = a + 1; i <= b; i++) { acc += fn(i); if (i - i0 >= 33 || i === b) { pts.push([(i0 + i) >> 1, acc / ((i - i0) * .015) / 1000]); acc = 0; i0 = i; } } return pts; }
+V.gained = () => {
+  const R = S.A.R, T = R.T, F = R.rec.frames, [a, b] = cur(), s = R.stats(a, b), bud = s.budget;
+  const rows = [
+    { n: 'Gravity (height → speed)', t: 'GRV', v: bud.gravity, c: C.s1, d: 'Potential energy converted as you drop' },
+    { n: 'Air strafing (gains)', t: 'AIR', v: bud.airGain, c: '#3ecf5e', d: 'AirAccelerate adding speed in free air' },
+    { n: 'Ramp strafing (gains)', t: 'RMP', v: bud.rampGain, c: C.s3, d: 'Strafing that added speed through the ramp clip' },
+    { n: 'Boosters / pushes', t: 'PSH', v: bud.push, c: C.s7, d: 'trigger_push, boosters, base velocity' }
+  ].filter(r => r.v > 0);
+  const sum = rows.reduce((p, r) => p + r.v, 0), mx = Math.max(1, ...rows.map(r => r.v));
+  return graphPanel({ a, b, height: 170, yLabel: 'k u²/s² per s', zero: true, markers: zoneMarkers(), legend: [['Gravity', C.s1], ['Strafing', '#3ecf5e']], series: [{ name: 'Gravity', color: C.s1, bars: true, bw: 5, points: () => perSecond(i => -R.opt.gravity * (F.z[i] - F.z[i - 1])), get: () => NaN }, { name: 'Strafing', color: '#3ecf5e', bars: true, bw: 3, points: () => perSecond(i => T.kind[i] === 0 ? Math.max(0, T.dEacc[i]) : (T.kind[i] === 1 && !isNaN(T.eff[i]) ? Math.max(0, T.act[i]) : 0)), get: () => NaN }] }) +
+    panel('Speed Gained', `${kE(sum)} kinetic energy added · ${tfmt(s.time)}`, `<table><thead><tr><th>Name</th><th>Amount</th><th class="r">Per second</th><th class="r">%</th></tr></thead><tbody>${rows.map(r => `<tr><td title="${esc(r.d)}">${ic(r.t)}<span class="ab">${r.n}</span></td><td style="width:55%">${barCell(r.v, mx, r.c, kE(r.v) + ' · ' + pc(r.v / sum))}</td><td class="r num">${kE(r.v / Math.max(.015, s.time))}</td><td class="r num">${pc(r.v / sum)}</td></tr>`).join('')}</tbody></table><div class="note">Energy is ½v² (u²/s²). Speed itself isn't additive across sources, energy is — a 3500/axis maxvel cap lets you hold √2·3500 ≈ 4950 u/s horizontally, so caps are booked as energy too, never as speed loss.</div>`);
+};
+V.lost = () => {
+  const R = S.A.R, T = R.T, [a, b] = cur(), s = R.stats(a, b), bud = s.budget;
+  const rows = [
+    { n: 'Ramp seams & multi-plane hits', t: 'SEM', v: bud.seam, c: C.s5, d: 'Bumps where two brushes meet (rampbug family)', cls: 'lost' },
+    { n: 'Slammed boards (excess)', t: 'SLM', v: bud.slam, c: C.s8, d: `Board energy beyond a clean ≤${R.opt.slamDeg}° landing`, cls: 'lost' },
+    { n: 'Air strafe errors', t: 'AIR', v: bud.airErr, c: C.s2, d: 'Ticks where the wish angle was outside the gain window', cls: 'lost' },
+    { n: 'Ramp strafe errors', t: 'RMP', v: bud.rampErr, c: C.s3, d: 'Input that cost energy through the clip', cls: 'lost' },
+    { n: 'Walls & ceilings', t: 'WAL', v: bud.wall, c: C.s8, cls: 'lost' }, { n: 'Landings', t: 'LND', v: bud.floor, c: C.s2, cls: 'lost' }, { n: 'Ground friction', t: 'GND', v: bud.ground, c: C.s4, cls: 'lost' },
+    { n: 'Boarding ramps (clean, required)', t: 'BRD', v: bud.boarding, c: '#3a6b62', cls: 'spent' }, { n: 'Riding ramps (surface clip)', t: 'RID', v: bud.riding, c: '#3a6b62', cls: 'spent' },
+    { n: 'Steering into ramps', t: 'STR', v: bud.steer, c: '#7a6420', cls: 'spent' }, { n: `sv_maxvelocity cap (${R.maxvel}/axis)`, t: 'CAP', v: bud.cap, c: '#555', cls: 'spent' }, { n: 'Teleports', t: 'TP', v: bud.teleport, c: '#555', cls: 'spent' }
+  ].filter(r => r.v < -1);
+  const mx = Math.max(1, ...rows.map(r => -r.v)), lostSum = rows.filter(r => r.cls === 'lost').reduce((p, r) => p - r.v, 0);
+  return graphPanel({ a, b, height: 170, yLabel: 'k u²/s² per s', zero: true, markers: zoneMarkers(), legend: [['Avoidable loss', C.s8]], series: [{ name: 'Loss', color: C.s8, bars: true, bw: 4, points: () => perSecond(i => { const k = T.kind[i]; if (k === 0) return Math.min(0, T.dEacc[i]); if (k === 5 && T.sub[i] !== 2) return Math.min(0, T.dEtot[i]); if (k === 1 && T.board[i]) return -T.slamE[i]; if (k === 3 || k === 4 || k === 7) return T.dEclip[i]; return 0; }), get: () => NaN }] }) +
+    panel('Speed Lost', `${kE(lostSum)} avoidable · spent items are required to surf and are not counted against you`, `<table><thead><tr><th>Name</th><th>Type</th><th>Amount</th><th class="r">Speed equiv.</th></tr></thead><tbody>${rows.map(r => `<tr><td title="${esc(r.d || '')}">${ic(r.t)}<span class="ab">${r.n}</span></td><td style="color:${r.cls === 'lost' ? '#ff6b6b' : '#8aa'}">${r.cls === 'lost' ? 'Avoidable' : 'Required'}</td><td style="width:50%">${barCell(-r.v, mx, r.c, kE(r.v))}</td><td class="r num">${f0(-r.v / Math.max(1, s.avgSpd))} u/s</td></tr>`).join('')}</tbody></table><div class="note">“Speed equiv.” = energy ÷ your average speed: roughly how many u/s that energy is worth at your pace.</div>`);
+};
+// ---------- Strafes (Casts)
+V.strafes = () => {
+  const R = S.A.R, [a, b] = cur(), st = R.stats(a, b), list = st.strafes;
+  const gpts = () => list.map(x => [x.a, isFinite(x.eff) ? Math.max(-1, x.eff) * 100 : NaN]);
+  return graphPanel({ a, b, height: 160, yLabel: 'Strafe eff. %', yMin: -100, yMax: 100, yFmt: v => v + '%', markers: zoneMarkers(), legend: [['Each bar = one strafe (key press), coloured by efficiency', '#3ecf5e']], series: [{ name: 'Strafe eff', color: '#3ecf5e', bars: true, bw: 5, points: gpts, colorOf: (i, v) => QCOL(v), get: () => NaN }] }) +
+    panel('Strafes', `${list.length} strafes · ${f1(list.length / Math.max(.015, st.time))}/s · click a row to zoom`, '<div class="scroll"><table id="t-s"></table></div>') + mount('m-s', () => sortable($('#t-s'), list, [
+      { h: 'Name', f: r => `${ic(r.dir < 0 ? 'A' : 'D', r.dir < 0 ? '#1d4f7a' : '#7a4a1d')}<span class="ab">Strafe ${r.dir < 0 ? 'left (A)' : 'right (D)'} #${r.id}</span>`, v: r => r.id },
+      { h: 'Time', r: 1, f: r => tfmt(relT(r.a)), v: r => r.a }, { h: 'Ticks', r: 1, f: r => r.ticks, v: r => r.ticks },
+      { h: 'Speed', r: 1, f: r => f0(r.v0) + ' → ' + f0(r.v1), v: r => r.v1 }, { h: 'Δ', r: 1, f: r => `<span class="${r.gain < 0 ? 'neg' : 'pos'}">${sgn(r.gain)}</span>`, v: r => r.gain },
+      { h: 'Gain / best', r: 1, f: r => `${sgn(r.gainV, f2)} / ${f2(r.optV)}`, v: r => r.gainV },
+      { h: 'Eff.', r: 1, f: r => `<span style="color:${QCOL(r.eff * 100)}">${isFinite(r.eff) && r.eff < -1 ? '&lt;−100%' : pc(r.eff)}</span>`, v: r => r.eff },
+      { h: 'Sync', r: 1, f: r => pc(r.sync), v: r => r.sync }, { h: 'Accuracy', r: 1, f: r => pc(r.accuracy), v: r => r.accuracy },
+      { h: 'Angle err', r: 1, f: r => f2(r.angDev) + '°', v: r => r.angDev }, { h: 'Yaw spd', r: 1, f: r => pc(r.yawRatio), v: r => r.yawRatio },
+      { h: 'Turn', r: 1, f: r => f1(Math.abs(r.turn)) + '°', v: r => Math.abs(r.turn) }, { h: 'Mouse', r: 1, f: r => f0(r.mouse), v: r => r.mouse }, { h: 'On ramp', r: 1, f: r => pc(r.rampPct), v: r => r.rampPct }
+    ], r => setRange(Math.max(0, r.a - 10), Math.min(R.rec.n - 1, r.b + 10))));
+};
+// ---------- Ramps & boarding
+V.ramps = () => {
+  const R = S.A.R, [a, b] = cur(), list = R.ramps.filter(r => r.a >= a && r.b <= b), boards = list.filter(r => !r.reboard);
+  const imp = boards.map(r => r.impact);
+  const hist = new Array(21).fill(0); imp.forEach(v => hist[Math.min(20, Math.floor(v))]++);
+  return graphPanel({ a, b, height: 170, yLabel: '3D speed', markers: zoneMarkers(), bands: rampBands(.22), legend: [['3D speed', C.s2], ['Ramp contact (clean board)', 'rgba(0,168,136,.7)'], ['Slammed board', 'rgba(235,98,99,.8)']], series: [{ name: '3D speed', color: C.s2, get: i => R.T.spd3[i] }] }) +
+    `<div class="grid2">${panel('Approach vs. ramp angle', 'each new ramp: the angle you were falling at vs. the ramp’s own slope along your heading', mount('c-r1', el => new Bars(el, { height: 190, values: boards.map(r => r.approachPitch - r.surfacePitch), labels: boards.map(r => '#' + r.id), yFmt: v => v + '°', color: (k, v) => boards[k].slam ? C.s8 : Math.abs(v) < 4 ? '#3ecf5e' : C.s4, tip: k => { const r = boards[k]; return `<b>Ramp #${r.id}</b> slope ${f1(r.slope)}°<br>you fell at ${f1(r.approachPitch)}° · ramp drops ${f1(r.surfacePitch)}° along your heading<br>impact ${f2(r.impact)}° · board cost ${f1(r.boardV)} u/s${r.slam ? ' · <span style="color:#ff6b6b">SLAM</span>' : ''}`; }, onClick: k => setRange(Math.max(0, boards[k].a - 30), boards[k].b + 10) })))}
+    ${panel('Impact angle distribution', `angle between your velocity and the ramp surface on contact · slam threshold ${R.opt.slamDeg}°`, mount('c-r2', el => new Bars(el, { height: 190, values: hist, labels: hist.map((_, k) => k === 20 ? '20+' : k + '°'), vline: R.opt.slamDeg, color: k => k >= R.opt.slamDeg ? C.s8 : '#3ecf5e', tip: k => `${k}–${k + 1}°: ${hist[k]} boards` })))}</div>` +
+    panel('Ramps', `${list.length} contact sessions · ${boards.length} boards · ${boards.filter(r => r.slam).length} slams · slope from the surface normal recovered off ClipVelocity each tick`, '<div class="scroll"><table id="t-r"></table></div>') + mount('m-r', () => sortable($('#t-r'), list, [
+      { h: 'Name', f: r => `${ic(r.reboard ? 'RE' : 'BD', r.slam ? '#6a1f1f' : '#1f5a4f')}<span class="ab">Ramp #${r.id}${r.reboard ? ' (next face)' : ''}</span>`, v: r => r.id },
+      { h: 'Time', r: 1, f: r => tfmt(relT(r.a)), v: r => r.a }, { h: 'Ticks', r: 1, f: r => r.ticks, v: r => r.ticks }, { h: 'Slope', r: 1, f: r => f1(r.slope) + '°', v: r => r.slope },
+      { h: 'Approach', r: 1, t: 'Velocity descent angle at contact', f: r => f1(r.approachPitch) + '°', v: r => r.approachPitch },
+      { h: 'Ramp along heading', r: 1, t: 'How steeply the ramp drops along your travel direction', f: r => f1(r.surfacePitch) + '°', v: r => r.surfacePitch },
+      { h: 'Impact', r: 1, f: r => `<span style="color:${r.slam ? '#ff6b6b' : r.impact < 3 ? '#3ecf5e' : '#ddd'}">${f2(r.impact)}°</span>`, v: r => r.impact },
+      { h: 'Heading', r: 1, t: '90° = riding along the ramp, 0° = straight into it', f: r => f0(r.headingVsFall) + '°', v: r => r.headingVsFall },
+      { h: 'Board cost', r: 1, f: r => f1(r.boardV) + ' u/s', v: r => r.boardV },
+      { h: 'Entry → exit', r: 1, f: r => f0(r.v0) + ' → ' + f0(r.v1), v: r => r.v1 - r.v0 }, { h: 'Δ', r: 1, f: r => `<span class="${r.v1 < r.v0 ? 'neg' : 'pos'}">${sgn(r.v1 - r.v0, f0)}</span>`, v: r => r.v1 - r.v0 },
+      { h: 'Sync', r: 1, f: r => pc(r.sync), v: r => r.sync }, { h: 'Steer cost', r: 1, f: r => f2(r.steerV) + ' u/s', v: r => r.steerV }
+    ], r => setRange(Math.max(0, r.a - 30), Math.min(R.rec.n - 1, r.b + 10))));
+};
+// ---------- Angles
+V.angles = () => {
+  const R = S.A.R, T = R.T, F = R.rec.frames, [a, b] = cur(), st = R.stats(a, b), uy = R.yawUnit;
+  const win = i => T.kind[i] === 0 && isFinite(T.ang[i]) ? Math.asin(Math.min(1, 30 / Math.max(30, Math.hypot(F.vx[i - 1], F.vy[i - 1])))) * 180 / Math.PI : NaN;
+  const bins = new Array(61).fill(0); let nb = 0; for (let i = a + 1; i <= b; i++) if (T.kind[i] === 0 && isFinite(T.angDev[i])) { bins[Math.max(0, Math.min(60, Math.round(T.angDev[i] / .1) + 30))]++; nb++; }
+  return graphPanel({ a, b, height: 210, yLabel: 'Angle error', markers: zoneMarkers(), yMin: -2, yMax: 2, yFmt: v => v.toFixed(1) + '°', area: { lo: i => -win(i), hi: win, color: 'rgba(43,221,102,.22)' }, legend: [['Angle error vs optimal (air 90°, ramps solved through the clip)', C.s2], ['Gain window ±asin(30/v)', 'rgba(43,221,102,.7)']], series: [{ name: 'Angle error', color: C.s2, get: i => T.angDev[i], width: 1.2, fmt: v => f3(v) + '°' }], extra: i => `<div style="color:#aaa">angle ${f3(T.ang[i])}° · optimal ${f3(T.angOpt[i])}° · gain ${sgn(T.gainV[i], f3)} / ${f3(T.optV[i])} u/s</div>` }) +
+    `<div class="grid2">${panel('Yaw speed vs. ideal', 'turn rate per tick against atan(30/v), the rate that holds exactly 90°', mount('c-a2', el => new TimeChart(el, { a, b, height: 200, yMin: 0, yFmt: v => v.toFixed(2) + '°', series: [{ name: 'Ideal', color: '#3ecf5e', get: i => T.kind[i] === 0 ? T.idealDyaw[i] : NaN, fmt: v => f3(v) + '°' }, { name: 'Yours', color: C.s2, get: i => T.smE[i] !== 0 && T.kind[i] !== 2 ? Math.abs(T.dyaw[i]) : NaN, width: 1.1, fmt: v => f3(v) + '°' }], extra: i => uy ? `<div style="color:#aaa">${f0(Math.abs(T.mouse[i]))} counts moved · ${f0(T.idealDyaw[i] / uy)} needed</div>` : '' })) + legend([['Ideal |Δyaw|', '#3ecf5e'], ['Your |Δyaw|', C.s2]]))}
+    ${panel('Angle error distribution', `${nb} air ticks · 0.1° bins · mean |err| ${f3(st.angDev)}° · ${pc(st.overPct)} over-turned`, mount('c-a3', el => new Bars(el, { height: 200, values: bins, labels: bins.map((_, k) => ((k - 30) / 10).toFixed(1)), vline: 30.5, color: k => Math.abs(k - 30) <= 2 ? '#3ecf5e' : k > 30 ? C.s2 : C.s1, tip: k => `${((k - 30) / 10).toFixed(1)}°: ${bins[k]} ticks` })))}</div>` +
+    panel('How “optimal” is defined', '', `<div style="max-width:900px;line-height:1.6">CS:S <code>CGameMovement::AirAccelerate</code>: addspeed = min(wishspeed, 30) − v·ŵ; the velocity gains min(150·wishspeed·0.015, addspeed) along ŵ. Energy changes by ½(900 − d²) with d = v·ŵ, so the best wish direction is exactly perpendicular to velocity (+30²/2v u/s per tick) and you only gain inside 90° ± asin(30/v) — ±0.86° at 2000 u/s, ±0.49° at 3500 u/s. On a ramp the accelerated velocity is clipped by <code>ClipVelocity</code>; the surface normal is recovered from each tick and the best angle is searched through that clip. Every free-air tick in KSF replays reproduces exactly under this model using the view angles of tick n and the keys of tick n−1.</div>`);
+};
+// ---------- Losses (Deaths)
+V.losses = () => {
+  const R = S.A.R, [a, b] = cur(), list = R.losses.filter(l => l.i >= a && l.i <= b);
+  const slams = R.ramps.filter(r => r.slam && r.a >= a && r.b <= b).map(r => ({ i: r.a, kind: 'Slammed board', v0: R.T.spd3[r.a - 1], v1: R.T.spd3[r.a], ticks: 1, note: `impact ${f2(r.impact)}°` }));
+  const all = list.concat(slams).sort((p, q2) => p.i - q2.i);
+  return graphPanel({ a, b, height: 170, yLabel: '3D speed', markers: all.slice(0, 60).map(l => ({ i: l.i, label: '' })), series: [{ name: '3D speed', color: C.s2, get: i => R.T.spd3[i] }] }) +
+    panel('Deaths', `${all.length} events — click to open in the replay`, '<div class="scroll"><table id="t-l"></table></div>') + mount('m-l', () => sortable($('#t-l'), all, [
+      { h: 'Name', f: r => `${ic('✖', '#5a1c1c')}<span class="ab">${esc(r.kind)}</span>`, v: () => 0 }, { h: 'Time', r: 1, f: r => tfmt(relT(r.i)), v: r => r.i }, { h: 'Tick', r: 1, f: r => r.i, v: r => r.i },
+      { h: 'Speed', r: 1, f: r => f0(r.v0) + ' → ' + f0(r.v1), v: r => r.v1 }, { h: 'Δ', r: 1, f: r => `<span class="${r.v1 < r.v0 ? 'neg' : 'pos'}">${sgn(r.v1 - r.v0, f1)}</span>`, v: r => r.v1 - r.v0 }, { h: 'Note', f: r => esc(r.note || (r.ticks > 1 ? r.ticks + ' ticks' : '')), v: () => 0 }
+    ], r => { S.cursor = r.i; setMode('replay'); }));
+};
+// ---------- Resources
+V.resources = () => {
+  const R = S.A.R, T = R.T, F = R.rec.frames, [a, b] = cur();
+  const KE = i => .5 * T.spd3[i] ** 2, PE = i => R.opt.gravity * (F.z[i] - F.z[R.startI]);
+  return graphPanel({ a, b, height: 190, yLabel: 'u/s', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal', C.s1], ['3D', C.s2]], series: [{ name: 'Horizontal', color: C.s1, get: i => T.spd[i] }, { name: '3D', color: C.s2, get: i => T.spd3[i], width: 1.1 }], extra: i => `<div style="color:#aaa">${f2(T.spd3[i] * .015)} units/tick · vx ${f0(F.vx[i])} vy ${f0(F.vy[i])} vz ${f0(F.vz[i])}</div>` }) +
+    panel('Energy', 'kinetic ½v², potential g·Δz and their sum (thousands of u²/s²) — the total only drops to walls, seams, slams and the velocity cap', mount('c-e', el => new TimeChart(el, { a, b, height: 200, yFmt: kE, markers: zoneMarkers(), series: [{ name: 'Kinetic', color: C.s2, get: KE, fmt: kE }, { name: 'Potential', color: C.s1, get: PE, fmt: kE }, { name: 'Total', color: '#eee', get: i => KE(i) + PE(i), fmt: kE, width: 1.1 }] })) + legend([['Kinetic', C.s2], ['Potential', C.s1], ['Total', '#eee']])) +
+    panel('Velocity per axis', `sv_maxvelocity clamps each axis at ±${R.maxvel} separately`, mount('c-v', el => new TimeChart(el, { a, b, height: 190, zero: true, area: { lo: () => -R.maxvel, hi: () => R.maxvel, color: 'rgba(255,255,255,.02)' }, series: [{ name: 'vx', color: C.s1, get: i => F.vx[i] }, { name: 'vy', color: C.s2, get: i => F.vy[i] }, { name: 'vz', color: C.s7, get: i => F.vz[i] }] })) + legend([['vx', C.s1], ['vy', C.s2], ['vz', C.s7]])) +
+    panel('Height', '', mount('c-h', el => new TimeChart(el, { a, b, height: 150, markers: zoneMarkers(), bands: rampBands(), series: [{ name: 'z', color: C.s7, get: i => F.z[i] }] })));
+};
+// ---------- Inputs table
+const KEYS = () => { const IN = KSF.IN; return [['W', IN.FORWARD, 'W', '#c9a227'], ['A', IN.MOVELEFT, 'A', '#3db0ff'], ['S', IN.BACK, 'S', '#c9a227'], ['D', IN.MOVERIGHT, 'D', '#ff8a3d'], ['Crouch', IN.DUCK, 'CTL', '#9887ef'], ['Jump', IN.JUMP, 'SPC', '#3ecf5e'], ['+left', IN.LEFT, '◀', '#00a888'], ['+right', IN.RIGHT, '▶', '#00a888'], ['Attack (M1)', IN.ATTACK, 'M1', '#eb6263'], ['Attack2 (M2)', IN.ATTACK2, 'M2', '#eb6263'], ['Use (E)', IN.USE, 'E', '#e24d8b'], ['Walk (Shift)', IN.SPEED, 'SH', '#aaa'], ['Reload (R)', IN.RELOAD, 'R', '#aaa']]; };
+V.inputs = () => {
+  const R = S.A.R, F = R.rec.frames, T = R.T, [a, b] = cur();
+  const rows = KEYS().map(([n, m, t, c]) => { let held = 0, presses = 0, longest = 0, run = 0; for (let i = a; i <= b; i++) { if (F.buttons[i] & m) { held++; run++; if (i === a || !(F.buttons[i - 1] & m)) presses++; longest = Math.max(longest, run); } else run = 0; } return { n, t, c, held, presses, longest }; });
+  let mL = 0, mR = 0, mU = 0, mD = 0; for (let i = a + 1; i <= b; i++) { const mx = T.mouse[i]; if (mx > 0) mR += mx; else mL -= mx; const dp = F.pitch[i] - F.pitch[i - 1]; if (R.yawUnit) { if (dp > 0) mD += dp / R.yawUnit; else mU -= dp / R.yawUnit; } }
+  const mx = Math.max(1, ...rows.map(r => r.held));
+  return panel('Casts by key', 'every tracked button press — switch to Timelines for the per-press view', `<table><thead><tr><th>Name</th><th>Casts</th><th class="r">Ticks held</th><th class="r">Avg hold</th><th class="r">Longest</th></tr></thead><tbody>${rows.map(r => `<tr><td>${ic(r.t, r.c + '55')}<span class="ab">${r.n}</span></td><td style="width:45%">${barCell(r.presses, Math.max(1, ...rows.map(x => x.presses)), r.c, String(r.presses))}</td><td class="r num">${r.held}</td><td class="r num">${r.presses ? f1(r.held / r.presses) : '—'}</td><td class="r num">${r.longest}</td></tr>`).join('')}
+    <tr><td>${ic('◐')}<span class="ab">Mouse left / right</span></td><td>${barCell(mL, mL + mR, '#3db0ff', f0(mL) + ' ← · → ' + f0(mR) + ' counts')}</td><td class="r num" colspan=3>${R.yawUnit ? f3(R.yawUnit) + '° per count' : ''}</td></tr>
+    <tr><td>${ic('◑')}<span class="ab">Mouse up / down</span></td><td>${barCell(mU, mU + mD, '#9887ef', f0(mU) + ' ↑ · ↓ ' + f0(mD) + ' counts')}</td><td colspan=3></td></tr></tbody></table>`);
+};
+
+// ------------------------------------------------------------------ WCL-style cast timeline
+function timelineRows() {
+  const R = S.A.R, T = R.T;
+  const rows = KEYS().map(([n, m, t, c]) => ({ n, t, c, kind: 'key', m }));
+  rows.push({ n: 'Mouse ← (turn left)', t: '◐', c: '#3db0ff', kind: 'mouse', sign: -1 }, { n: 'Mouse → (turn right)', t: '◑', c: '#ff8a3d', kind: 'mouse', sign: 1 }, { n: 'Mouse ↑↓ (pitch)', t: '↕', c: '#9887ef', kind: 'pitch' });
+  rows.push({ n: S.A.map && !S.A.map.linear ? 'Stages' : 'Checkpoints', t: '⚑', c: '#ffb100', kind: 'zone' }, { n: 'Strafes', t: '≈', c: '#3ecf5e', kind: 'strafe' }, { n: 'Ramp contact', t: '◢', c: C.s3, kind: 'ramp' }, { n: 'Desync ticks', t: '!', c: C.s8, kind: 'desync' }, { n: 'Deaths (losses)', t: '✖', c: C.s8, kind: 'loss' });
+  return rows;
+}
+function mountTimeline(el, opts) {
+  const R = S.A.R, F = R.rec.frames, T = R.T, rows = timelineRows(), RH = 20, LW = 180, RUL = 30;
+  const [a, b] = opts.range;
+  const dur = (b - a) * R.opt.dt;
+  el.innerHTML = `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:10.5px"><span style="color:#999">Zoom</span><button class="btn" data-z="0.5">−</button><button class="btn" data-z="2">+</button><button class="btn" data-z="fit">Fit</button><span style="color:#777;margin-left:8px">ctrl/shift + wheel zooms/scrolls · click to move the playhead</span></div>
+  <div style="display:grid;grid-template-columns:${LW}px minmax(0,1fr);border:1px solid #222">
+    <div class="tl-names" style="background:#000">${'<div style="height:' + RUL + 'px;border-bottom:1px solid #333"></div>' + rows.map((r, k) => `<div style="height:${RH}px;display:flex;align-items:center;gap:0;padding-left:4px;border-bottom:1px solid #1c1c1c;background:${k % 2 ? '#0d0d0d' : '#111'};font-size:11px">${ic(r.t, r.c + '66')}<span style="color:${r.kind === 'loss' || r.kind === 'desync' ? '#ff5a5a' : '#3db0ff'}">${r.n}</span></div>`).join('')}</div>
+    <div class="tl-scroll" style="overflow-x:auto;overflow-y:hidden;position:relative"><div class="tl-spacer" style="height:1px"></div><canvas class="tl-cv" style="position:sticky;left:0;top:0;display:block"></canvas><div class="tip"></div></div>
+  </div>`;
+  const sc = el.querySelector('.tl-scroll'), sp = el.querySelector('.tl-spacer'), cv = el.querySelector('.tl-cv'), tip = el.querySelector('.tip');
+  sc.style.position = 'relative';
+  let pps = 0; // pixels per second
+  const H = RUL + rows.length * RH;
+  const fit = () => { pps = Math.max(4, (sc.clientWidth - 10) / Math.max(.5, dur)); };
+  const timeOf = x => (sc.scrollLeft + x) / pps; // seconds from range start
+  const xOf = tSec => tSec * pps - sc.scrollLeft;
+  const tickT = i => (i - a) * R.opt.dt;
+  // precompute key spans
+  const spans = rows.map(r => {
+    const out = [];
+    if (r.kind === 'key') { let s0 = -1; for (let i = a; i <= b + 1; i++) { const on = i <= b && (F.buttons[i] & r.m); if (on && s0 < 0) s0 = i; if (!on && s0 >= 0) { out.push([s0, i - 1]); s0 = -1; } } }
+    else if (r.kind === 'zone') R.stages.forEach(z => out.push([z.a, z.a, z.name]));
+    else if (r.kind === 'strafe') R.strafes.forEach(s => { if (s.b >= a && s.a <= b) out.push([s.a, s.b, s]); });
+    else if (r.kind === 'ramp') R.ramps.forEach(x => { if (x.b >= a && x.a <= b) out.push([x.a, x.b, x]); });
+    else if (r.kind === 'desync') { for (let i = a; i <= b; i++) if (T.sync[i] < 0) out.push([i, i]); }
+    else if (r.kind === 'loss') R.losses.forEach(l => { if (l.i >= a && l.i <= b) out.push([l.i, l.i2, l]); });
+    return out;
+  });
+  let maxMouse = 1; for (let i = a + 1; i <= b; i++) maxMouse = Math.max(maxMouse, Math.abs(T.mouse[i]));
+  const icon = (g, x, y, r, s = 14) => { g.fillStyle = r.c; g.fillRect(x, y, s, s); g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(x, y + s - 4, s, 4); g.strokeStyle = '#000'; g.strokeRect(x + .5, y + .5, s - 1, s - 1); g.fillStyle = '#fff'; g.font = 'bold 8px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(r.t.slice(0, 3), x + s / 2, y + s / 2 - 1); };
+  function draw() {
+    const w = sc.clientWidth, dpr = devicePixelRatio || 1; if (!w) return;
+    if (!pps) fit();
+    sp.style.width = Math.max(w, dur * pps + 20) + 'px';
+    cv.width = w * dpr; cv.height = H * dpr; cv.style.width = w + 'px'; cv.style.height = H + 'px'; cv.style.marginTop = '-1px';
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#000'; g.fillRect(0, 0, w, H);
+    rows.forEach((r, k) => { g.fillStyle = k % 2 ? '#0d0d0d' : '#111'; g.fillRect(0, RUL + k * RH, w, RH); g.fillStyle = '#1c1c1c'; g.fillRect(0, RUL + (k + 1) * RH - 1, w, 1); });
+    // ruler
+    const t0 = timeOf(0), t1 = timeOf(w), step = [0.05, .1, .25, .5, 1, 2, 5, 10, 15, 30, 60].find(s => s * pps >= 60) || 60;
+    g.fillStyle = '#ddd'; g.strokeStyle = '#ddd'; g.font = '10px Verdana'; g.textAlign = 'center'; g.textBaseline = 'top';
+    const minor = step / 5;
+    for (let t = Math.floor(t0 / minor) * minor; t <= t1; t += minor) { const x = Math.round(xOf(t)) + .5; const big = Math.abs(t / step - Math.round(t / step)) < 1e-6; g.beginPath(); g.moveTo(x, RUL - (big ? 9 : 4)); g.lineTo(x, RUL - 1); g.stroke(); if (big) g.fillText(step < 1 ? (tickT(a) + t + relT(a)).toFixed(2) : mmss(relT(a) + t), x, 4); }
+    g.fillRect(0, RUL - 1, w, 1);
+    // rows
+    rows.forEach((r, k) => {
+      const y = RUL + k * RH + 3, sp2 = spans[k];
+      if (r.kind === 'mouse' || r.kind === 'pitch') {
+        const i0 = Math.max(a + 1, a + Math.floor(t0 / R.opt.dt)), i1 = Math.min(b, a + Math.ceil(t1 / R.opt.dt));
+        g.fillStyle = r.c;
+        for (let i = i0; i <= i1; i++) {
+          let v = r.kind === 'pitch' ? (F.pitch[i] - F.pitch[i - 1]) / (R.yawUnit || .0042) : T.mouse[i] * r.sign;
+          if (r.kind === 'pitch') v = Math.abs(v);
+          if (v <= 0) continue; const hh = Math.min(RH - 6, (RH - 6) * Math.sqrt(v / maxMouse));
+          const x = xOf(tickT(i)); g.fillRect(x, y + (RH - 6) - hh, Math.max(1, pps * R.opt.dt - .3), hh);
+        }
+        return;
+      }
+      for (const s of sp2) {
+        const x0 = xOf(tickT(s[0])), x1 = xOf(tickT(s[1] + 1)); if (x1 < -20 || x0 > w + 20) continue;
+        if (r.kind === 'key') { const grd = g.createLinearGradient(x0, 0, x1, 0); grd.addColorStop(0, '#d8f7a4'); grd.addColorStop(1, '#8fe3a9'); g.fillStyle = grd; if (x1 - x0 > 14) g.fillRect(x0 + 14, y + 1, x1 - x0 - 14, RH - 8); icon(g, x0, y, r); }
+        else if (r.kind === 'strafe') { const st = s[2]; g.fillStyle = QCOL(st.eff * 100); g.globalAlpha = .85; g.fillRect(x0, y + 1, Math.max(2, x1 - x0 - 1), RH - 8); g.globalAlpha = 1; }
+        else if (r.kind === 'ramp') { g.fillStyle = s[2].slam ? C.s8 : C.s3; g.fillRect(x0, y + 1, Math.max(2, x1 - x0), RH - 8); if (!s[2].reboard) { g.fillStyle = '#fff'; g.fillRect(x0, y - 1, 2, RH - 4); } }
+        else if (r.kind === 'desync') { g.fillStyle = C.s8; g.fillRect(x0, y + 2, Math.max(1.5, x1 - x0), RH - 10); }
+        else { icon(g, x0 - 7, y, r); }
+      }
+    });
+    // playhead
+    const px = xOf(tickT(S.cursor)); if (px >= 0 && px <= w) { g.fillStyle = '#ffb100'; g.fillRect(px - 1, 0, 2, H); g.beginPath(); g.moveTo(px - 5, 0); g.lineTo(px + 5, 0); g.lineTo(px, 7); g.fill(); }
+    if (S.range && !opts.noRange) { }
+  }
+  const zoom = (f, cx) => { const tc = timeOf(cx ?? sc.clientWidth / 2); pps = Math.max(2, Math.min(4000, pps * f)); draw(); sc.scrollLeft = tc * pps - (cx ?? sc.clientWidth / 2); draw(); };
+  el.querySelectorAll('[data-z]').forEach(bn => bn.onclick = () => { if (bn.dataset.z === 'fit') { fit(); sc.scrollLeft = 0; draw(); } else zoom(+bn.dataset.z); });
+  sc.addEventListener('scroll', draw);
+  sc.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1.25 : .8, e.offsetX); } else if (e.shiftKey) { e.preventDefault(); sc.scrollLeft += e.deltaY; } }, { passive: false });
+  cv.addEventListener('pointermove', e => {
+    const k = Math.floor((e.offsetY - RUL) / RH), t = timeOf(e.offsetX), i = Math.max(a, Math.min(b, a + Math.round(t / R.opt.dt)));
+    if (k < 0 || k >= rows.length) { tip.style.display = 'none'; return; }
+    const r = rows[k]; let html = `<b>${r.n}</b> · ${tfmt(relT(i))} <span style="color:#888">tick ${i}</span>`;
+    if (r.kind === 'key') { const s = spans[k].find(x => i >= x[0] && i <= x[1]); html += s ? `<div>pressed ${tfmt(relT(s[0]))}, held ${s[1] - s[0] + 1} ticks (${f3((s[1] - s[0] + 1) * .015)}s)</div>` : '<div style="color:#888">not held</div>'; }
+    else if (r.kind === 'mouse' || r.kind === 'pitch') html += `<div>${f0(Math.abs(T.mouse[i]))} counts · Δyaw ${sgn(T.dyaw[i], f3)}° (ideal ${f3(T.idealDyaw[i])}°)</div>`;
+    else if (r.kind === 'strafe') { const s = spans[k].find(x => i >= x[0] && i <= x[1]); html += s ? `<div>#${s[2].id} ${s[2].dir < 0 ? 'A' : 'D'} · eff ${pc(s[2].eff)} · sync ${pc(s[2].sync)} · ${sgn(s[2].gain)} u/s</div>` : ''; }
+    else if (r.kind === 'ramp') { const s = spans[k].find(x => i >= x[0] && i <= x[1]); html += s ? `<div>Ramp #${s[2].id} · slope ${f1(s[2].slope)}° · impact ${f2(s[2].impact)}°${s[2].slam ? ' · SLAM' : ''}</div>` : ''; }
+    else if (r.kind === 'loss') { const s = spans[k].find(x => Math.abs(x[0] - i) < 8); html += s ? `<div>${esc(s[2].kind)} · ${f0(s[2].v0)} → ${f0(s[2].v1)} u/s</div>` : ''; }
+    tip.innerHTML = html; tip.style.display = 'block'; let l = e.offsetX + 14; if (l + tip.offsetWidth > sc.clientWidth) l = e.offsetX - tip.offsetWidth - 14; tip.style.left = (sc.scrollLeft + l) + 'px'; tip.style.top = Math.min(e.offsetY + 10, H - 40) + 'px';
+  });
+  cv.addEventListener('pointerleave', () => tip.style.display = 'none');
+  cv.addEventListener('click', e => { const t = timeOf(e.offsetX); S.cursor = Math.max(a, Math.min(b, a + Math.round(t / R.opt.dt))); draw(); if (opts.onSeek) opts.onSeek(S.cursor); });
+  new ResizeObserver(() => draw()).observe(sc);
+  const api = { draw, follow() { const px = xOf(tickT(S.cursor)); if (px < 40 || px > sc.clientWidth - 40) sc.scrollLeft = tickT(S.cursor) * pps - sc.clientWidth * .3; draw(); } };
+  draw();
+  return api;
+}
+V.timelines = () => {
+  const [a, b] = cur(), R = S.A.R;
+  return graphPanel({ a, b, height: 130, yLabel: 'Speed', markers: zoneMarkers(), bands: rampBands(), series: [{ name: 'Speed', color: '#3ecf5e', get: i => R.T.spd[i] }] }) +
+    panel('Timeline — every tracked input', 'keys, mouse movement and run events on one time axis, Warcraft Logs “Casts → Timeline” style', mount('tl', el => mountTimeline(el, { range: [a, b] })));
+};
+
+// ------------------------------------------------------------------ events (WCL event log)
+V.events = () => {
+  const R = S.A.R, F = R.rec.frames, T = R.T, [a, b] = cur(), ev = [];
+  for (const [n, m] of KEYS().map(k => [k[0], k[1]])) { for (let i = Math.max(1, a); i <= b; i++) { const on = F.buttons[i] & m, was = F.buttons[i - 1] & m; if (on && !was) ev.push({ i, type: 'Press', ab: n, d: '' }); else if (!on && was) ev.push({ i, type: 'Release', ab: n, d: '' }); } }
+  R.stages.forEach(z => { if (z.a >= a && z.a <= b) ev.push({ i: z.a, type: 'Zone', ab: z.name, d: `entered at ${f0(T.spd[z.a])} u/s` }); });
+  R.strafes.forEach(s => { if (s.a >= a && s.a <= b) ev.push({ i: s.a, type: 'Strafe', ab: `${s.dir < 0 ? 'A' : 'D'} #${s.id}`, d: `${s.ticks} ticks · eff ${pc(s.eff)} · sync ${pc(s.sync)} · ${sgn(s.gain)} u/s` }); });
+  R.ramps.forEach(r => { if (r.a >= a && r.a <= b) ev.push({ i: r.a, type: r.reboard ? 'Ramp (next face)' : 'Board ramp', ab: `Ramp #${r.id}`, d: `slope ${f1(r.slope)}° · impact ${f2(r.impact)}° · ${f0(r.v0)} u/s${r.slam ? ' · SLAM' : ''}` }); });
+  R.losses.forEach(l => { if (l.i >= a && l.i <= b) ev.push({ i: l.i, type: 'Loss', ab: l.kind, d: `${f0(l.v0)} → ${f0(l.v1)} u/s` }); });
+  ev.sort((p, q2) => p.i - q2.i || (p.type > q2.type ? 1 : -1));
+  const types = [...new Set(ev.map(e => e.type))];
+  return panel('Events', `${ev.length.toLocaleString()} events in range`, `<div class="frow" id="ev-f" style="padding-top:0">${types.map(t => `<span class="lnk on" data-t="${esc(t)}">${esc(t)}</span>`).join('')}</div><div id="ev-box" style="max-height:640px;overflow:auto"><table><thead style="position:sticky;top:0"><tr><th>Time</th><th class="r">Tick</th><th>Type</th><th>Source</th><th>Ability</th><th>Details</th></tr></thead><tbody id="ev-b"></tbody></table></div>`) + mount('m-ev', () => {
+    const on = new Set(types), body = $('#ev-b'), box = $('#ev-box'); let rows = [], shown = 0;
+    const row = e => `<tr class="hl" data-i="${e.i}"><td class="num">${tfmt(relT(e.i))}</td><td class="r num">${e.i}</td><td style="color:${e.type === 'Loss' || e.d.includes('SLAM') ? '#ff6b6b' : e.type === 'Zone' ? '#ffb100' : '#ddd'}">${esc(e.type)}</td><td style="color:${QCOL(S.A.parses.time && S.A.parses.time.p)}">${esc(S.A.meta.player)}</td><td class="ab">${esc(e.ab)}</td><td>${esc(e.d)}</td></tr>`;
+    const more = () => { body.insertAdjacentHTML('beforeend', rows.slice(shown, shown + 300).map(row).join('')); shown += 300; };
+    const rebuild = () => { rows = ev.filter(e => on.has(e.type)); body.innerHTML = ''; shown = 0; more(); };
+    box.onscroll = () => { if (box.scrollTop + box.clientHeight > box.scrollHeight - 200 && shown < rows.length) more(); };
+    $('#ev-f').onclick = e => { const t = e.target.closest('[data-t]'); if (!t) return; on.has(t.dataset.t) ? on.delete(t.dataset.t) : on.add(t.dataset.t); t.classList.toggle('on'); rebuild(); };
+    body.onclick = e => { const tr = e.target.closest('tr[data-i]'); if (tr) { S.cursor = +tr.dataset.i; setMode('replay'); } };
+    rebuild();
+  });
+};
+
+// ------------------------------------------------------------------ rankings (parses + map leaderboard)
+V.rankings = () => {
+  const A = S.A, P = A.parses, mapName = S.mapPage || (A.map && A.map.name);
+  const map = mapName && MAPS.get(mapName);
+  const refs = allRefRuns().filter(r => r.map === mapName).sort((p, q2) => p.time - q2.time);
+  const lb = (REF.recs[mapName] || []).slice().sort((p, q2) => p - q2);
+  const mine = S.mapPage && S.mapPage !== (A.map && A.map.name) ? null : A;
+  const parsesTbl = mine ? panel('Your parses', `${esc(A.meta.player)} · skill parses vs ${P.nGlobal} record replays (${esc(P.poolName)}) — 100 = better than every reference run`, `<table><thead><tr><th>Metric</th><th class="r">Parse</th><th class="r">Value</th><th>What it measures</th></tr></thead><tbody>` +
+    (P.time ? `<tr><td><b>Run time</b></td><td class="r">${parseCell(P.time.p)}${P.timeUpper ? ' <span style="color:#777">≤</span>' : ''}</td><td class="r num">${tfmt(P.time.t)}</td><td>${esc(P.time.note)} · WR ${f3(P.time.wr)}</td></tr>` : '') +
+    P.zones.map((z, k) => `<tr><td>${esc(A.R.stages[k] ? A.R.stages[k].name : 'Zone ' + (k + 1))}</td><td class="r">${parseCell(z.p)}</td><td class="r num">${tfmt(z.ticks * .015)}</td><td>vs ${z.n} replays of this map · best ${isFinite(z.best) ? tfmt(z.best * .015) : '—'}</td></tr>`).join('') +
+    `<tr><td>Average speed</td><td class="r">${parseCell(P.metrics.avg.p)}</td><td class="r num">${f0(P.metrics.avg.v)}</td><td>vs replays of this map</td></tr>` +
+    METRICS.map(m => `<tr><td>${m.n}</td><td class="r">${parseCell(P.metrics[m.k].p)}</td><td class="r num">${m.f(P.metrics[m.k].v)}</td><td style="white-space:normal">${m.d}</td></tr>`).join('') + '</tbody></table>') : '';
+  const lbTbl = map ? panel(`${esc(map.name)} — leaderboard`, `Tier ${map.tier} · ${map.linear ? 'Linear, ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged, ' + map.cps + ' stages'} · ${map.completions.toLocaleString()} completions · maxvel ${map.maxvel}/axis`,
+    refs.length || lb.length ? `<table><thead><tr><th class="r">Rank</th><th>Player</th><th class="r">Time</th><th class="r">Parse</th><th class="r">Sync</th><th class="r">Accuracy</th><th class="r">Air eff.</th><th class="r">Board°</th><th></th></tr></thead><tbody>${(lb.length ? lb.map((t, k) => ({ t, k })) : refs.map((r, k) => ({ t: r.time, k }))).map(({ t, k }) => { const r = lb.length ? refs.find(x => x.rank === k + 1 && !x.local) || refs.find(x => x.local && Math.abs(x.time - t) < .008) : refs[k]; const p = k === 0 ? 100 : 100 * (1 - k / Math.max(1, map.completions)); const me = mine && P.time && Math.abs(P.time.t - t) < .0016; return `<tr style="${me ? 'outline:1px solid #ffb100' : ''}"><td class="r">${k + 1}</td><td style="color:${QCOL(p)}">${esc(r ? r.player : '—')}${r && r.local ? ' (yours)' : ''}</td><td class="r num">${tfmt(t)}</td><td class="r">${parseCell(p)}</td><td class="r num">${r ? pc(r.s.sync) : ''}</td><td class="r num">${r ? pc(r.s.acc) : ''}</td><td class="r num">${r ? pc(r.s.airEff) : ''}</td><td class="r num">${r ? f1(r.s.impMed) : ''}</td><td>${r ? '<span title="replay analysed">🎥</span>' : ''}</td></tr>`; }).join('')}</tbody></table><div class="note">Time parse = share of the map's ${map.completions.toLocaleString()} completions you beat. Skill columns come from the record replays ksf.surf serves for this map.</div>` : '<div style="color:#888">No reference replays bundled for this map yet — upload replays of it to start building its rankings (they are remembered in this browser).</div>') : panel('Rankings', '', 'Search a map above.');
+  return `<div class="grid2">${parsesTbl}${lbTbl}</div>` + (map ? panel('Map info', '', `${esc(map.name)} · map id ${map.id} · tier ${map.tier} · ${map.bonuses} bonuses · WR ${f3(map.wr)} · <a href="https://ksf.surf/maps/${encodeURIComponent(map.name)}/records?zone=0">records on ksf.surf ↗</a>`) : '');
+};
+
+// ------------------------------------------------------------------ compare
+V.compare = () => {
+  const A = S.A, B = S.B && S.B !== A ? S.B : S.runs.find(r => r !== A);
+  const pick = `<label class="btn on" for="fileB" style="display:inline-block">Upload a log to compare</label><input type="file" id="fileB" accept=".rec" hidden>`;
+  if (!B) return panel('Compare', 'load a second replay of the same map', pick + mount('m-b', bindB));
+  S.B = B;
+  const RA = A.R, RB = B.R, dA = KSF.alignRuns(RA, RB), sA = RA.stats(RA.startI, RA.endI), sB = RB.stats(RB.startI, RB.endI);
+  const rows = [['Time', x => tfmt(x.time), (p, q2) => q2.time - p.time], ['Avg speed', x => f0(x.avgSpd), (p, q2) => p.avgSpd - q2.avgSpd], ['Sync', x => pc(x.sync), (p, q2) => p.sync - q2.sync], ['Accuracy', x => pc(x.accuracy), (p, q2) => p.accuracy - q2.accuracy], ['Air eff.', x => pc(x.airEff), (p, q2) => p.airEff - q2.airEff], ['Angle error', x => f3(x.angDev) + '°', (p, q2) => q2.angDev - p.angDev], ['Seam loss', x => kE(x.budget.seam), (p, q2) => p.budget.seam - q2.budget.seam], ['Slam loss', x => kE(x.budget.slam), (p, q2) => p.budget.slam - q2.budget.slam]];
+  return panel(`${esc(A.meta.player)} vs ${esc(B.meta.player)}`, `${esc(A.name)} (orange) vs ${esc(B.name)} (white) · ${pick}`, `<table><thead><tr><th>Metric</th><th class="r">${esc(A.meta.player)}</th><th class="r">${esc(B.meta.player)}</th></tr></thead><tbody>${rows.map(([n, f, bt]) => { const d = bt(sA, sB); return `<tr><td>${n}</td><td class="r num ${d > 0 ? 'pos' : ''}">${f(sA)}</td><td class="r num ${d < 0 ? 'pos' : ''}">${f(sB)}</td></tr>`; }).join('')}${RA.stages.map((z, k) => RB.stages[k] ? `<tr><td>${esc(z.name)}</td><td class="r num">${tfmt((z.b - z.a) * .015)}</td><td class="r num">${tfmt((RB.stages[k].b - RB.stages[k].a) * .015)}</td></tr>` : '').join('')}</tbody></table>`) +
+    panel('Time difference along the route', 'B matched to the nearest point on A’s path — above zero, B is behind', mount('c-c1', el => new TimeChart(el, { a: RA.startI, b: RA.endI, height: 200, zero: true, markers: zoneMarkers(), yFmt: v => v.toFixed(2) + 's', series: [{ name: 'B behind A', color: C.s7, get: i => (dA[i - RA.startI] ?? NaN) * .015, fmt: v => sgn(v, f3) + 's' }] }))) +
+    panel('Speed overlay', '', mount('c-c2', el => new TimeChart(el, { a: RA.startI, b: RA.endI, height: 210, markers: zoneMarkers(), series: [{ name: A.meta.player, color: C.acc, get: i => RA.T.spd[i] }, { name: B.meta.player, color: '#eee', get: i => { const j = RB.startI + (i - RA.startI); return j <= RB.endI ? RB.T.spd[j] : NaN; }, width: 1.1 }] })) + legend([[A.meta.player, C.acc], [B.meta.player, '#eee']])) + mount('m-b', bindB);
+};
+function bindB() { const i = $('#fileB'); if (i) i.onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const r = loadRun(await f.arrayBuffer(), f.name); S.runs.push(r); remember(r); S.B = r; renderAll(); } catch (err) { flash(err.message, true); } }; }
+
+// ------------------------------------------------------------------ replay (3D viewer + synced timeline)
+let RV = null;
+function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.raf); if (RV.renderer) { RV.renderer.dispose(); } RV = null; } }
+V.replay = () => {
+  const R = S.A.R;
+  return `<style>.rv{position:relative;height:min(62vh,600px);background:#05070d;border:1px solid #222}.rv canvas{width:100%!important;height:100%!important}
+  .hud{position:absolute;pointer-events:none;color:#fff;text-shadow:0 1px 2px #000;font:12px Verdana}
+  .hud .spd{font:bold 34px Arial;text-align:center}.ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0}</style>
+  <div class="ctl"><button class="btn on" id="rv-play" style="min-width:74px">▶ Play</button><select class="btn" id="rv-speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+   <span style="color:#999;margin-left:6px">Camera</span>${['pov', 'chase', 'orbit', 'top'].map(c => `<button class="btn ${c === 'chase' ? 'on' : ''}" data-cam="${c}">${{ pov: 'First person', chase: 'Chase', orbit: 'Orbit', top: 'Top down' }[c]}</button>`).join('')}
+   <span style="flex:1"></span><label class="btn" for="fileMap">${S.mapGeo ? 'Map: ' + esc(S.mapGeo.name) : 'Load map geometry (.bsp / .zip)'}</label><input type="file" id="fileMap" accept=".bsp,.zip" hidden></div>
+  <div class="rv" id="rv"><div class="hud" style="left:50%;bottom:14px;transform:translateX(-50%);text-align:center" id="hud-c"></div><div class="hud" style="left:12px;top:10px" id="hud-l"></div><div class="hud" style="right:12px;top:10px;text-align:right" id="hud-r"></div>
+   <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div></div>
+  <input type="range" id="rv-slider" min="0" max="${R.rec.n - 1}" value="${S.cursor}" style="width:100%;margin:6px 0" aria-label="Replay position">
+  ${panel('Timeline', 'the playhead follows the replay — click anywhere on it to seek', mount('rv-tl', el => { RVT = mountTimeline(el, { range: [0, R.rec.n - 1], noRange: true, onSeek: () => RV && RV.seek(S.cursor) }); }))}
+  ${mount('rv-m', () => initReplay())}`;
+};
+let RVT = null;
+function initReplay() {
+  const A = S.A, R = A.R, F = R.rec.frames, T = R.T, N = R.rec.n, host = $('#rv');
+  if (!window.THREE) { $('#rv-msg').textContent = 'The 3D library could not load; the timeline still works.'; return; }
+  const THREE = window.THREE;
+  const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+  host.prepend(renderer.domElement);
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x05070d);
+  const cam = new THREE.PerspectiveCamera(90, 1, 2, 200000);
+  scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x202020, .85)); const dl = new THREE.DirectionalLight(0xffffff, .55); dl.position.set(.4, 1, .25); scene.add(dl);
+  const V3 = (x, y, z) => new THREE.Vector3(x, z, -y); // Source (z-up) → three (y-up)
+  // path coloured by speed
+  let maxS = 1; for (let i = 0; i < N; i++) maxS = Math.max(maxS, T.spd3[i]);
+  const pp = [], pc2 = [], col = new THREE.Color();
+  for (let i = 1; i < N; i++) { if (T.kind[i] === 6) continue; const c = RAMP[Math.min(RAMP.length - 1, Math.floor(T.spd3[i] / maxS * RAMP.length))]; for (const j of [i - 1, i]) { const v = V3(F.x[j], F.y[j], F.z[j] + 4); pp.push(v.x, v.y, v.z); col.set(c); pc2.push(col.r, col.g, col.b); } }
+  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3)); pg.setAttribute('color', new THREE.Float32BufferAttribute(pc2, 3));
+  scene.add(new THREE.LineSegments(pg, new THREE.LineBasicMaterial({ vertexColors: true })));
+  if (S.B && S.B !== A) { const FB = S.B.rec.frames, gp = []; for (let i = 1; i < S.B.rec.n; i++) { if (S.B.R.T.kind[i] === 6) continue; for (const j of [i - 1, i]) { const v = V3(FB.x[j], FB.y[j], FB.z[j] + 4); gp.push(v.x, v.y, v.z); } } const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3)); scene.add(new THREE.LineSegments(g2, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: .25 }))); }
+  // map geometry (BSP) or reconstructed ramp surfaces
+  if (S.mapGeo) {
+    const G = S.mapGeo.geo, n = G.tris * 3, pos = new Float32Array(n * 3), nr = new Float32Array(n * 3), cl = new Float32Array(n * 3);
+    const KC2 = [[.42, .42, .44], [.22, .55, .62], [.3, .3, .33], [.2, .2, .22]];
+    for (let v = 0; v < n; v++) { pos[v * 3] = G.pos[v * 3]; pos[v * 3 + 1] = G.pos[v * 3 + 2]; pos[v * 3 + 2] = -G.pos[v * 3 + 1]; nr[v * 3] = G.nrm[v * 3]; nr[v * 3 + 1] = G.nrm[v * 3 + 2]; nr[v * 3 + 2] = -G.nrm[v * 3 + 1]; const c = KC2[G.kind[v]]; cl[v * 3] = c[0]; cl[v * 3 + 1] = c[1]; cl[v * 3 + 2] = c[2]; }
+    const mg = new THREE.BufferGeometry(); mg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); mg.setAttribute('normal', new THREE.BufferAttribute(nr, 3)); mg.setAttribute('color', new THREE.BufferAttribute(cl, 3));
+    scene.add(new THREE.Mesh(mg, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+    $('#rv-msg').textContent = `${S.mapGeo.name}: ${G.tris.toLocaleString()} triangles (teal = surfable ramps)`;
+  } else {
+    const rp = [], rc = [];
+    for (const r of R.ramps) {
+      const n = new THREE.Vector3(r.nx, r.nz, -r.ny);
+      for (let i = r.a; i < r.b; i++) {
+        const p0 = V3(F.x[i], F.y[i], F.z[i]), p1 = V3(F.x[i + 1], F.y[i + 1], F.z[i + 1]), d = p1.clone().sub(p0); if (d.length() < .1) continue;
+        const side = new THREE.Vector3().crossVectors(d, n).normalize().multiplyScalar(90), off = n.clone().multiplyScalar(-2);
+        const q = [p0.clone().add(side).add(off), p0.clone().sub(side).add(off), p1.clone().add(side).add(off), p1.clone().sub(side).add(off)];
+        for (const v of [q[0], q[1], q[2], q[1], q[3], q[2]]) { rp.push(v.x, v.y, v.z); r.slam && i - r.a < 6 ? rc.push(.9, .35, .35) : rc.push(.1, .55, .5); }
+      }
+    }
+    const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rg.setAttribute('color', new THREE.Float32BufferAttribute(rc, 3)); rg.computeVertexNormals();
+    scene.add(new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .45, side: THREE.DoubleSide })));
+    $('#rv-msg').innerHTML = 'Ramp surfaces reconstructed from the replay (where the player touched them). For the full map, drop its <b>.bsp</b> (or the map .zip from ksf.surf) here.';
+    const grid = new THREE.GridHelper(40000, 80, 0x1a2a40, 0x101826); let minZ = Infinity; for (let i = 0; i < N; i++) minZ = Math.min(minZ, F.z[i]); grid.position.y = minZ - 200; scene.add(grid);
+  }
+  // player hull + ghost
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(32, 72, 32), new THREE.MeshBasicMaterial({ color: 0xffb100, wireframe: true })); scene.add(hull);
+  const ghost = new THREE.Mesh(new THREE.BoxGeometry(32, 72, 32), new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: .5 })); ghost.visible = !!(S.B && S.B !== A); scene.add(ghost);
+  const vArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 120, 0x00e0b0); scene.add(vArrow);
+  const wArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 90, 0xffb100); scene.add(wArrow);
+  RV = { renderer, playing: false, speed: 1, cam: 'chase', orbit: { yaw: .8, pitch: .45, dist: 900 }, acc: 0, last: 0, raf: 0 };
+  const resize = () => { const w = host.clientWidth, h = host.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); };
+  new ResizeObserver(resize).observe(host); resize();
+  const IN = KSF.IN;
+  function frame() {
+    const i = S.cursor, ducked = F.flags[i] & 2, hh = ducked ? 54 : 72;
+    const o = V3(F.x[i], F.y[i], F.z[i]); hull.scale.y = hh / 72; hull.position.set(o.x, o.y + hh / 2, o.z);
+    const yaw = F.yaw[i] * Math.PI / 180, pit = F.pitch[i] * Math.PI / 180;
+    const vel = V3(F.vx[i], F.vy[i], F.vz[i]); if (vel.length() > 1) { vArrow.position.copy(hull.position); vArrow.setDirection(vel.clone().normalize()); vArrow.setLength(Math.min(400, 60 + vel.length() / 12)); }
+    const sm = T.smE[i], fm = T.fmE[i]; if (sm || fm) { const yr = yaw; const wx = Math.cos(yr) * fm + Math.sin(yr) * sm, wy = Math.sin(yr) * fm - Math.cos(yr) * sm; const wv = V3(wx, wy, 0).normalize(); wArrow.visible = true; wArrow.position.copy(hull.position); wArrow.setDirection(wv); } else wArrow.visible = false;
+    if (ghost.visible) { const B = S.B, j = Math.min(B.rec.n - 1, B.R.startI + (i - R.startI)), FB = B.rec.frames; const g = V3(FB.x[j], FB.y[j], FB.z[j]); ghost.position.set(g.x, g.y + 36, g.z); }
+    const eye = new THREE.Vector3(o.x, o.y + (ducked ? 46 : 64), o.z);
+    const look = new THREE.Vector3(Math.cos(pit) * Math.cos(yaw), -Math.sin(pit), -Math.cos(pit) * Math.sin(yaw));
+    hull.visible = RV.cam !== 'pov';
+    if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
+    else if (RV.cam === 'chase') { cam.fov = 75; const back = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)); cam.position.copy(eye).add(back.multiplyScalar(-260)).add(new THREE.Vector3(0, 90, 0)); cam.lookAt(eye.clone().add(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(300))); }
+    else if (RV.cam === 'orbit') { cam.fov = 60; const ob = RV.orbit; cam.position.set(o.x + ob.dist * Math.cos(ob.pitch) * Math.cos(ob.yaw), o.y + ob.dist * Math.sin(ob.pitch), o.z + ob.dist * Math.cos(ob.pitch) * Math.sin(ob.yaw)); cam.lookAt(o); }
+    else { cam.fov = 60; cam.position.set(o.x, o.y + RV.orbit.dist * 4, o.z + 1); cam.lookAt(o); }
+    cam.updateProjectionMatrix(); renderer.render(scene, cam);
+    // HUD
+    const b = F.buttons[i], key = (l, m) => `<span class="key ${b & m ? 'on' : ''}">${l}</span>`;
+    const dev = T.angDev[i], win = T.kind[i] === 0 && T.spd[i - 1] > 30 ? Math.asin(30 / T.spd[i - 1]) * 180 / Math.PI : 1, pos = isFinite(dev) ? Math.max(-1, Math.min(1, dev / (win * 2))) : 0;
+    $('#hud-c').innerHTML = `<div class="spd num">${f0(T.spd[i])}</div><div style="display:grid;grid-template-columns:repeat(3,30px);gap:3px;justify-content:center;margin:6px 0">${'<span></span>' + key('W', IN.FORWARD) + '<span></span>' + key('A', IN.MOVELEFT) + key('S', IN.BACK) + key('D', IN.MOVERIGHT)}</div><div style="display:flex;gap:3px;justify-content:center">${key('CTL', IN.DUCK)}${key('SPC', IN.JUMP)}${key('◀', IN.LEFT)}${key('▶', IN.RIGHT)}${key('M1', IN.ATTACK)}</div>
+      <div style="width:220px;height:10px;margin:8px auto 0;background:linear-gradient(90deg,#5a1515,#151a22 25%,#0f4a2e 50%,#151a22 75%,#5a1515);position:relative;border:1px solid #333"><div style="position:absolute;left:${50 + pos * 50}%;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:${isFinite(dev) ? '#ffb100' : '#555'}"></div></div><div style="font-size:10px;color:#ccc">${isFinite(dev) ? 'angle error ' + sgn(dev, f2) + '°' : KSF.KIND_NAMES[T.kind[i]]}${T.sync[i] < 0 ? ' · <span style="color:#ff6b6b">desync</span>' : ''}</div>`;
+    const zi = R.stages.findIndex(z => i >= z.a && i <= z.b);
+    $('#hud-l').innerHTML = `<div style="font:bold 15px Arial">${tfmt(Math.max(0, relT(i)))}</div><div style="color:#ccc">${zi >= 0 ? esc(R.stages[zi].name) : i < R.startI ? 'Start zone' : 'Finished'}</div>${R.stages.filter(z => z.b <= i).map((z, k) => `<div style="color:#9f9">${esc(z.name.split(' → ')[1] || z.name)} ${tfmt(relT(z.b))}${A.parses.zones[k] ? ` <span style="color:${QCOL(A.parses.zones[k].p)}">${Math.floor(A.parses.zones[k].p)}</span>` : ''}</div>`).join('')}`;
+    $('#hud-r').innerHTML = `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`;
+    $('#rv-slider').value = i; if (RVT) RVT.follow();
+  }
+  RV.seek = i => { S.cursor = i; frame(); };
+  const play = on => { RV.playing = on; $('#rv-play').textContent = on ? '❚❚ Pause' : '▶ Play'; if (on) { RV.last = performance.now(); RV.raf = requestAnimationFrame(step); } };
+  function step(now) { if (!RV || !RV.playing) return; RV.acc += (now - RV.last) / 1000 * RV.speed / R.opt.dt; RV.last = now; const adv = Math.floor(RV.acc); if (adv > 0) { RV.acc -= adv; S.cursor = Math.min(N - 1, S.cursor + adv); frame(); if (S.cursor >= N - 1) return play(false); } RV.raf = requestAnimationFrame(step); }
+  $('#rv-play').onclick = () => play(!RV.playing);
+  $('#rv-speed').onchange = e => RV.speed = +e.target.value;
+  $('#rv-slider').oninput = e => { S.cursor = +e.target.value; frame(); };
+  document.querySelectorAll('[data-cam]').forEach(bn => bn.onclick = () => { RV.cam = bn.dataset.cam; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x === bn)); frame(); });
+  $('#fileMap').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { S.mapGeo = await KSFBSP.loadMapFile(f); renderAll(); } catch (err) { $('#rv-msg').textContent = err.message; } };
+  let dr = null; const cvs = renderer.domElement; cvs.style.touchAction = 'none';
+  cvs.onpointerdown = e => { dr = { x: e.clientX, y: e.clientY }; cvs.setPointerCapture(e.pointerId); };
+  cvs.onpointermove = e => { if (!dr) return; RV.orbit.yaw += (e.clientX - dr.x) * .008; RV.orbit.pitch = Math.max(-1.4, Math.min(1.5, RV.orbit.pitch + (e.clientY - dr.y) * .008)); dr = { x: e.clientX, y: e.clientY }; if (RV.cam !== 'orbit' && RV.cam !== 'top') { RV.cam = 'orbit'; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x.dataset.cam === 'orbit')); } frame(); };
+  cvs.onpointerup = () => dr = null;
+  cvs.addEventListener('wheel', e => { e.preventDefault(); RV.orbit.dist = Math.max(80, Math.min(60000, RV.orbit.dist * (e.deltaY < 0 ? .87 : 1.15))); frame(); }, { passive: false });
+  frame();
+}
+addEventListener('keydown', e => {
+  if (S.mode !== 'replay' || !RV || /INPUT|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
+  if (e.key === ' ') { e.preventDefault(); $('#rv-play').click(); }
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); RV.seek(Math.max(0, Math.min(S.A.rec.n - 1, S.cursor + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 66 : 1)))); }
+});
+
+// ------------------------------------------------------------------ log format
+V.format = () => {
+  const rec = S.A.rec, h = rec.header, F = rec.frames, i = Math.min(rec.n - 1, S.cursor || 0);
+  const fields = [[0, 'u32', 'buttons', 'IN_* bitmask (ATTACK 1, JUMP 2, DUCK 4, FORWARD 8, BACK 16, USE 32, LEFT 128, RIGHT 256, MOVELEFT 512, MOVERIGHT 1024, ATTACK2 2048, RELOAD 8192, SPEED 131072)', F.buttons[i]], [4, 'f32×3', 'origin', 'position after the tick', `${f2(F.x[i])}, ${f2(F.y[i])}, ${f2(F.z[i])}`], [16, 'f32×3', 'view angles', 'pitch, yaw, roll', `${f3(F.pitch[i])}, ${f3(F.yaw[i])}, ${f3(F.roll[i])}`], [28, 'f32×3', 'velocity', 'after the tick', `${f2(F.vx[i])}, ${f2(F.vy[i])}, ${f2(F.vz[i])}`], [40, 'u32', 'flags', 'FL_ONGROUND 1, FL_DUCKING 2', F.flags[i]], [44, 'u32', 'server tick', '', F.tick[i]], [48, 'u32', 'tick (2)', '', F.tick2[i]], [52, 'f32', 'forwardmove', '±400, applied next tick', F.fm[i]], [56, 'f32', 'sidemove', '±400 (− = A), applied next tick', F.sm[i]], [60, 'i32', 'sequence', 'purpose unconfirmed', F.seq[i]], [64, 'i32', 'unknown', '', F.f16[i]], [68, 'i32', 'unknown', '', F.f17[i]]];
+  return panel('KSF .rec replay format', `${esc(rec.filename)} · ${rec.bytes.toLocaleString()} bytes · 184-byte header → ${h.eventCount} zone events × 524 → ${h.frameCount} frames × 72 · ${rec.layoutOk ? 'layout exact' : 'layout recovered'}`, `<div class="scroll"><table><thead><tr><th>Offset</th><th>Type</th><th>Field</th><th>Notes</th><th>Tick ${i}</th></tr></thead><tbody>${fields.map(r => `<tr><td>+${r[0]}</td><td>${r[1]}</td><td><b>${r[2]}</b></td><td style="white-space:normal">${r[3]}</td><td class="num">${esc(r[4])}</td></tr>`).join('')}</tbody></table></div>
+    <div class="note">Filename: replay_css_&lt;zone id&gt;_&lt;zone&gt;_&lt;playerID&gt;_&lt;unix time&gt;.rec · header: version ${h.version}, m_yaw ${f3(h.m_yaw)}, m_pitch ${f3(h.m_pitch)}, sensitivity ${f3(h.sensitivity)} · events: type 3 = left start, 1 = checkpoint/stage (index), 2 idx 99 = finish.</div>`) +
+    panel('Zone events', '', `<table><thead><tr><th class="r">Tick</th><th class="r">Type</th><th class="r">Index</th><th>Name</th></tr></thead><tbody>${rec.events.map(e => `<tr><td class="r">${e.tick}</td><td class="r">${e.type}</td><td class="r">${e.index}</td><td>${esc(e.name)}</td></tr>`).join('')}</tbody></table>`) +
+    panel('Model', 'CS:S CGameMovement, from the decompilation at css.dafyddjon.es', `<ol style="margin:0;padding-left:18px;line-height:1.7"><li>Previous velocity − half gravity (6 u/s).</li><li>Wish direction from this tick's yaw and last tick's forward/side move; AirAccelerate with sv_airaccelerate 150 and the 30 u/s projection cap.</li><li>Compare with the recorded velocity: exact match = free air; otherwise the removed component is ClipVelocity's surface normal (0 &lt; nz &lt; 0.7 = surf ramp). Per-axis sv_maxvelocity clamps (map value, e.g. 3500/5000/10000) are separated out as energy.</li><li>Ramp boards: impact = angle between incoming velocity and the surface. Only energy beyond a clean ${S.A.R.opt.slamDeg}° board counts as a slam loss; riding and steering a ramp are booked as “spent”, not lost.</li><li>Linear maps are split into checkpoints, staged maps into stages, using the map list from ksf.surf.</li></ol>`);
+};
+
+// ------------------------------------------------------------------ boot
+try {
+  const s = window.KSF_SAMPLE;
+  const run = loadRun(b64ToBuf(s.b64), s.name, { map: s.map, player: s.player, sample: true });
+  addRun(run, true);
+} catch (err) { console.error(err); $('#rtitle').textContent = 'Could not load the bundled sample: ' + err.message; }
+}

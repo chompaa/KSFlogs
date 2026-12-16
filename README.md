@@ -1,0 +1,32 @@
+# KSFlogs
+
+A Warcraft Logs–style report site for Counter-Strike: Source surf replays (`.rec`) from KSF servers.
+Open `site/index.html` (or host the `site/` folder anywhere static) and drop a replay on it.
+
+## What it does
+- **Tables** – Summary, Speed Gained / Spent / Lost (kinetic-energy budget), Strafes, Ramps & Boarding, Strafe Angles, Losses, Resources, Inputs.
+- **Timelines** – WCL “Casts → Timeline” view of every key (W A S D, crouch, jump, +left/+right, M1/M2, use, walk, reload), mouse yaw/pitch, checkpoints/stages, strafes, ramp contact, desyncs and losses.
+- **Replay** – 3D viewer (first person / chase / orbit / top down) synced to the timeline; drop the map `.bsp` or map `.zip` for real geometry, otherwise touched ramp surfaces are reconstructed.
+- **Rankings** – WCL-coloured parses: run time vs the map leaderboard, splits vs record replays of the same map, skill metrics vs similar maps.
+- **Compare** – second log, time-delta along the route, ghost in the replay.
+
+## Physics model (`site/engine.js`)
+Every tick is re-simulated with CS:S `CGameMovement` (half gravity → `AirAccelerate` with sv_airaccelerate 150 / 30 u/s cap → `ClipVelocity` → half gravity → per-axis `sv_maxvelocity`).
+Free-air ticks reproduce exactly using the view angles of tick *n* and the movement keys of tick *n−1*. Ramp normals are recovered from the clipped component each tick.
+Velocity-cap effects, ramp boarding and ramp riding are booked as energy “spent”, not lost; only energy beyond a clean ≤8° board counts as a slam.
+
+## `.rec` format (reverse-engineered)
+| Version | Header | Events | Frame |
+|---|---|---|---|
+| 3 | 184 bytes (version, ?, frameCount, eventCount, …, m_yaw @24, m_pitch @28, sensitivity @32) | 524 bytes each: tick, type, index, …, name @268 | 72 bytes: buttons, origin xyz, angles pyr, velocity xyz, flags, tick, tick2, forwardmove, sidemove, seq, ?, ? |
+| 2 | 16 bytes | 524 bytes each | 40 bytes: buttons, origin xyz, angles pyr, velocity xyz |
+
+Event types: 3 = left start zone (index = stage on staged maps), 2 = entered start zone / index 99 = finish, 1 = checkpoint (linear maps).
+
+## Data
+- `site/maps.js` – all 960 KSF CS:S maps (type, tier, checkpoints, maxvel, completions, WR) from ksf.surf.
+- `data/*.txt` → `site/refdata_raw.js` – summaries of 693 record replays on 97 maps plus top-20 leaderboard times (`node tools/build-refdata.js`).
+- `samples/` – the bundled demo replay (`node tools/build-sample.js` regenerates `site/sample.js`).
+
+## Tools
+- `node tools/analyze.js samples/replay_css_3737_0_712551_1797295436.rec` – command-line summary.

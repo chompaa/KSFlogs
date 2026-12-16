@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KSFlogs</title>
+<meta name="claude:search" content="KSFlogs is a Warcraft Logs-style report site for Counter-Strike: Source surf replays from KSF. Upload a .rec replay to get a run report: tables of speed gained and lost, strafe and ramp-boarding analysis, a cast-style key timeline synced to a 3D replay viewer, an events log, and percentile parses against hundreds of KSF record replays. Black and navy Warcraft Logs look.">
+<style>
+:root{color-scheme:dark;--bg:#000;--p:#141414;--p2:#1b1b1b;--ln:#2a2a2a;--ln2:#333;--tx:#d6d6d6;--mu:#8a8a8a;--lk:#3db0ff;--nv:#0b1626;--nv2:#10203a;--nvl:#1d3a5c;--gr:#2bdd66;--acc:#ffb100;
+--q0:#9d9d9d;--q1:#1eff00;--q2:#0070ff;--q3:#a335ee;--q4:#ff8000;--q5:#e268a8;--q6:#e5cc80}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:#000;color:var(--tx);font:12px/1.45 Verdana,Tahoma,"DejaVu Sans",sans-serif;overflow-x:clip}
+a{color:var(--lk);text-decoration:none}
+button,select,input{font:inherit;color:inherit}
+.num{font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.vbar{display:flex;gap:2px;background:linear-gradient(#1a1a1a,#0d0d0d);border-bottom:1px solid #000;padding:2px 10px;height:26px;align-items:center}
+.vbar span{display:flex;align-items:center;gap:5px;padding:2px 8px;border-radius:2px;font-weight:bold;font-size:11px;color:#c8c8c8}
+.vbar span.on{background:#2c2c2c;color:#fff}
+.vbar i{width:12px;height:12px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#ffd36b,#a46a00);display:inline-block}
+.head{position:relative;height:52px;display:flex;align-items:center;gap:14px;padding:0 12px;border-bottom:1px solid #000;
+ background:linear-gradient(90deg,#0b0b0b 0%,#0b0b0b 55%,rgba(11,11,11,.4) 100%),repeating-linear-gradient(115deg,#1d2a3a 0 22px,#132030 22px 44px)}
+.logo{width:34px;height:34px;flex:none}
+.srch{display:flex;width:min(470px,40vw)}
+.srch input{flex:1;background:#151515;border:1px solid #3a3a3a;border-right:0;padding:6px 8px;border-radius:2px 0 0 2px;min-height:30px}
+.srch button{background:#2a6fcf;border:0;width:32px;border-radius:0 2px 2px 0;cursor:pointer}
+.hlinks{display:flex;gap:16px;font-size:13.5px;font-family:Arial,sans-serif;color:#fff}
+.hlinks a{color:#fff}
+.head .sp{flex:1}
+.upl{display:flex;align-items:center;gap:6px;padding:5px 10px;background:#1a1a1a;border:1px solid #444;border-radius:2px;color:#ddd;cursor:pointer;font-size:11px}
+.nav{display:flex;gap:22px;align-items:center;padding:0 14px;height:30px;background:#0c0c0c;border-bottom:1px solid #222;font:bold 12px Arial,sans-serif;letter-spacing:1.6px;color:#e7e7e7}
+.nav b{display:flex;gap:5px;align-items:center}
+.nav b::after{content:"";border:4px solid transparent;border-top-color:#ddd;margin-top:4px}
+.nav .sp{flex:1}
+#sugg{position:absolute;top:44px;left:60px;width:min(470px,40vw);background:#161616;border:1px solid #3a3a3a;z-index:40;display:none;max-height:320px;overflow:auto}
+#sugg div{padding:6px 10px;cursor:pointer;display:flex;justify-content:space-between}
+#sugg div:hover{background:#22344d}
+</style>
+<div class="vbar"><span class="on"><i></i>66T</span><span><i style="background:radial-gradient(circle at 35% 35%,#9fe0ff,#2a6f9a)"></i>FW</span><span style="margin-left:auto;font-weight:normal;color:#777" id="dbInfo"></span></div>
+<header class="head">
+  <svg class="logo" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#1a1a1a" stroke="#cfcfcf" stroke-width="2"/><path d="M8 28 L19 10 L23 10 L13 28Z" fill="#e8e8e8"/><path d="M17 28 L26 14 L30 14 L22 28Z" fill="#3db0ff"/></svg>
+  <div class="srch"><input id="q" placeholder="Search a map, e.g. surf_lovetunnel" autocomplete="off" aria-label="Search maps"><button aria-label="Search"><svg width="14" height="14" viewBox="0 0 16 16"><circle cx="6.5" cy="6.5" r="5" stroke="#fff" stroke-width="2" fill="none"/><path d="M10.5 10.5 15 15" stroke="#fff" stroke-width="2"/></svg></button></div>
+  <div id="sugg"></div>
+  <nav class="hlinks"><a href="#rankings">Rankings</a><a href="#maps">Maps</a><a href="https://ksf.surf/maps">ksf.surf ↗</a></nav>
+  <span class="sp"></span>
+  <label class="upl" for="fileA"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 1v7M3 4l3-3 3 3M1 10h10" stroke="#ffb100" stroke-width="1.6" fill="none"/></svg>Upload Log (.rec)</label>
+  <input type="file" id="fileA" accept=".rec" multiple hidden>
+</header>
+<div class="nav"><b>MAPS</b><b>TIERS</b><b>RANKINGS</b><span class="sp"></span><b style="color:#ffb100">REPLAY</b></div>
+
+<style>
+.rtitle{padding:6px 14px;color:#aaa;font-size:11px;background:#050505;border-bottom:1px solid #1a1a1a}
+.rtitle b{color:#fff}
+.fbar{display:flex;align-items:stretch;background:linear-gradient(#0e1d31,#0a1523);border-top:1px solid #1f3b5b;border-bottom:1px solid #1f3b5b;min-height:56px;padding:0 12px 0 max(12px,calc(50vw - 640px))}
+.fbar .boss{display:flex;gap:9px;align-items:center;padding:8px 26px 8px 0;cursor:pointer}
+.ticon{width:36px;height:36px;border:1px solid #3d6a99;border-radius:2px;display:grid;place-items:center;font:bold 15px Arial;color:#fff;flex:none}
+.fbar .nm{font:13px Arial,sans-serif;color:#fff}
+.fbar .nm::after,.dd::after{content:"";display:inline-block;border:4px solid transparent;border-top-color:#ccc;margin-left:6px;vertical-align:-1px}
+.fbar .st{font-size:10.5px;color:var(--gr)}
+.fbar .st i{color:#bbb;font-style:italic;margin-left:6px}
+.fbar .sp{flex:1}
+.itabs{display:flex}
+.itab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:68px;padding:0 8px;color:#bcbcbc;font-size:10.5px;background:none;border:0;border-bottom:2px solid transparent;cursor:pointer}
+.itab svg{width:16px;height:16px;fill:#cfcfcf}
+.itab.on{background:#132944;color:#fff;border-bottom-color:#fff;font-weight:bold}
+.prow{display:flex;align-items:stretch;background:#000;border-bottom:1px solid #222;min-height:46px;padding:0 12px 0 max(12px,calc(50vw - 640px))}
+.prow .pl{padding:6px 0}
+.prow .pn{font-size:13px;cursor:pointer}
+.prow .pn::after{content:" ✖";font-size:10px;color:#888}
+.prow .sub{font-size:10px;color:#9a9a9a;margin-top:2px}
+.prow .sub span{margin-right:8px;cursor:pointer}
+.prow .sub span.on{color:#fff}
+.ttabs{display:flex;gap:0;background:#161616;border-bottom:1px solid #2a2a2a;padding:0 12px 0 max(12px,calc(50vw - 640px));overflow-x:auto}
+.ttab{padding:8px 10px;color:#c9c9c9;background:none;border:0;border-bottom:2px solid transparent;cursor:pointer;white-space:nowrap;font-size:11.5px}
+.ttab.on{color:#fff;font-weight:bold;border-bottom-color:#fff}
+.frow{display:flex;gap:14px;align-items:center;padding:8px 0;font-size:10.5px;color:#ddd;flex-wrap:wrap}
+.frow .sp{flex:1}
+.frow .lnk{cursor:pointer;color:#ccc}.frow .lnk.on{color:#fff;text-decoration:underline}
+.dd{cursor:pointer}
+#drop{position:fixed;inset:0;background:rgba(0,0,0,.85);display:none;place-items:center;z-index:60;border:3px dashed #3db0ff;font:bold 26px Arial}
+#drop.on{display:grid}
+</style>
+<div class="rtitle" id="rtitle">Loading…</div>
+<div class="fbar">
+  <div class="boss" id="boss"><div class="ticon" id="tier">T1</div><div><div class="nm" id="mapName">—</div><div class="st" id="mapSt"></div></div></div>
+  <div class="boss" id="zoneSel" style="padding-right:10px"><div><div class="nm" id="zoneName">All Zones</div><div class="st" style="color:#ddd" id="zoneSub">Entire Run</div></div></div>
+  <span class="sp"></span>
+  <div class="itabs" id="modeTabs"></div>
+</div>
+<div class="prow">
+  <div class="pl"><div class="pn" id="pName">—</div><div class="sub" id="segRow"></div></div>
+  <span style="flex:1"></span>
+  <div class="itabs" id="viewTabs"></div>
+</div>
+<div class="ttabs" id="typeTabs"></div>
+<div id="drop">Drop KSF .rec replays to upload</div>
+
+<style>
+main{max-width:1280px;margin:0 auto;padding:0 12px 60px}
+.gpanel{border:1px solid #2c3157;background:#070a1f;margin-bottom:14px}
+.gpanel .gh{display:flex;align-items:center;gap:10px;padding:4px 10px;background:#11163a;border-bottom:1px solid #2c3157;font-size:10px}
+.gpanel .gh .sp{flex:1}
+.gpanel .gh input{background:#d9dff0;color:#111;border:0;border-radius:2px;width:180px;padding:2px 6px;font-size:10px}
+.gpanel .gb{padding:4px 6px 4px}
+.panel{background:#0c0c0c;border:1px solid #262626;margin-bottom:14px}
+.panel>h3{margin:0;font:bold 12px Verdana,sans-serif;color:#fff;padding:7px 10px;background:#161616;border-bottom:1px solid #262626;display:flex;gap:10px;align-items:center}
+.panel>h3 small{font-weight:normal;color:#8a8a8a;font-size:10.5px}
+.panel .pb{padding:8px 10px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px}
+table{border-collapse:collapse;width:100%;font-size:11.5px}
+th{background:#1b1b1b;color:#e8e8e8;font-weight:bold;text-align:left;padding:5px 7px;border-bottom:1px solid #333;white-space:nowrap;cursor:pointer;user-select:none;font-size:11px}
+td{padding:4px 7px;border-bottom:1px solid #1d1d1d;white-space:nowrap}
+tbody tr:nth-child(even) td{background:#0f0f0f}
+tr.hl:hover td{background:#16263a!important;cursor:pointer}
+td.r,th.r{text-align:right}
+.bar{position:relative;height:16px;background:#101010;min-width:110px}
+.bar span{position:absolute;inset:1px auto 1px 0}
+.bar em{position:absolute;left:6px;top:0;line-height:16px;font-style:normal;font-size:10.5px;color:#fff;text-shadow:0 0 3px #000}
+.ab{color:var(--lk)}
+.ic{display:inline-grid;place-items:center;width:16px;height:16px;border:1px solid #555;border-radius:2px;font:bold 8.5px Arial;vertical-align:-4px;margin-right:6px;color:#fff;background:linear-gradient(#3a4a63,#1a2433)}
+.neg{color:#ff5a5a}.pos{color:#3ee66b}
+.note{font-size:10.5px;color:#8a8a8a;margin-top:6px}
+.chart{position:relative}
+canvas{display:block;width:100%}
+.tip{position:absolute;pointer-events:none;background:#000e;border:1px solid #555;padding:5px 8px;font-size:11px;white-space:nowrap;z-index:5;display:none}
+.tip .k{display:inline-block;width:8px;height:8px;margin-right:5px}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:9.5px;color:#aaa;padding:2px 6px 4px}
+.legend i{display:inline-block;width:14px;height:2px;margin-right:5px;vertical-align:middle}
+.parse{font-weight:bold}
+.kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:#262626;border:1px solid #262626;margin-bottom:14px}
+.kp div{background:#0c0c0c;padding:8px 10px}
+.kp .l{color:#9a9a9a;font-size:10.5px}
+.kp .v{font:bold 20px Arial,sans-serif;margin:2px 0}
+.kp .d{color:#8a8a8a;font-size:10px}
+.key{display:inline-grid;place-items:center;min-width:28px;height:26px;padding:0 5px;border:1px solid #444;border-radius:3px;background:#111;color:#555;font:bold 11px Arial}
+.key.on{background:#e8e8e8;color:#000;border-color:#fff}
+.btn{background:#1b1b1b;border:1px solid #3a3a3a;color:#ddd;padding:4px 10px;cursor:pointer;border-radius:2px;min-height:26px}
+.btn.on{background:#22436b;border-color:#3d6a99;color:#fff}
+.view{display:none}.view.on{display:block}
+</style>
+<main>
+  <div class="frow" id="filters"></div>
+  <section id="content"></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="engine.js"></script>
+<script src="maps.js"></script>
+<script src="refdata_raw.js"></script>
+<script src="refdecode.js"></script>
+<script src="sample.js"></script>
+<script src="bsp.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
