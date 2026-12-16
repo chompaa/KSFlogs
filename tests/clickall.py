@@ -1,0 +1,134 @@
+# Click-through test: every view x tab, every page, link, menu and filter. Run: pip install playwright && playwright install chromium && python3 tests/clickall.py
+import asyncio, sys, json
+from playwright.async_api import async_playwright
+import os
+ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SITE=os.path.join(ROOT,'site')
+VEND={'three.min.js':os.environ.get('THREE_JS','node_modules/three/build/three.min.js'),'jszip.min.js':os.environ.get('JSZIP_JS','node_modules/jszip/dist/jszip.min.js')}
+BASE='http://ksflogs.test/'
+errors=[]; problems=[]
+async def route(r):
+    u=r.request.url
+    for k,v in VEND.items():
+        if u.endswith(k): return await r.fulfill(path=v, content_type='application/javascript')
+    if u.startswith(BASE):
+        path=u[len(BASE):].split('?')[0].split('#')[0] or 'index.html'
+        import os
+        fp=os.path.join(SITE,path)
+        if os.path.isfile(fp):
+            ct='text/html' if fp.endswith('.html') else 'application/javascript' if fp.endswith('.js') else 'application/json' if fp.endswith('.json') else 'application/octet-stream'
+            return await r.fulfill(path=fp, content_type=ct)
+        return await r.fulfill(status=404, body='nf')
+    return await r.abort()
+async def main():
+    async with async_playwright() as p:
+        b=await p.chromium.launch(args=['--use-gl=swiftshader','--enable-unsafe-swiftshader'])
+        pg=await b.new_page(viewport={'width':1400,'height':900})
+        pg.on('pageerror', lambda e: errors.append(str(e)))
+        pg.on('console', lambda m: m.type=='error' and errors.append('console: '+m.text))
+        await pg.route('**/*', route)
+        async def check(label):
+            t=await pg.evaluate("""()=>{const c=document.querySelector('#content');return {txt:c.innerText.slice(0,200),err:/Error\\n/.test(c.innerText)||c.innerText.includes('TypeError')||c.innerText.includes('ReferenceError'),len:c.innerText.length,hash:location.hash}}""")
+            if t['err'] or t['len']<40: problems.append((label,t))
+            return t
+        await pg.goto(BASE+'index.html'); await pg.wait_for_timeout(1500)
+        r=await check('home'); print('HOME', r['hash'], r['txt'][:80].replace('\n',' / '))
+        if 'Latest logs' not in (await pg.evaluate("document.querySelector('#content').innerText")): problems.append(('home content',''))
+        if await pg.evaluate("getComputedStyle(document.querySelector('#rep')).display")!='none': problems.append(('home shows report chrome',''))
+        await pg.fill('#hq','kusche'); await pg.wait_for_timeout(200)
+        vis=await pg.evaluate("getComputedStyle(document.querySelector('#sugg')).display+' '+document.querySelector('#sugg').getBoundingClientRect().top")
+        print('HERO SUGG', vis); await pg.press('#hq','Enter'); await pg.wait_for_timeout(400); print('HERO SEARCH ->', await pg.evaluate('location.hash'))
+        await pg.click('a[href="#home"]'); await pg.wait_for_timeout(400)
+        await pg.click('#trySample'); await pg.wait_for_timeout(800); r=await check('sample'); print('SAMPLE ->', r['hash'])
+        await pg.click('a[href="#home"]'); await pg.wait_for_timeout(400)
+        await pg.set_input_files('#fileA', os.path.join(ROOT,'samples')+'/replay_css_3737_0_712551_1797295436.rec'); await pg.wait_for_timeout(1500)
+        r=await check('upload from home'); print('UPLOAD ->', r['hash'])
+        await pg.goto(BASE+'index.html?rec=replay_css_3737_0_712551_1797295436.rec'); await pg.wait_for_timeout(1500); r=await check('share link'); print('SHARE ->', r['hash'])
+        await pg.goto(BASE+'index.html#tables-summary'); await pg.wait_for_timeout(1500)
+        views=['tables','timelines','events','queries']; types=['summary','gained','lost','strafes','ramps','angles','losses','resources','inputs']
+        # click every view x type via the real buttons
+        for v in views:
+            await pg.click(f'#viewTabs .itab[data-k="{v}"]'); await pg.wait_for_timeout(150)
+            if v=='queries': await check('queries'); continue
+            for t in types:
+                await pg.click(f'#typeTabs .ttab[data-k="{t}"]'); await pg.wait_for_timeout(200)
+                r=await check(f'{v}/{t}')
+                if r['hash']!=f'#{v}-{t}': problems.append((f'{v}/{t} hash',r['hash']))
+                if v=='timelines':
+                    n=await pg.evaluate("document.querySelectorAll('.tl-names > div').length")
+                    if n<3: problems.append((f'{v}/{t} timeline rows',n))
+                if v=='events':
+                    n=await pg.evaluate("document.querySelectorAll('#ev-b tr').length")
+                    if n<1: problems.append((f'{v}/{t} events rows',n))
+        # segments via dropdown
+        await pg.click('#viewTabs .itab[data-k="tables"]'); await pg.click('#typeTabs .ttab[data-k="summary"]')
+        await pg.click('#zoneSel'); await pg.wait_for_timeout(100)
+        items=await pg.evaluate("document.querySelectorAll('#menu div').length")
+        if items<2: problems.append(('zone menu items',items))
+        await pg.click('#menu div[data-k="1"]'); await pg.wait_for_timeout(200); await check('segment 1')
+        await pg.click('#fSeg'); await pg.click('#menu div[data-k="0"]'); await pg.wait_for_timeout(200)
+        # sortable header click + row click on summary zones
+        await pg.click('#t-z th[data-k="2"]'); await pg.click('#t-z tbody tr'); await pg.wait_for_timeout(200); await check('zone row click')
+        await pg.click('#segRow span[data-i="0"]'); await pg.wait_for_timeout(150)
+        # tooltip
+        await pg.hover('#t-p .parse'); await pg.wait_for_timeout(100)
+        tip=await pg.evaluate("getComputedStyle(document.querySelector('#gtip')).display+' | '+document.querySelector('#gtip').innerText")
+        if 'parses' not in tip: problems.append(('tooltip',tip))
+        print('TOOLTIP:',tip.replace('\n',' / '))
+        # modes
+        for m in ['compare','rankings','replay','analyze']:
+            await pg.click(f'#modeTabs .itab[data-k="{m}"]'); await pg.wait_for_timeout(600); await check('mode '+m)
+        await pg.click('#modeTabs .itab[data-k="replay"]'); await pg.wait_for_timeout(500)
+        await pg.click('#rv-play'); await pg.wait_for_timeout(600); await pg.click('#rv-play')
+        for c in ['pov','orbit','top','chase']: await pg.click(f'[data-cam="{c}"]')
+        await pg.select_option('#rv-speed','2')
+        await pg.click('.tl-cv', position={'x':300,'y':50}); await check('replay seek')
+        # events row -> replay
+        await pg.goto(BASE+'index.html#events-summary'); await pg.wait_for_timeout(1200)
+        await pg.click('#ev-f [data-t="Press"]'); await pg.click('#ev-b tr td:nth-child(3)'); await pg.wait_for_timeout(500)
+        if (await pg.evaluate('location.hash'))!='#replay': problems.append(('events row->replay', await pg.evaluate('location.hash')))
+        # boss menu, player name, X
+        await pg.click('#modeTabs .itab[data-k="analyze"]')
+        await pg.click('#boss'); await pg.wait_for_timeout(100); await pg.click('#menu div[data-k="0"]'); await pg.wait_for_timeout(500)
+        r=await check('boss->map page'); print('MAP PAGE', r['hash'])
+        await pg.go_back(); await pg.wait_for_timeout(400)
+        await pg.click('#pX'); await pg.wait_for_timeout(500); r=await check('X -> map'); print('X ->', r['hash'])
+        await pg.go_back(); await pg.wait_for_timeout(400)
+        await pg.click('#pName'); await pg.wait_for_timeout(500); r=await check('name -> profile'); print('NAME ->', r['hash'])
+        # profile filters and links
+        for sel in ['[data-set="pf.type"][data-val="linear"]','[data-set="pf.type"][data-val="staged"]','[data-set="pf.type"][data-val="all"]','[data-set="pf.tier"][data-val="3"]','[data-set="pf.tier"][data-val="0"]']:
+            await pg.click(sel); await pg.wait_for_timeout(150); await check('profile '+sel)
+        await pg.click('#content table a[href^="#map/"]'); await pg.wait_for_timeout(400); r=await check('profile -> breakdown'); print('BREAKDOWN', r['hash'])
+        await pg.click('#content .big a[href^="#map/"]'); await pg.wait_for_timeout(400); r=await check('breakdown X'); print('BREAKDOWN X ->', r['hash'])
+        # map page player link
+        await pg.click('#content a.plink'); await pg.wait_for_timeout(400); r=await check('map -> breakdown'); print('->', r['hash'])
+        # header nav
+        for sel in ['.hlinks a[href="#players"]','.hlinks a[href="#maps"]','.hlinks a[href="#library"]','.nav a[href="#maps"]','.nav a[href="#players"]']:
+            await pg.click(sel); await pg.wait_for_timeout(500); await check(sel)
+        await pg.click('#navTiers'); await pg.click('#menu div[data-k="4"]'); await pg.wait_for_timeout(400); r=await check('tier menu'); print('TIER ->', r['hash'])
+        for sel in ['[data-set="mf.type"][data-val="staged"]','[data-set="mf.logged"][data-val="false"]','[data-set="mf.tier"][data-val="0"]']:
+            await pg.click(sel); await pg.wait_for_timeout(300); await check('maps '+sel)
+        await pg.click('#t-maps th[data-k="4"]'); await pg.wait_for_timeout(200)
+        await pg.click('.nav a[href="#players"]'); await pg.wait_for_timeout(400)
+        await pg.click('[data-set="rf.type"][data-val="staged"]'); await pg.wait_for_timeout(300); await check('players staged')
+        await pg.click('#t-pl th[data-k="3"]'); await pg.click('#t-pl a.plink'); await pg.wait_for_timeout(400); r=await check('players -> profile'); print('PL ->', r['hash'])
+        # search: player + map + enter + button
+        await pg.fill('#q','levi'); await pg.wait_for_timeout(150); await pg.click('#sugg [data-p]'); await pg.wait_for_timeout(400); print('SEARCH P ->', await pg.evaluate('location.hash'))
+        await pg.fill('#q','surf_mesa'); await pg.press('#q','Enter'); await pg.wait_for_timeout(400); print('SEARCH ENTER ->', await pg.evaluate('location.hash'))
+        await pg.fill('#q','lovetunnel'); await pg.click('#qbtn'); await pg.wait_for_timeout(400); print('SEARCH BTN ->', await pg.evaluate('location.hash'))
+        # open report from map page (hosted log)
+        await pg.click('a[data-openfile]'); await pg.wait_for_timeout(1500); r=await check('open report from board'); print('OPEN ->', r['hash'], (await pg.evaluate("document.querySelector('#rtitle').innerText"))[:90])
+        # library open
+        await pg.click('.hlinks a[href="#library"]'); await pg.wait_for_timeout(500); await pg.click('[data-open="0"]'); await pg.wait_for_timeout(1500); r=await check('library open'); print('LIB ->', r['hash'])
+        await pg.click('#shareLnk') if await pg.query_selector('#shareLnk') else problems.append(('no share link',''))
+        # report Rankings mode link to player breakdown
+        await pg.click('#modeTabs .itab[data-k="rankings"]'); await pg.wait_for_timeout(400); await pg.click('#content a.plink'); await pg.wait_for_timeout(400); print('RANK->', await pg.evaluate('location.hash'))
+        # back button returns to report
+        await pg.go_back(); await pg.wait_for_timeout(500); print('BACK ->', await pg.evaluate('location.hash'), await pg.evaluate("getComputedStyle(document.querySelector('#rep')).display"))
+        # unknown routes
+        for h in ['#map/surf_nonexistent','#player/999999','#map/surf_lovetunnel/999']:
+            await pg.goto(BASE+'index.html'+h); await pg.wait_for_timeout(900); await check(h)
+        await pg.screenshot(path='last.png')
+        await b.close()
+    print('ERRORS', json.dumps(errors[:20], indent=1)); print('PROBLEMS', json.dumps(problems, indent=1, default=str))
+if __name__=="__main__": asyncio.run(main())

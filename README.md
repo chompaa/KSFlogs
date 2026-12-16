@@ -34,3 +34,18 @@ Event types: 3 = left start zone (index = stage on staged maps), 2 = entered sta
 ## Hosting
 `site/` deploys to GitHub Pages on every push to `main` (`.github/workflows/pages.yml`).
 Hosted replays live in `site/replays/` and are listed in `site/replays/index.json`; a report can be shared as `https://<site>/?rec=<file>.rec`.
+
+## Pages
+
+- **Home** (`#home`): search, upload, latest logs, recent world records, top players, most-logged maps.
+- **Report** (`#tables-summary` etc.): Tables, Timelines and Events all follow the selected tab (Summary, Speed Gained, Strafes, Ramps…).
+- **Map rankings** (`#map/<map>`): best log per player with time and skill parses, best splits, sum of best.
+- **Player on a map** (`#map/<map>/<playerID>`): that player's splits and parses on the map. ✖ goes back to the map rankings.
+- **Player profile** (`#player/<playerID>`): best parse per map, grouped by tier, filterable by linear/staged and tier.
+- **Rankings** (`#players`) and **Maps** (`#maps`, `#maps/t3`).
+
+Parses are always computed live against every log the site knows about, so they shift as logs are added. The comparison counts appear when you hover a parse, never in the page text.
+
+## Tests
+
+`python3 tests/clickall.py` clicks through every view × tab combination, page, link, menu and filter in headless Chromium and fails on any page error.
