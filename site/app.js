@@ -32,6 +32,17 @@ for (const row of (window.KSF_MAPS_RAW || '').split(';')) {
   MAPS.set(m.name, m); MAPS_BY_ID.set(m.id, m);
 }
 const REF = window.KSF_REF || { runs: [], recs: {}, stage: {} };
+// ID tables from KSF: replay filenames are replay_css_<mapID>_<zone>_<playerID>_<unixtime>.rec
+const IDS = window.KSF_IDS || { maps: {}, players: '' };
+const PLAYER_BY_ID = new Map(), PLAYER_BY_STEAM = new Map();
+for (const line of IDS.players.split('\n')) { const [id, steam, name] = line.split('\t'); if (!id) continue; const p = { id: +id, steam: steam || '', name: name || '' }; PLAYER_BY_ID.set(+id, p); if (steam) PLAYER_BY_STEAM.set(steam, p); }
+const fileParts = f => { const m = /replay_css_(\d+)_(\d+)_(\d+)_(\d+)/i.exec(String(f || '')); return m ? { mapId: +m[1], zone: +m[2], playerId: +m[3], time: +m[4] } : null; };
+// one profile per Steam ID; players missing from the table fall back to their KSF player ID
+const pidOf = f => { const fp = fileParts(f); if (!fp) return null; const p = PLAYER_BY_ID.get(fp.playerId); return p && p.steam ? p.steam : 'id:' + fp.playerId; };
+const nameOf = f => { const fp = fileParts(f); if (!fp) return null; const p = PLAYER_BY_ID.get(fp.playerId); return p && p.name ? p.name : 'Player #' + fp.playerId; };
+// accepts a Steam ID, an id:<n> key or a bare KSF player ID (old links)
+const normPid = x => { if (!x) return x; if (/^\d+$/.test(x)) { const p = PLAYER_BY_ID.get(+x); return p && p.steam ? p.steam : 'id:' + x; } return x; };
+const steam64 = st => { const m = /^STEAM_\d:([01]):(\d+)$/.exec(st || ''); return m ? (76561197960265728n + BigInt(m[2]) * 2n + BigInt(m[1])).toString() : null; };
 const LOCAL_KEY = 'ksflogs:uploads';
 let LOCAL = []; try { LOCAL = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'); } catch (e) { LOCAL = []; }
 const allRefRuns = () => REF.runs.concat(LOCAL);
@@ -70,6 +81,7 @@ const S = { mb: { sort: 'time' }, mbAll: false, page: null, mf: { tier: 0, type:
 function b64ToBuf(b64) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
 function guessMap(name) {
   const fi = KSF.parseFilename(name);
+  if (fi && IDS.maps[fi.mapId] && MAPS.has(IDS.maps[fi.mapId])) return IDS.maps[fi.mapId];
   if (fi && REF.stage[fi.mapId]) return REF.stage[fi.mapId];
   const m = /(surf_[a-z0-9_\-]+)/i.exec(name || ''); if (m && MAPS.has(m[1].toLowerCase())) return m[1].toLowerCase();
   try { const st = JSON.parse(localStorage.getItem('ksflogs:file:' + name) || '{}'); if (st.map) return st.map; } catch (e) { }
@@ -85,7 +97,8 @@ function loadRun(buf, name, meta) {
   const fi = rec.fileInfo || {};
   const ref = REF.runs.find(r => r.file === name.replace(/^.*\//, '')) || null;
   let store = {}; try { store = JSON.parse(localStorage.getItem('ksflogs:file:' + name) || '{}'); } catch (e) { }
-  const run = { buf, rec, R, sum, name, map, ref, meta: Object.assign({ player: (ref && ref.player) || store.player || 'Unknown surfer' }, meta || {}) };
+  const run = { buf, rec, R, sum, name, map, ref, meta: Object.assign({ player: nameOf(name) || (ref && ref.player) || store.player || 'Unknown surfer' }, meta || {}) };
+  run.zone = fi.zone || 0;
   run.parses = computeParses(run);
   return run;
 }
@@ -93,18 +106,19 @@ function remember(run) {
   if (run.ref || !run.map || run.meta.sample) return;
   const key = run.name;
   if (LOCAL.some(r => r.file === key)) return;
+  if (run.zone) return; // stage/bonus replays aren't full-map runs
   LOCAL.push({ map: run.map.name, rank: null, player: run.meta.player, time: run.sum.ticks * 0.015, file: key, s: run.sum, local: 1 });
   try { localStorage.setItem(LOCAL_KEY, JSON.stringify(LOCAL.slice(-400))); } catch (e) { }
   IDX = null; dbInfo();
 }
 // ---------- shared parse helpers (used by reports, map pages, player profiles)
-const pidOf = f => { const m = /^replay_css_\d+_\d+_(\d+)_\d+\.rec$/i.exec(String(f || '').replace(/^.*\//, '')); return m ? m[1] : null; };
 let IDX = null;
 function idx() {
   if (IDX) return IDX;
   const players = new Map(), byMap = new Map();
   for (const r of allRefRuns()) {
     r.pid = pidOf(r.file) || 'n:' + r.player;
+    const known = nameOf(r.file); if (known && !/^Player #/.test(known)) r.player = known;
     let P = players.get(r.pid); if (!P) { P = { pid: r.pid, name: r.player, runs: [] }; players.set(r.pid, P); }
     P.runs.push(r); if (r.player && r.player !== 'Unknown surfer') P.name = r.player;
     if (!byMap.has(r.map)) byMap.set(r.map, []); byMap.get(r.map).push(r);
@@ -229,7 +243,7 @@ q.addEventListener('input', () => {
 let suggAnchor = null; q.addEventListener('focus', () => suggAnchor = null);
 function pickSuggestion(d) {
   sugg.style.display = 'none'; q.value = ''; q.placeholder = 'Search a map or player';
-  if (d.dataset.p) return go('#player/' + encodeURIComponent(d.dataset.p));
+  if (d.dataset.p) return go('#player/' + enc(d.dataset.p));
   const m = d.dataset.m; if (!m) return;
   if (S.pickMapFor) {
     const run = S.pickMapFor; S.pickMapFor = null;
@@ -272,8 +286,8 @@ function readHash() {
   const h = location.hash.slice(1), parts = h.split('/').map(x => { try { return decodeURIComponent(x); } catch (e) { return x; } });
   S.page = null;
   if (h === '' || h === 'home') { S.page = { k: 'home' }; return; }
-  if (parts[0] === 'map' && parts[1]) { S.page = { k: 'map', map: parts[1], pid: parts[2] || null }; return; }
-  if (parts[0] === 'player' && parts[1]) { S.page = { k: 'player', pid: parts[1] }; return; }
+  if (parts[0] === 'map' && parts[1]) { S.page = { k: 'map', map: parts[1], pid: normPid(parts[2]) || null }; return; }
+  if (parts[0] === 'player' && parts[1]) { S.page = { k: 'player', pid: normPid(parts[1]) }; return; }
   if (parts[0] === 'players') { S.page = { k: 'players', board: parts[1], type: parts[2] }; return; }
   if (parts[0] === 'maps') { S.page = { k: 'maps' }; if (parts[1]) S.mf.tier = +parts[1].replace(/\D/g, '') || 0; return; }
   if (parts[0] === 'library') { S.page = { k: 'library' }; loadLibrary().then(() => { if (S.page && S.page.k === 'library') renderAll(); }); return; }
@@ -303,7 +317,7 @@ function renderChrome() {
   $('#zoneName').textContent = S.range ? 'Custom range' : (seg.kind === 'run' ? (m && !m.linear ? 'All Stages' : 'All Checkpoints') : seg.name);
   $('#zoneSub').textContent = S.range ? `${tfmt(relT(S.range[0]))} – ${tfmt(relT(S.range[1]))}` : (seg.kind === 'run' ? 'Entire Run' : tfmt((seg.b - seg.a) * R.opt.dt));
   const pid = runPid(A); $('#pName').textContent = A.meta.player; $('#pName').style.color = tp && isFinite(tp.p) ? QCOL(tp.p) : '#ff7d0a';
-  $('#pName').href = pid ? '#player/' + encodeURIComponent(pid) : '#players'; $('#pName').title = 'Open ' + A.meta.player + '’s profile';
+  $('#pName').href = pid ? '#player/' + enc(pid) : '#players'; $('#pName').title = 'Open ' + A.meta.player + '’s profile';
   $('#pX').href = m ? '#map/' + encodeURIComponent(m.name) : '#maps';
   $('#segRow').innerHTML = R.segments.map((s, i) => `<span data-i="${i}" class="${i === S.seg && !S.range ? 'on' : ''}">${esc(s.kind === 'run' ? 'Run' : s.name)}</span>`).join('');
   document.querySelectorAll('#modeTabs .itab').forEach(b => b.classList.toggle('on', b.dataset.k === S.mode));
@@ -772,7 +786,7 @@ V.events = () => {
   const types = [...new Set(ev.map(e => e.type))];
   const EV_FOR = { gained: ['Strafe', 'Zone'], lost: ['Loss', 'Board ramp'], strafes: ['Strafe'], angles: ['Strafe'], ramps: ['Board ramp', 'Ramp (next face)'], losses: ['Loss'], resources: ['Zone', 'Board ramp'], inputs: ['Press', 'Release'] };
   const want = EV_FOR[S.type], startOn = want ? types.filter(t => want.includes(t)) : types;
-  const pid = runPid(S.A), src = pid ? `<a href="#player/${encodeURIComponent(pid)}" style="color:${QCOL(S.A.parses.time && S.A.parses.time.p)}">${esc(S.A.meta.player)}</a>` : esc(S.A.meta.player);
+  const pid = runPid(S.A), src = pid ? `<a href="#player/${enc(pid)}" style="color:${QCOL(S.A.parses.time && S.A.parses.time.p)}">${esc(S.A.meta.player)}</a>` : esc(S.A.meta.player);
   return panel('Events', 'click a row to open that moment in the replay', `<div class="frow" id="ev-f" style="padding-top:0"><span style="color:#888">Show:</span>${types.map(t => `<span class="lnk ${startOn.includes(t) ? 'on' : ''}" data-t="${esc(t)}">${esc(t)}</span>`).join('')}</div><div id="ev-box" style="max-height:640px;overflow:auto"><table><thead style="position:sticky;top:0"><tr><th>Time</th><th class="r">Tick</th><th>Type</th><th>Source</th><th>Ability</th><th>Details</th></tr></thead><tbody id="ev-b"></tbody></table></div>`) + mount('m-ev', () => {
     const on = new Set(startOn), body = $('#ev-b'), box = $('#ev-box'); let rows = [], shown = 0;
     const row = e => `<tr class="hl" data-i="${e.i}"><td class="num">${tfmt(relT(e.i))}</td><td class="r num">${e.i}</td><td style="color:${e.type === 'Loss' || e.d.includes('SLAM') ? '#ff6b6b' : e.type === 'Zone' ? '#ffb100' : '#ddd'}">${esc(e.type)}</td><td>${src}</td><td class="ab">${esc(e.ab)}</td><td>${esc(e.d)}</td></tr>`;
@@ -964,7 +978,7 @@ V.library = () => {
 
 
 // ------------------------------------------------------------------ pages: maps, map rankings, player breakdown, profiles, global rankings
-const enc = encodeURIComponent;
+const enc = x => encodeURIComponent(x).replace(/%3A/gi, ':'); // keep Steam IDs readable in links
 const mapLink = (name, label, thumb) => `<a href="#map/${enc(name)}" class="mlink">${thumb ? mapThumb(MAPS.get(name), thumb) : ''}${esc(label || name)}</a>`;
 const median = a => { const v = a.filter(isFinite).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : NaN; };
 const mean = a => { const v = a.filter(isFinite); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : NaN; };
@@ -1058,14 +1072,22 @@ function playerRows(P, f) {
   return [...byMap].map(([mn, rs]) => { const map = MAPS.get(mn); rs.sort((x, y) => x.time - y.time); const best = rs[0], lp = logParse(best); return { map, mn, best, lp, n: rs.length, sk: median(rs.map(r => logParse(r).skill.skill)), skObj: lp.skill }; })
     .filter(x => x.map && (f.type === 'all' || (f.type === 'linear') === x.map.linear) && (!f.tier || x.map.tier === f.tier));
 }
+function playerIdLine(pid) {
+  const st = /^STEAM_/.test(pid) ? pid : null, kp = st ? PLAYER_BY_STEAM.get(st) : /^id:\d+$/.test(pid) ? PLAYER_BY_ID.get(+pid.slice(3)) : null, s64 = steam64(st);
+  return [st ? esc(st) : '', kp ? 'KSF ID ' + kp.id : '', st ? `<a href="https://ksf.surf/players/${enc(st)}" target="_blank" rel="noopener">ksf.surf profile ↗</a>` : '', s64 ? `<a href="https://steamcommunity.com/profiles/${s64}" target="_blank" rel="noopener">Steam ↗</a>` : ''].filter(Boolean).join(' · ') || 'Uploaded logs';
+}
 PAGES.player = pg => {
-  const P = idx().players.get(pg.pid);
-  if (!P) return panel('Player not found', '', `No logs for this player yet. <a href="#players">See the rankings</a>`);
+  let P = idx().players.get(pg.pid);
+  if (!P) {
+    const kp = /^STEAM_/.test(pg.pid) ? PLAYER_BY_STEAM.get(pg.pid) : /^id:\d+$/.test(pg.pid || '') ? PLAYER_BY_ID.get(+pg.pid.slice(3)) : null;
+    if (!kp) return panel('Player not found', '', `There's no KSF player with that ID. <a href="#players">See the rankings</a>`);
+    return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px">${esc(kp.name.slice(0, 1).toUpperCase())}</div><div><div class="big">${esc(kp.name)}</div><div class="sub">${playerIdLine(pg.pid)}</div></div></div>` + panel('Map parses', '', `<div style="color:#888">No logs for ${esc(kp.name)} yet. Upload one of their replays and it shows up here.</div>`);
+  }
   const f = S.pf, rows = playerRows(P, f).sort((x, y) => x.map.tier - y.map.tier || x.mn.localeCompare(y.mn));
   const best = mean(rows.map(x => x.lp.time.p)), sk = mean(rows.map(x => x.sk)), wrs = rows.filter(x => x.lp.time.rank === 1).length, logs = rows.reduce((p, x) => p + x.n, 0);
   const tiers = [...new Set(rows.map(x => x.map.tier))];
   const body = tiers.map(t => { const tr = rows.filter(x => x.map.tier === t); return `<tr class="tierhdr"><td colspan=8><span style="color:${tierCol(t)}">Tier ${t}</span> <span style="font-weight:normal;color:#aaa;margin-left:8px">best perf. avg</span> <span style="color:${QCOL(mean(tr.map(x => x.lp.time.p)))}">${f1(mean(tr.map(x => x.lp.time.p)))}</span></td></tr>` + tr.map(x => `<tr><td><a href="#map/${enc(x.mn)}/${enc(P.pid)}" class="mlink">${mapThumb(x.map, 22)}${esc(x.mn)}</a> <span style="color:#777;font-size:10px">${x.map.linear ? 'linear' : 'staged'}</span></td><td class="r">${parseCell(x.lp.time.p, x.lp.time.tip)}</td><td class="r num">${tfmt(x.best.time)}</td><td class="r">${x.lp.time.rank ? '#' + x.lp.time.rank : '—'}</td><td class="r num">${x.n}</td><td class="r">${parseCell(x.sk, skillTip(x.skObj))}</td><td class="r num">${pc(x.best.s.sync)}</td><td>${reportCell(x.best)}</td></tr>`).join(''); }).join('');
-  return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px;border-color:${QCOL(best)};background:linear-gradient(135deg,${QCOL(best)}44,#0b1626)">${esc(P.name.slice(0, 1).toUpperCase())}</div><div><div class="big" style="color:${QCOL(best)}">${esc(P.name)}</div><div class="sub">KSF surfer · ${P.pid.startsWith('n:') ? 'uploaded logs' : 'player ID ' + esc(P.pid)}</div></div></div>` +
+  return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px;border-color:${QCOL(best)};background:linear-gradient(135deg,${QCOL(best)}44,#0b1626)">${esc(P.name.slice(0, 1).toUpperCase())}</div><div><div class="big" style="color:${QCOL(best)}">${esc(P.name)}</div><div class="sub">${playerIdLine(P.pid)}</div></div></div>` +
     panel(`<span style="margin-right:auto">Map parses</span>`, '', `<div class="frow" style="padding-top:0">${pills('pf', 'type', [['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']])}${pills('pf', 'tier', [[0, 'All tiers']].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => [t, 'T' + t])))}</div>
       <div class="perf"><div><div class="pl2">Best Perf. Avg</div><div class="pv" style="color:${QCOL(best)}"${tipAttr('Average of this player’s best time parse on each map shown')}>${isFinite(best) ? f1(best) : '—'}</div></div>
       <div style="font-size:12px;line-height:1.8"><div>Median Skill Avg: <b style="color:${QCOL(sk)}"${tipAttr('Average of the median skill parse on each map')}>${isFinite(sk) ? f1(sk) : '—'}</b></div><div>Maps: <b>${rows.length}</b> · Logs: <b>${logs}</b> · World records: <b style="color:#e5cc80">${wrs}</b></div></div></div>
