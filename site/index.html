@@ -49,9 +49,9 @@ button,select,input{font:inherit;color:inherit}
   <nav class="hlinks"><a href="#library">Replays</a><a href="#players">Rankings</a><a href="#maps">Maps</a><a href="https://ksf.surf/maps">ksf.surf ↗</a></nav>
   <span class="sp"></span>
   <label class="upl" for="fileA"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 1v7M3 4l3-3 3 3M1 10h10" stroke="#ffb100" stroke-width="1.6" fill="none"/></svg>Upload Log (.rec)</label>
-  <input type="file" id="fileA" accept=".rec" multiple hidden>
+  <input type="file" id="fileA" accept=".rec,.zip" multiple hidden><input type="file" id="fileDir" webkitdirectory multiple hidden>
 </header>
-<div class="nav"><a href="#maps">MAPS</a><span class="dd navdd" id="navTiers">TIERS</span><a href="#players">RANKINGS</a><a href="#library">REPLAYS</a><span class="sp"></span><a id="navReport" href="#tables-summary" style="color:#ffb100">CURRENT REPORT</a></div>
+<div class="nav"><a href="#maps">MAPS</a><span class="dd navdd" id="navTiers">TIERS</span><a href="#players">RANKINGS</a><a href="#library">REPLAYS</a><a href="#uploads">UPLOAD LOGS</a><span class="sp"></span><a id="navReport" href="#tables-summary" style="color:#ffb100">CURRENT REPORT</a></div>
 
 <style>
 .rtitle{padding:6px 14px;color:#aaa;font-size:11px;background:#050505;border-bottom:1px solid #1a1a1a}
@@ -179,6 +179,7 @@ tr.tierhdr td{background:#1a2333!important;color:#fff;font-weight:bold}
 <script src="refdata_raw.js"></script>
 <script src="refdecode.js"></script>
 <script src="bsp.js"></script>
+<script src="config.js"></script>
 <script src="ids.js"></script>
 <script src="app.js"></script>
 </body>

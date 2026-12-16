@@ -45,7 +45,47 @@ const normPid = x => { if (!x) return x; if (/^\d+$/.test(x)) { const p = PLAYER
 const steam64 = st => { const m = /^STEAM_\d:([01]):(\d+)$/.exec(st || ''); return m ? (76561197960265728n + BigInt(m[2]) * 2n + BigInt(m[1])).toString() : null; };
 const LOCAL_KEY = 'ksflogs:uploads';
 let LOCAL = []; try { LOCAL = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'); } catch (e) { LOCAL = []; }
-const allRefRuns = () => REF.runs.concat(LOCAL);
+// ---------- log sources: bundled record runs, the hosted API, and this browser's own uploads
+const API = ((window.KSF_CONFIG || {}).api || '').replace(/\/+$/, '');
+const HOSTED = new Map();          // file -> log entry served by the API
+const LOCALREC = new Set();        // files whose bytes are kept in this browser (IndexedDB)
+let ALL = null;
+function buildAll() {
+  const seen = new Set(), out = [];
+  const add = r => { if (!r || !r.s || seen.has(r.file)) return; const fp = fileParts(r.file); if (fp && fp.zone) return; seen.add(r.file); out.push(r); };
+  REF.runs.forEach(add); HOSTED.forEach(add); LOCAL.forEach(add);
+  return out;
+}
+const allRefRuns = () => ALL || (ALL = buildAll());
+function dataChanged() { ALL = null; IDX = null; dbInfo(); }
+// IndexedDB: replay bytes and summaries of logs uploaded in this browser
+const DB = (() => {
+  let p = null;
+  const open = () => p || (p = new Promise((res, rej) => { const q = indexedDB.open('ksflogs', 1); q.onupgradeneeded = () => { q.result.createObjectStore('recs'); q.result.createObjectStore('logs'); }; q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }));
+  const tx = async (store, mode, fn) => { const db = await open(); return new Promise((res, rej) => { const t = db.transaction(store, mode), r = fn(t.objectStore(store)); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); };
+  return { put: (st, k, v) => tx(st, 'readwrite', o => o.put(v, k)), get: (st, k) => tx(st, 'readonly', o => o.get(k)), all: st => tx(st, 'readonly', o => o.getAll()), keys: st => tx(st, 'readonly', o => o.getAllKeys()) };
+})();
+async function loadLocalStore() {
+  try {
+    for (const e of LOCAL) await DB.put('logs', e.file, e); // move older localStorage uploads into IndexedDB
+    if (LOCAL.length) localStorage.removeItem(LOCAL_KEY);
+    LOCAL = (await DB.all('logs')) || []; (await DB.keys('recs') || []).forEach(k => LOCALREC.add(k));
+  } catch (e) { console.warn('IndexedDB unavailable', e); }
+  dataChanged();
+}
+async function loadHosted() {
+  if (!API) return;
+  let after = 0;
+  try {
+    for (;;) {
+      const r = await fetch(`${API}/api/logs?after=${after}&limit=5000`); if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      for (const e of j.logs) if (e.s) HOSTED.set(e.file, { file: e.file, map: e.map, time: e.time, rank: null, player: nameOf(e.file) || 'Unknown surfer', s: e.s, hosted: 1, unv: !e.v });
+      if (!j.next) break; after = j.next;
+    }
+  } catch (e) { console.warn('Could not load hosted logs', e); flash('Could not reach the KSFlogs server, showing bundled logs only', true); }
+  dataChanged();
+}
 function dbInfo() { const I = idx(); $('#dbInfo').textContent = `${allRefRuns().length.toLocaleString()} logs · ${I.byMap.size} maps · ${I.players.size} players`; }
 
 // percentile = share of reference runs you beat (ties count half), like a WCL parse
@@ -102,14 +142,44 @@ function loadRun(buf, name, meta) {
   run.parses = computeParses(run);
   return run;
 }
+const logEntry = run => ({ map: run.map.name, rank: null, player: run.meta.player, time: run.sum.ticks * 0.015, file: run.name, s: run.sum, local: 1 });
+// ---------- uploads to the hosted API
+const adminToken = () => { try { return localStorage.getItem('ksflogs:adminToken') || ''; } catch (e) { return ''; } };
+async function uploadBytes(file, buf, entry) {
+  if (!API) return { status: 'local' };
+  if (!fileParts(file)) return { status: 'skipped', error: 'Filename isn’t a KSF replay name, kept in this browser only' };
+  const fd = new FormData();
+  fd.append('rec', new Blob([buf], { type: 'application/octet-stream' }), file);
+  fd.append('meta', JSON.stringify({ map: entry.map, time: entry.time, ticks: entry.s.ticks, summary: entry.s }));
+  const h = {}, tok = adminToken(); if (tok) h.Authorization = 'Bearer ' + tok;
+  const r = await fetch(`${API}/api/logs/${encodeURIComponent(file)}`, { method: 'POST', body: fd, headers: h });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+  if (!HOSTED.has(file)) HOSTED.set(file, Object.assign({}, entry, { hosted: 1, local: 0, unv: !(j.verified || j.status === 'verified') }));
+  return j;
+}
+async function uploadRun(run) {
+  try { const j = await uploadBytes(run.name, run.buf, logEntry(run)); dataChanged(); return j; }
+  catch (e) { DB.put('recs', run.name, run.buf).then(() => LOCALREC.add(run.name)).catch(() => { }); flash('Upload failed: ' + e.message + ' (kept in this browser)', true); throw e; }
+}
+async function fetchRec(file) {
+  const have = S.runs.find(x => x.name === file); if (have) return have.buf;
+  if (LOCALREC.has(file)) { const b = await DB.get('recs', file); if (b) return b; }
+  if (API && HOSTED.has(file)) { const r = await fetch(`${API}/api/rec/${encodeURIComponent(file)}`); if (r.ok) return r.arrayBuffer(); }
+  if (LIB && LIB.some(e => e.file === file)) { const r = await fetch('replays/' + file); if (r.ok) return r.arrayBuffer(); }
+  if (API) { const r = await fetch(`${API}/api/rec/${encodeURIComponent(file)}`); if (r.ok) return r.arrayBuffer(); }
+  throw new Error('This replay isn’t stored on KSFlogs yet');
+}
 function remember(run) {
   if (run.ref || !run.map || run.meta.sample) return;
   const key = run.name;
   if (LOCAL.some(r => r.file === key)) return;
   if (run.zone) return; // stage/bonus replays aren't full-map runs
-  LOCAL.push({ map: run.map.name, rank: null, player: run.meta.player, time: run.sum.ticks * 0.015, file: key, s: run.sum, local: 1 });
-  try { localStorage.setItem(LOCAL_KEY, JSON.stringify(LOCAL.slice(-400))); } catch (e) { }
-  IDX = null; dbInfo();
+  const e = logEntry(run); LOCAL.push(e);
+  DB.put('logs', key, e).catch(() => { });
+  if (!API) DB.put('recs', key, run.buf).then(() => LOCALREC.add(key)).catch(() => { });
+  else uploadRun(run).catch(() => { });
+  dataChanged();
 }
 // ---------- shared parse helpers (used by reports, map pages, player profiles)
 let IDX = null;
@@ -121,6 +191,7 @@ function idx() {
     const known = nameOf(r.file); if (known && !/^Player #/.test(known)) r.player = known;
     let P = players.get(r.pid); if (!P) { P = { pid: r.pid, name: r.player, runs: [] }; players.set(r.pid, P); }
     P.runs.push(r); if (r.player && r.player !== 'Unknown surfer') P.name = r.player;
+    if (r.unv) continue; // unverified uploads stay out of rankings and parse pools
     if (!byMap.has(r.map)) byMap.set(r.map, []); byMap.get(r.map).push(r);
   }
   return IDX = { players, byMap, parse: new Map() };
@@ -182,20 +253,97 @@ function addRun(run, makeActive) {
   else if (!S.B) S.B = run;
   renderAll();
 }
+// ---------- uploads: single files open their report; batches run through the upload queue
+async function expandFiles(files) {
+  const out = [];
+  for (const f of files) {
+    if (/\.zip$/i.test(f.name) && window.JSZip) {
+      try { const z = await JSZip.loadAsync(f); for (const e of Object.values(z.files)) if (!e.dir && /\.rec$/i.test(e.name)) out.push({ name: e.name.replace(/^.*\//, ''), read: () => e.async('arraybuffer') }); }
+      catch (err) { if (/\.(bsp)/i.test(f.name)) continue; flash('Couldn’t open ' + f.name + ': ' + err.message, true); }
+    } else if (/\.rec$/i.test(f.name)) out.push({ name: f.name, read: () => f.arrayBuffer() });
+  }
+  return out;
+}
+async function entriesFromDrop(dt) { // walks dropped folders
+  const items = [...(dt.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (!items.length) return [...dt.files];
+  const files = [];
+  const walk = async ent => {
+    if (ent.isFile) { files.push(await new Promise((res, rej) => ent.file(res, rej))); return; }
+    const rd = ent.createReader(); let batch;
+    do { batch = await new Promise((res, rej) => rd.readEntries(res, rej)); for (const c of batch) await walk(c); } while (batch.length);
+  };
+  for (const it of items) await walk(it);
+  return files;
+}
+const UP = { running: false, total: 0, done: 0, added: 0, dupes: 0, failed: 0, sent: 0, unsent: 0, rows: [], cancel: false };
 async function handleFiles(files) {
-  const bsp = [...files].filter(f => /\.(bsp|zip|bz2)$/i.test(f.name));
+  files = [...files];
+  const bsp = files.filter(f => /\.(bsp|bz2)$/i.test(f.name) || (/\.zip$/i.test(f.name) && /surf_/i.test(f.name) && !/replay/i.test(f.name)));
   for (const f of bsp) { try { S.mapGeo = await KSFBSP.loadMapFile(f); flash(`Loaded map geometry ${S.mapGeo.name} (${S.mapGeo.geo.tris.toLocaleString()} triangles)`); if (S.mode === 'replay') renderAll(); } catch (e) { flash(e.message, true); } }
-  const recs = [...files].filter(f => !/\.(bsp|zip|bz2)$/i.test(f.name));
-  let first = true;
-  for (const f of recs) { try { const run = loadRun(await f.arrayBuffer(), f.name); if (first) { const fromPage = !!S.page; S.page = null; S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary'; syncHash(fromPage); } addRun(run, first); first = false; } catch (e) { flash(e.message, true); } }
-  if (!first && !S.A.map) { flash('Which map is this replay from? Type it in the search box.'); prompt2(); }
+  const recs = await expandFiles(files.filter(f => !bsp.includes(f)));
+  if (!recs.length) return;
+  if (recs.length === 1) {
+    try {
+      const run = loadRun(await recs[0].read(), recs[0].name);
+      const fromPage = !!S.page; S.page = null; S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary'; syncHash(fromPage);
+      addRun(run, true);
+      if (!run.map) { flash('Which map is this replay from? Type it in the search box.'); prompt2(); }
+    } catch (e) { flash(e.message, true); }
+    return;
+  }
+  return batchUpload(recs);
+}
+async function batchUpload(recs) {
+  if (UP.running) { flash('An upload is already running', true); return; }
+  Object.assign(UP, { running: true, total: recs.length, done: 0, added: 0, dupes: 0, failed: 0, sent: 0, unsent: 0, rows: [], cancel: false });
+  go('#uploads');
+  const known = new Set(allRefRuns().map(r => r.file).concat([...HOSTED.keys()]));
+  const inflight = new Set();
+  const row = (name, status, r, err) => { UP.rows.push({ name, status, r, err }); if (UP.rows.length > 500) UP.rows.shift(); };
+  let lastPaint = 0;
+  for (const it of recs) {
+    if (UP.cancel) break;
+    try {
+      if (known.has(it.name) && !(API && adminToken() && HOSTED.get(it.name)?.unv)) { UP.dupes++; row(it.name, 'already logged'); }
+      else {
+        const buf = await it.read(), run = loadRun(buf, it.name);
+        if (!run.map) { UP.failed++; row(it.name, 'failed', null, 'Unknown map ID'); }
+        else if (run.zone) { UP.failed++; row(it.name, 'skipped', null, 'Stage/bonus replay, not a full run'); }
+        else {
+          const e = logEntry(run); known.add(it.name); UP.added++;
+          if (API) {
+            while (inflight.size >= 4) await Promise.race(inflight);
+            const p = uploadBytes(it.name, buf, e).then(() => { UP.sent++; }).catch(err => { UP.unsent++; row(it.name, 'not uploaded', null, err.message); LOCAL.push(e); DB.put('logs', e.file, e).catch(() => { }); DB.put('recs', e.file, buf).then(() => LOCALREC.add(e.file)).catch(() => { }); }).finally(() => inflight.delete(p));
+            inflight.add(p);
+          } else { LOCAL.push(e); await DB.put('logs', e.file, e).catch(() => { }); await DB.put('recs', e.file, buf).then(() => LOCALREC.add(e.file)).catch(() => { }); }
+          row(it.name, 'added', e);
+        }
+      }
+    } catch (err) { UP.failed++; row(it.name, 'failed', null, err.message); }
+    UP.done++;
+    if (performance.now() - lastPaint > 400) { lastPaint = performance.now(); paintUploads(); await new Promise(r => setTimeout(r, 0)); }
+  }
+  await Promise.allSettled([...inflight]);
+  UP.running = false; dataChanged(); paintUploads(); if (S.page && S.page.k === 'uploads') renderAll();
+  flash(`Upload finished: ${UP.added} new logs` + (UP.dupes ? `, ${UP.dupes} already logged` : '') + (UP.failed ? `, ${UP.failed} failed` : ''), !!UP.failed && !UP.added);
+}
+function paintUploads() { const el = document.getElementById('upstat'); if (el) el.innerHTML = upStatHtml(); }
+function upStatHtml() {
+  const pct = UP.total ? Math.round(100 * UP.done / UP.total) : 0;
+  return `<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:center;font-size:12px"><div style="flex:1;min-width:240px"><div style="height:10px;background:#1a1a1a;border:1px solid #333"><div style="height:100%;width:${pct}%;background:#2a6fcf"></div></div><div style="margin-top:4px;color:#aaa">${UP.running ? 'Analysing' : 'Finished'} ${UP.done.toLocaleString()} of ${UP.total.toLocaleString()} replays</div></div>
+    <div>New logs <b style="color:#2bdd66">${UP.added.toLocaleString()}</b></div><div>Already logged <b>${UP.dupes.toLocaleString()}</b></div><div>Failed <b style="color:${UP.failed ? '#ff5a5a' : '#fff'}">${UP.failed.toLocaleString()}</b></div>
+    ${API ? `<div>Stored on KSFlogs <b style="color:#3db0ff">${UP.sent.toLocaleString()}</b>${UP.unsent ? ` · not uploaded <b style="color:#ff5a5a">${UP.unsent}</b>` : ''}</div>` : '<div style="color:#ffb100">Saved in this browser only (no server configured)</div>'}
+    ${UP.running ? '<span class="btn" id="upCancel">Stop</span>' : ''}</div>`;
 }
 $('#fileA').addEventListener('change', e => { handleFiles(e.target.files); e.target.value = ''; });
+$('#fileDir').addEventListener('change', e => { handleFiles(e.target.files); e.target.value = ''; });
+document.addEventListener('click', e => { if (e.target.id === 'upCancel') { UP.cancel = true; e.target.textContent = 'Stopping…'; } });
 let dragDepth = 0;
 addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('#drop').classList.add('on'); });
 addEventListener('dragleave', () => { if (--dragDepth <= 0) $('#drop').classList.remove('on'); });
 addEventListener('dragover', e => e.preventDefault());
-addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; $('#drop').classList.remove('on'); handleFiles(e.dataTransfer.files); });
+addEventListener('drop', async e => { e.preventDefault(); dragDepth = 0; $('#drop').classList.remove('on'); handleFiles(await entriesFromDrop(e.dataTransfer)); });
 let toastT = 0;
 function flash(msg, bad) { const el = $('#toast'); el.innerHTML = `<span style="color:${bad ? '#ff5a5a' : '#2bdd66'}">${esc(msg)}</span>`; el.style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(() => el.style.display = 'none', 4500); }
 // hover tooltips
@@ -290,6 +438,7 @@ function readHash() {
   if (parts[0] === 'player' && parts[1]) { S.page = { k: 'player', pid: normPid(parts[1]) }; return; }
   if (parts[0] === 'players') { S.page = { k: 'players', board: parts[1], type: parts[2] }; return; }
   if (parts[0] === 'maps') { S.page = { k: 'maps' }; if (parts[1]) S.mf.tier = +parts[1].replace(/\D/g, '') || 0; return; }
+  if (parts[0] === 'uploads') { S.page = { k: 'uploads' }; return; }
   if (parts[0] === 'library') { S.page = { k: 'library' }; loadLibrary().then(() => { if (S.page && S.page.k === 'library') renderAll(); }); return; }
   if (MODES.some(m => m[0] === h)) { S.mode = h; return; }
   const [v, t] = h.split('-'); if (VIEWS.some(x => x[0] === v)) { S.mode = 'analyze'; S.view = v; if (TYPES.some(x => x[0] === t)) S.type = t; }
@@ -961,11 +1110,11 @@ async function loadLibrary() {
   try { const r = await fetch('replays/index.json', { cache: 'no-cache' }); LIB = r.ok ? await r.json() : []; } catch (e) { LIB = []; }
   return LIB;
 }
-const safeRec = f => /^[A-Za-z0-9_.\-]+\.rec$/.test(f || '') ? f : null;
+const safeRec = f => /^[A-Za-z0-9_.\-() ]+\.rec$/.test(f || '') ? f : null;
 async function openLibraryReplay(file, meta) {
   const f = safeRec(file); if (!f) throw new Error('Not a replay file name');
-  const r = await fetch('replays/' + f); if (!r.ok) throw new Error('Replay not found on this site: ' + f);
-  const run = loadRun(await r.arrayBuffer(), f, Object.assign({ lib: true }, meta || {}));
+  if (!LIB) await loadLibrary();
+  const run = loadRun(await fetchRec(f), f, Object.assign({ lib: true }, meta || {}));
   addRun(run, true);
   const u = new URL(location.href); u.searchParams.set('rec', f); history.replaceState(null, '', u.pathname + u.search + location.hash); renderTitle();
 }
@@ -1003,7 +1152,7 @@ document.addEventListener('click', async e => {
   scrollTo(0, 0);
 });
 const ksfReplay = r => `https://ksf.surf/replays/${enc(r.map)}/${enc(r.file)}`;
-const hasRec = r => S.runs.some(x => x.name === r.file) || (LIB && LIB.some(e => e.file === r.file));
+const hasRec = r => S.runs.some(x => x.name === r.file) || HOSTED.has(r.file) || LOCALREC.has(r.file) || (LIB && LIB.some(e => e.file === r.file));
 const openLink = (r, to, label, cls) => `<a href="#" class="${cls || ''}" data-openfile="${esc(r.file)}" data-to="${to}" data-map="${esc(r.map)}" data-player="${esc(r.player)}">${label}</a>`;
 function reportCell(r) {
   if (hasRec(r)) return openLink(r, 'tables', 'Report') + ' · ' + openLink(r, 'replay', '▶ Replay');
@@ -1067,8 +1216,8 @@ function playerOnMap(map, pid) {
     ${panel('Parses', 'hover a parse for the comparison', `<table><thead><tr><th>Metric</th><th class="r">Parse</th><th class="r">Value</th><th class="r">Map median</th></tr></thead><tbody>${METRICS.map(m => `<tr><td${tipAttr(esc(m.d))}>${m.n}</td><td class="r">${parseCell(M[m.k].p, metricTip(m, M[m.k]))}</td><td class="r num">${m.f(M[m.k].v)}</td><td class="r num" style="color:#999">${isFinite(med(m.k)) ? m.f(med(m.k)) : '—'}</td></tr>`).join('')}</tbody></table>`)}</div>` +
     mount('m-pom', () => document.querySelectorAll('[data-pom]').forEach(x => x.onclick = () => { S.pom = { pid, map: map.name, i: +x.dataset.pom }; renderAll(); }));
 }
-function playerRows(P, f) {
-  const byMap = new Map(); for (const r of P.runs) { if (!byMap.has(r.map)) byMap.set(r.map, []); byMap.get(r.map).push(r); }
+function playerRows(P, f, withUnverified) {
+  const byMap = new Map(); for (const r of P.runs) { if (r.unv && !withUnverified) continue; if (!byMap.has(r.map)) byMap.set(r.map, []); byMap.get(r.map).push(r); }
   return [...byMap].map(([mn, rs]) => { const map = MAPS.get(mn); rs.sort((x, y) => x.time - y.time); const best = rs[0], lp = logParse(best); return { map, mn, best, lp, n: rs.length, sk: median(rs.map(r => logParse(r).skill.skill)), skObj: lp.skill }; })
     .filter(x => x.map && (f.type === 'all' || (f.type === 'linear') === x.map.linear) && (!f.tier || x.map.tier === f.tier));
 }
@@ -1083,10 +1232,10 @@ PAGES.player = pg => {
     if (!kp) return panel('Player not found', '', `There's no KSF player with that ID. <a href="#players">See the rankings</a>`);
     return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px">${esc(kp.name.slice(0, 1).toUpperCase())}</div><div><div class="big">${esc(kp.name)}</div><div class="sub">${playerIdLine(pg.pid)}</div></div></div>` + panel('Map parses', '', `<div style="color:#888">No logs for ${esc(kp.name)} yet. Upload one of their replays and it shows up here.</div>`);
   }
-  const f = S.pf, rows = playerRows(P, f).sort((x, y) => x.map.tier - y.map.tier || x.mn.localeCompare(y.mn));
+  const f = S.pf, rows = playerRows(P, f, true).sort((x, y) => x.map.tier - y.map.tier || x.mn.localeCompare(y.mn));
   const best = mean(rows.map(x => x.lp.time.p)), sk = mean(rows.map(x => x.sk)), wrs = rows.filter(x => x.lp.time.rank === 1).length, logs = rows.reduce((p, x) => p + x.n, 0);
   const tiers = [...new Set(rows.map(x => x.map.tier))];
-  const body = tiers.map(t => { const tr = rows.filter(x => x.map.tier === t); return `<tr class="tierhdr"><td colspan=8><span style="color:${tierCol(t)}">Tier ${t}</span> <span style="font-weight:normal;color:#aaa;margin-left:8px">best perf. avg</span> <span style="color:${QCOL(mean(tr.map(x => x.lp.time.p)))}">${f1(mean(tr.map(x => x.lp.time.p)))}</span></td></tr>` + tr.map(x => `<tr><td><a href="#map/${enc(x.mn)}/${enc(P.pid)}" class="mlink">${mapThumb(x.map, 22)}${esc(x.mn)}</a> <span style="color:#777;font-size:10px">${x.map.linear ? 'linear' : 'staged'}</span></td><td class="r">${parseCell(x.lp.time.p, x.lp.time.tip)}</td><td class="r num">${tfmt(x.best.time)}</td><td class="r">${x.lp.time.rank ? '#' + x.lp.time.rank : '—'}</td><td class="r num">${x.n}</td><td class="r">${parseCell(x.sk, skillTip(x.skObj))}</td><td class="r num">${pc(x.best.s.sync)}</td><td>${reportCell(x.best)}</td></tr>`).join(''); }).join('');
+  const body = tiers.map(t => { const tr = rows.filter(x => x.map.tier === t); return `<tr class="tierhdr"><td colspan=8><span style="color:${tierCol(t)}">Tier ${t}</span> <span style="font-weight:normal;color:#aaa;margin-left:8px">best perf. avg</span> <span style="color:${QCOL(mean(tr.map(x => x.lp.time.p)))}">${f1(mean(tr.map(x => x.lp.time.p)))}</span></td></tr>` + tr.map(x => `<tr><td><a href="#map/${enc(x.mn)}/${enc(P.pid)}" class="mlink">${mapThumb(x.map, 22)}${esc(x.mn)}</a> <span style="color:#777;font-size:10px">${x.map.linear ? 'linear' : 'staged'}</span>${x.best.unv ? ` <span style="color:#ffb100;font-size:10px"${tipAttr('Uploaded by a player, not yet verified against KSF’s replays. Unverified logs don’t count in rankings.')}>unverified</span>` : ''}</td><td class="r">${parseCell(x.lp.time.p, x.lp.time.tip)}</td><td class="r num">${tfmt(x.best.time)}</td><td class="r">${x.lp.time.rank ? '#' + x.lp.time.rank : '—'}</td><td class="r num">${x.n}</td><td class="r">${parseCell(x.sk, skillTip(x.skObj))}</td><td class="r num">${pc(x.best.s.sync)}</td><td>${reportCell(x.best)}</td></tr>`).join(''); }).join('');
   return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px;border-color:${QCOL(best)};background:linear-gradient(135deg,${QCOL(best)}44,#0b1626)">${esc(P.name.slice(0, 1).toUpperCase())}</div><div><div class="big" style="color:${QCOL(best)}">${esc(P.name)}</div><div class="sub">${playerIdLine(P.pid)}</div></div></div>` +
     panel(`<span style="margin-right:auto">Map parses</span>`, '', `<div class="frow" style="padding-top:0">${pills('pf', 'type', [['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']])}${pills('pf', 'tier', [[0, 'All tiers']].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => [t, 'T' + t])))}</div>
       <div class="perf"><div><div class="pl2">Best Perf. Avg</div><div class="pv" style="color:${QCOL(best)}"${tipAttr('Average of this player’s best time parse on each map shown')}>${isFinite(best) ? f1(best) : '—'}</div></div>
@@ -1124,6 +1273,14 @@ PAGES.maps = () => {
     ]));
 };
 PAGES.library = () => V.library();
+PAGES.uploads = () => {
+  const rows = UP.rows.slice().reverse();
+  return `<div class="chead"><div><div class="big">Upload logs</div><div class="sub">Drop .rec files, a folder or a .zip anywhere on this page${API ? ' · each log is stored on KSFlogs permanently' : ' · no server is configured, so logs stay in this browser'}</div></div></div>
+    <div class="abar"><label class="btn on" for="fileA">Choose .rec / .zip files</label><label class="btn" for="fileDir">Choose a folder</label>${API ? `<span class="btn" id="tokBtn"${tipAttr('Uploads made with the admin key count as verified and enter the rankings. Others are stored as unverified.')}>${adminToken() ? 'Admin key set ✓' : 'Admin key…'}</span>` : ''}</div>
+    ${UP.total ? panel('Progress', '', `<div id="upstat">${upStatHtml()}</div>`) : ''}
+    ${rows.length ? panel('Results', 'newest first', `<div class="scroll" style="max-height:60vh"><table><thead><tr><th>File</th><th>Status</th><th>Player</th><th>Map</th><th class="r">Time</th></tr></thead><tbody>${rows.map(x => `<tr><td style="color:#999">${esc(x.name)}</td><td style="color:${x.status === 'added' ? '#2bdd66' : x.status === 'already logged' ? '#aaa' : '#ff5a5a'}">${esc(x.status)}${x.err ? ' · ' + esc(x.err) : ''}</td><td>${x.r ? `<a href="#player/${enc(pidOf(x.r.file) || '')}">${esc(x.r.player)}</a>` : ''}</td><td>${x.r ? mapLink(x.r.map) : ''}</td><td class="r num">${x.r ? tfmt(x.r.time) : ''}</td></tr>`).join('')}</tbody></table></div>`) : ''}` +
+    mount('m-up', () => { const b = $('#tokBtn'); if (b) b.onclick = () => { const v = prompt('Admin key for verified uploads (leave empty to clear). It is stored in this browser only.', ''); if (v === null) return; try { v ? localStorage.setItem('ksflogs:adminToken', v.trim()) : localStorage.removeItem('ksflogs:adminToken'); } catch (e) { } renderAll(); }; });
+};
 
 // ------------------------------------------------------------------ front page
 // leaderboards across players (home page cards + rankings page)
@@ -1172,7 +1329,7 @@ PAGES.home = () => {
     .hsearch{display:flex;max-width:880px;margin:16px auto 0}.hsearch input{flex:1;font-size:14px;padding:9px 12px;background:#111;border:1px solid #3a3a3a;border-right:0}.hsearch button{background:#2a6fcf;border:0;padding:0 16px;color:#fff;font-weight:bold;cursor:pointer}
     .hcta{display:flex;gap:8px;max-width:880px;margin:8px auto 0;flex-wrap:wrap}.hcta a,.hcta label{padding:6px 12px;border:1px solid #3d6a99;background:#10203a;color:#fff;cursor:pointer;font-size:11.5px}.hcta .pri{background:#c98a00;border-color:#ffb100;color:#000;font-weight:bold}</style>
   <div class="hsearch"><input id="hq" placeholder="Search a map or player, e.g. surf_lovetunnel" aria-label="Search a map or player" autocomplete="off"><button id="hqb">Search</button></div>
-  <div class="hcta"><label class="pri" for="fileA">Upload a log (.rec)</label><a href="#maps">Browse maps</a><a href="#players">Player rankings</a><a href="#library">Hosted replays</a></div>
+  <div class="hcta"><label class="pri" for="fileA">Upload logs (.rec / .zip)</label><label for="fileDir">Upload a folder</label><a href="#maps">Browse maps</a><a href="#players">Player rankings</a><a href="#library">Hosted replays</a></div>
   <div class="hwrap">${zone('linear', 'Linear Maps', 'linear-gradient(135deg,#1d5a8a,#0b1626)')}${zone('staged', 'Staged Maps', 'linear-gradient(135deg,#7a4a1d,#1a0f05)')}
   <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))">${panel('Latest logs', '', `<table>${th}<tbody>${latest.map(logRow).join('')}</tbody></table>`)}${panel('Recent world records', '', `<table>${th}<tbody>${wrs.map(logRow).join('')}</tbody></table>`)}</div></div>` +
   mount('m-home', () => {
@@ -1195,6 +1352,7 @@ PAGES.home = () => {
   if (!S.page) { history.replaceState(null, '', location.pathname + location.search + '#home'); readHash(); }
   renderAll();
   loadLibrary().then(() => renderAll());
+  Promise.all([loadLocalStore(), loadHosted()]).then(() => renderAll());
 })();
 dbInfo();
 }
