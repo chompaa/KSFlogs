@@ -117,7 +117,7 @@ function derive(s) {
 }
 
 // ------------------------------------------------------------------ state
-const S = { mb: { sort: 'time' }, mbAll: false, page: null, mf: { tier: 0, type: 'all', logged: true }, pf: { type: 'all', tier: 0 }, rf: { type: 'all' }, runs: [], A: null, B: null, seg: 0, range: null, mode: 'analyze', view: 'tables', type: 'summary', cursor: 0, playing: false, mapGeo: null };
+const S = { ghosts: [], mb: { sort: 'time' }, mbAll: false, page: null, mf: { tier: 0, type: 'all', logged: true }, pf: { type: 'all', tier: 0 }, rf: { type: 'all' }, runs: [], A: null, B: null, seg: 0, range: null, mode: 'analyze', view: 'tables', type: 'summary', cursor: 0, playing: false, mapGeo: null };
 function b64ToBuf(b64) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
 function guessMap(name) {
   const fi = KSF.parseFilename(name);
@@ -990,12 +990,39 @@ V.replay = () => {
   <div class="ctl"><button class="btn on" id="rv-play" style="min-width:74px">▶ Play</button><select class="btn" id="rv-speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
    <span style="color:#999;margin-left:6px">Camera</span>${['pov', 'chase', 'orbit', 'top'].map(c => `<button class="btn ${c === 'chase' ? 'on' : ''}" data-cam="${c}">${{ pov: 'First person', chase: 'Chase', orbit: 'Orbit', top: 'Top down' }[c]}</button>`).join('')}
    <span style="flex:1"></span><label class="btn" for="fileMap">${S.mapGeo ? 'Map: ' + esc(S.mapGeo.name) : 'Load map geometry (.bsp / .zip)'}</label><input type="file" id="fileMap" accept=".bsp,.zip" hidden></div>
-  <div class="rv" id="rv"><div class="hud" style="left:50%;bottom:14px;transform:translateX(-50%);text-align:center" id="hud-c"></div><div class="hud" style="left:12px;top:10px" id="hud-l"></div><div class="hud" style="right:12px;top:10px;text-align:right" id="hud-r"></div>
+  <div class="ctl" id="botbar"><span style="color:#999">Bots in this replay:</span><span class="bot" style="border-color:#ffb100"><i style="background:#ffb100"></i>${esc(S.A.meta.player)} ${tfmt(S.A.sum.ticks * .015)}</span>${ghostList().map((g, k) => `<span class="bot" style="border-color:${GHOST_COL[k % GHOST_COL.length]}"><i style="background:${GHOST_COL[k % GHOST_COL.length]}"></i>${esc(g.meta.player)} ${tfmt(g.sum.ticks * .015)} <b data-rmghost="${k}" title="Remove from replay" role="button" aria-label="Remove ${esc(g.meta.player)}">✕</b></span>`).join('')}<span class="btn dd" id="addGhost">+ Add a run</span><input type="file" id="fileGhost" accept=".rec" multiple hidden></div>
+  <div class="rv" id="rv"><div class="hud" style="left:50%;bottom:14px;transform:translateX(-50%);text-align:center" id="hud-c"></div><div class="hud" style="left:12px;top:10px" id="hud-l"></div><div class="hud" style="right:12px;top:10px;text-align:right" id="hud-r"></div><div class="hud" style="right:12px;bottom:12px;text-align:right" id="hud-g"></div><div id="rv-labels" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"></div>
    <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div></div>
   <input type="range" id="rv-slider" min="0" max="${R.rec.n - 1}" value="${S.cursor}" style="width:100%;margin:6px 0" aria-label="Replay position">
   ${panel('Timeline', 'the playhead follows the replay — click anywhere on it to seek', mount('rv-tl', el => { RVT = mountTimeline(el, { range: [0, R.rec.n - 1], noRange: true, onSeek: () => RV && RV.seek(S.cursor) }); }))}
-  ${mount('rv-m', () => initReplay())}`;
+  ${mount('rv-m', () => { initReplay(); bindGhostBar(); })}`;
 };
+// ---------- extra bots ("ghosts") in the replay: other runs of the same map, synced from the start zone
+const GHOST_COL = ['#3db0ff', '#ff5ad6', '#2bdd66', '#ffffff', '#ff7d3a', '#b48cff'];
+const ghostList = () => S.ghosts.filter(g => g !== S.A && (!S.A.map || !g.map || g.map === S.A.map)).slice(0, 6);
+function addGhost(run) {
+  if (run === S.A || S.ghosts.some(g => g.name === run.name)) return;
+  if (S.A.map && run.map && run.map !== S.A.map) { flash('That run is on ' + run.map.name + ', not ' + S.A.map.name, true); return; }
+  if (ghostList().length >= 6) { flash('Up to 6 extra bots at once', true); return; }
+  S.ghosts.push(run); renderAll();
+}
+async function addGhostFile(file, meta) {
+  try { const have = S.runs.find(r => r.name === file) || S.ghosts.find(r => r.name === file); addGhost(have || loadRun(await fetchRec(file), file, meta)); }
+  catch (e) { flash(e.message, true); }
+}
+function bindGhostBar() {
+  const add = $('#addGhost'); if (!add) return;
+  add.onclick = e => {
+    const A = S.A, items = [];
+    S.runs.filter(r => r !== A && (!A.map || r.map === A.map) && !S.ghosts.includes(r)).forEach(r => items.push({ label: `${esc(r.meta.player)} · ${tfmt(r.sum.ticks * .015)} <span style="color:#888">loaded</span>`, act: () => addGhost(r) }));
+    if (A.map) (idx().byMap.get(A.map.name) || []).filter(r => r.file !== A.name && hasRec(r) && !S.ghosts.some(g => g.name === r.file)).sort((x, y) => x.time - y.time).slice(0, 40)
+      .forEach(r => items.push({ label: `${esc(r.player)} · ${tfmt(r.time)} <span style="color:${QCOL(logParse(r).time.p)}">${isFinite(logParse(r).time.p) ? Math.floor(logParse(r).time.p) : ''}</span>`, act: () => addGhostFile(r.file, { map: r.map, player: r.player }) }));
+    items.push({ label: '<span style="color:#3db0ff">Upload a .rec to add…</span>', act: () => $('#fileGhost').click() });
+    openMenu(e.currentTarget, items);
+  };
+  $('#fileGhost').onchange = async e => { for (const f of e.target.files) { try { addGhost(loadRun(await f.arrayBuffer(), f.name)); } catch (err) { flash(err.message, true); } } e.target.value = ''; };
+  document.querySelectorAll('[data-rmghost]').forEach(b => b.onclick = () => { const g = ghostList()[+b.dataset.rmghost]; S.ghosts = S.ghosts.filter(x => x !== g); if (S.B === g) S.B = null; renderAll(); });
+}
 let RVT = null;
 function initReplay() {
   const A = S.A, R = A.R, F = R.rec.frames, T = R.T, N = R.rec.n, host = $('#rv');
@@ -1013,7 +1040,16 @@ function initReplay() {
   for (let i = 1; i < N; i++) { if (T.kind[i] === 6) continue; const c = RAMP[Math.min(RAMP.length - 1, Math.floor(T.spd3[i] / maxS * RAMP.length))]; for (const j of [i - 1, i]) { const v = V3(F.x[j], F.y[j], F.z[j] + 4); pp.push(v.x, v.y, v.z); col.set(c); pc2.push(col.r, col.g, col.b); } }
   const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3)); pg.setAttribute('color', new THREE.Float32BufferAttribute(pc2, 3));
   scene.add(new THREE.LineSegments(pg, new THREE.LineBasicMaterial({ vertexColors: true })));
-  if (S.B && S.B !== A) { const FB = S.B.rec.frames, gp = []; for (let i = 1; i < S.B.rec.n; i++) { if (S.B.R.T.kind[i] === 6) continue; for (const j of [i - 1, i]) { const v = V3(FB.x[j], FB.y[j], FB.z[j] + 4); gp.push(v.x, v.y, v.z); } } const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3)); scene.add(new THREE.LineSegments(g2, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: .25 }))); }
+  if (S.B && S.B !== A && !S.ghosts.includes(S.B) && (!A.map || S.B.map === A.map)) S.ghosts.unshift(S.B);
+  const GH = ghostList().map((g, k) => {
+    const FB = g.rec.frames, gp = [], c = GHOST_COL[k % GHOST_COL.length];
+    for (let i = Math.max(1, g.R.startI); i < g.rec.n; i++) { if (g.R.T.kind[i] === 6) continue; for (const j of [i - 1, i]) { const v = V3(FB.x[j], FB.y[j], FB.z[j] + 4); gp.push(v.x, v.y, v.z); } }
+    const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3));
+    scene.add(new THREE.LineSegments(g2, new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: .3 })));
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(32, 72, 32), new THREE.MeshBasicMaterial({ color: c, wireframe: true, transparent: true, opacity: .85 })); scene.add(mesh);
+    const lab = document.createElement('div'); lab.textContent = g.meta.player; lab.style.cssText = `position:absolute;transform:translate(-50%,-100%);font:bold 11px Verdana;color:${c};text-shadow:0 1px 2px #000;white-space:nowrap`; $('#rv-labels').appendChild(lab);
+    return { g, mesh, lab, c };
+  });
   // map geometry (BSP) or reconstructed ramp surfaces
   if (S.mapGeo) {
     const G = S.mapGeo.geo, n = G.tris * 3, pos = new Float32Array(n * 3), nr = new Float32Array(n * 3), cl = new Float32Array(n * 3);
@@ -1040,7 +1076,6 @@ function initReplay() {
   }
   // player hull + ghost
   const hull = new THREE.Mesh(new THREE.BoxGeometry(32, 72, 32), new THREE.MeshBasicMaterial({ color: 0xffb100, wireframe: true })); scene.add(hull);
-  const ghost = new THREE.Mesh(new THREE.BoxGeometry(32, 72, 32), new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: .5 })); ghost.visible = !!(S.B && S.B !== A); scene.add(ghost);
   const vArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 120, 0x00e0b0); scene.add(vArrow);
   const wArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 90, 0xffb100); scene.add(wArrow);
   RV = { renderer, playing: false, speed: 1, cam: 'chase', orbit: { yaw: .8, pitch: .45, dist: 900 }, acc: 0, last: 0, raf: 0 };
@@ -1053,7 +1088,17 @@ function initReplay() {
     const yaw = F.yaw[i] * Math.PI / 180, pit = F.pitch[i] * Math.PI / 180;
     const vel = V3(F.vx[i], F.vy[i], F.vz[i]); if (vel.length() > 1) { vArrow.position.copy(hull.position); vArrow.setDirection(vel.clone().normalize()); vArrow.setLength(Math.min(400, 60 + vel.length() / 12)); }
     const sm = T.smE[i], fm = T.fmE[i]; if (sm || fm) { const yr = yaw; const wx = Math.cos(yr) * fm + Math.sin(yr) * sm, wy = Math.sin(yr) * fm - Math.cos(yr) * sm; const wv = V3(wx, wy, 0).normalize(); wArrow.visible = true; wArrow.position.copy(hull.position); wArrow.setDirection(wv); } else wArrow.visible = false;
-    if (ghost.visible) { const B = S.B, j = Math.min(B.rec.n - 1, B.R.startI + (i - R.startI)), FB = B.rec.frames; const g = V3(FB.x[j], FB.y[j], FB.z[j]); ghost.position.set(g.x, g.y + 36, g.z); }
+    // bots: same time since leaving the start zone; before the start they wait at their start position
+    const gRows = [];
+    for (const G of GH) {
+      const B = G.g, j = Math.max(0, Math.min(B.rec.n - 1, B.R.startI + (i - R.startI))), FB = B.rec.frames, gd = FB.flags[j] & 2, gh = gd ? 54 : 72;
+      const gpos = V3(FB.x[j], FB.y[j], FB.z[j]); G.mesh.scale.y = gh / 72; G.mesh.position.set(gpos.x, gpos.y + gh / 2, gpos.z);
+      // split gap at the last checkpoint/stage both runs have passed
+      let gap = null; const done = R.stages.filter(z => z.b <= i).length;
+      if (done && B.R.stages[done - 1]) gap = (R.stages[done - 1].b - R.startI - (B.R.stages[done - 1].b - B.R.startI)) * R.opt.dt;
+      const fin = j >= B.R.endI;
+      gRows.push(`<div style="color:${G.c}">${esc(B.meta.player)} <span class="num" style="color:#ddd">${fin ? 'finished ' + tfmt(B.sum.ticks * .015) : f0(B.R.T.spd[j]) + ' u/s'}</span>${gap !== null ? ` <span class="num" style="color:${gap > 0 ? '#2bdd66' : gap < 0 ? '#ff6b6b' : '#aaa'}">${gap > 0 ? 'ahead ' : gap < 0 ? 'behind ' : ''}${gap ? (gap > 0 ? '−' : '+') + f3(Math.abs(gap)) : '±0'}</span>` : ''}</div>`);
+    }
     const eye = new THREE.Vector3(o.x, o.y + (ducked ? 46 : 64), o.z);
     const look = new THREE.Vector3(Math.cos(pit) * Math.cos(yaw), -Math.sin(pit), -Math.cos(pit) * Math.sin(yaw));
     hull.visible = RV.cam !== 'pov';
@@ -1062,6 +1107,8 @@ function initReplay() {
     else if (RV.cam === 'orbit') { cam.fov = 60; const ob = RV.orbit; cam.position.set(o.x + ob.dist * Math.cos(ob.pitch) * Math.cos(ob.yaw), o.y + ob.dist * Math.sin(ob.pitch), o.z + ob.dist * Math.cos(ob.pitch) * Math.sin(ob.yaw)); cam.lookAt(o); }
     else { cam.fov = 60; cam.position.set(o.x, o.y + RV.orbit.dist * 4, o.z + 1); cam.lookAt(o); }
     cam.updateProjectionMatrix(); renderer.render(scene, cam);
+    for (const G of GH) { const sp = G.mesh.position.clone().add(new THREE.Vector3(0, 50, 0)).project(cam), w = renderer.domElement.clientWidth, hgt = renderer.domElement.clientHeight; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
+    $('#hud-g').innerHTML = GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s</span></div>` + gRows.join('') + '<div style="color:#888;font-size:10px">gap = your split minus theirs at the last checkpoint</div>' : '';
     // HUD
     const b = F.buttons[i], key = (l, m) => `<span class="key ${b & m ? 'on' : ''}">${l}</span>`;
     const dev = T.angDev[i], win = T.kind[i] === 0 && T.spd[i - 1] > 30 ? Math.asin(30 / T.spd[i - 1]) * 180 / Math.PI : 1, pos = isFinite(dev) ? Math.max(-1, Math.min(1, dev / (win * 2))) : 0;
@@ -1152,6 +1199,8 @@ document.addEventListener('click', async e => {
   scrollTo(0, 0);
 });
 const ksfReplay = r => `https://ksf.surf/replays/${enc(r.map)}/${enc(r.file)}`;
+// a log's name opens its full report when the replay is stored, otherwise the player's breakdown on that map
+const logNameLink = (r, color, cls) => hasRec(r) ? `<a href="#" class="${cls || 'plink'}" data-openfile="${esc(r.file)}" data-to="tables" data-map="${esc(r.map)}" data-player="${esc(r.player)}" style="color:${color}" title="Open the full report">${esc(r.player)}</a>` : `<a class="${cls || 'plink'}" href="#map/${enc(r.map)}/${enc(r.pid)}" style="color:${color}">${esc(r.player)}</a>`;
 const hasRec = r => S.runs.some(x => x.name === r.file) || HOSTED.has(r.file) || LOCALREC.has(r.file) || (LIB && LIB.some(e => e.file === r.file));
 const openLink = (r, to, label, cls) => `<a href="#" class="${cls || ''}" data-openfile="${esc(r.file)}" data-to="${to}" data-map="${esc(r.map)}" data-player="${esc(r.player)}">${label}</a>`;
 function reportCell(r) {
@@ -1178,7 +1227,7 @@ function mapBoard(map, limit, A, sortBy) {
   const chip = (z, nm) => `<span class="chip" style="border-color:${QCOL(z.p)};color:${QCOL(z.p)}"${tipAttr(`<div class="tt-h">${esc(nm)}</div>${tfmt(z.ticks * .015)} · ${isFinite(z.p) ? Math.floor(z.p) + ' parse' : 'no parse'}<div class="tt-n">${isFinite(z.best) ? 'Best ' + tfmt(z.best * .015) + (z.bestBy ? ' by ' + esc(z.bestBy.player) : '') + ' · ' : ''}${z.n} logs compared</div>`)}>${isFinite(z.p) ? Math.floor(z.p) : '–'}</span>`;
   return `<div class="scroll"><table class="mbt"><thead><tr><th class="r">Rank</th><th>Name</th><th class="r">Time</th><th class="r">Date</th><th class="r">Parse</th><th class="r">Skill</th><th>${map.linear ? 'Checkpoint' : 'Stage'} parses</th><th class="r">Sync</th><th class="r">Acc.</th><th class="r">Air eff.</th><th class="r">Board°</th><th>Log</th></tr></thead><tbody id="${id}">${runs.map((r, k) => {
     const lp = logParse(r), me = A && A.name === r.file;
-    return `<tr${k >= limit ? ' hidden' : ''} style="${me ? 'outline:1px solid #ffb100' : ''}"><td class="r">${key === 'time' ? (lp.time.rank || k + 1) : k + 1}</td><td><a class="plink" href="#map/${enc(map.name)}/${enc(r.pid)}" style="color:${QCOL(lp.time.p)}">${esc(r.player)}</a>${r.local ? ' <span style="color:#777">(upload)</span>' : ''} <a href="#player/${enc(r.pid)}" class="pprof" title="Profile">▸</a></td><td class="r num">${tfmt(r.time)}</td><td class="r" style="color:#aaa">${shortDate(recDate(r.file))}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td style="white-space:nowrap">${lp.skill.zones.map((z, j) => chip(z, names[j] || 'Zone ' + (j + 1))).join('')}</td><td class="r num">${pc(r.s.sync)}</td><td class="r num">${pc(r.s.acc)}</td><td class="r num">${r.s.airEff == null ? '—' : pc(r.s.airEff)}</td><td class="r num">${r.s.impMed == null ? '—' : f1(r.s.impMed) + '°'}</td><td>${reportCell(r)}</td></tr>`;
+    return `<tr${k >= limit ? ' hidden' : ''} style="${me ? 'outline:1px solid #ffb100' : ''}"><td class="r">${key === 'time' ? (lp.time.rank || k + 1) : k + 1}</td><td>${logNameLink(r, QCOL(lp.time.p))}${r.local ? ' <span style="color:#777">(upload)</span>' : ''} <a href="#map/${enc(map.name)}/${enc(r.pid)}" class="pprof" title="Splits and parses on this map">≡</a> <a href="#player/${enc(r.pid)}" class="pprof" title="Profile">▸</a></td><td class="r num">${tfmt(r.time)}</td><td class="r" style="color:#aaa">${shortDate(recDate(r.file))}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td style="white-space:nowrap">${lp.skill.zones.map((z, j) => chip(z, names[j] || 'Zone ' + (j + 1))).join('')}</td><td class="r num">${pc(r.s.sync)}</td><td class="r num">${pc(r.s.acc)}</td><td class="r num">${r.s.airEff == null ? '—' : pc(r.s.airEff)}</td><td class="r num">${r.s.impMed == null ? '—' : f1(r.s.impMed) + '°'}</td><td>${reportCell(r)}</td></tr>`;
   }).join('')}</tbody></table></div>${runs.length > limit ? `<div style="padding:6px 0"><span class="dd" data-showall="${id}" style="color:#3db0ff">Show all ${S.mbAll ? 'logs' : 'players'}</span></div>` : ''}`;
 }
 PAGES.map = pg => {
@@ -1192,7 +1241,7 @@ PAGES.map = pg => {
   const sortBy = S.mb.sort;
   const dd = (label, items) => `<span class="dd mbdd" data-items="${esc(JSON.stringify(items))}">${label}</span>`;
   return mapHeader(map) + `<div class="mbbar">${dd(MB_SORT.find(x => x[0] === sortBy)[1], MB_SORT.map(([k, l]) => ['mb.sort', k, l]))}${dd(S.mbAll ? 'All logs' : 'Best per player', [['mbAll', 'false', 'Best per player'], ['mbAll', 'true', 'All logs']])}<span class="sp"></span><a href="#maps">All maps</a></div>
-    ${panel('Rankings', 'click a name for that player’s breakdown on this map · ▸ opens their profile · hover any parse', mapBoard(map, 100, null, sortBy))}
+    ${panel('Rankings', 'click a name for the full report · ≡ splits on this map · ▸ profile · hover any parse', mapBoard(map, 100, null, sortBy))}
     ${nz > 1 ? panel(map.linear ? 'Best checkpoint splits' : 'Best stage times', '', `<table><thead><tr><th>${map.linear ? 'Checkpoint' : 'Stage'}</th><th class="r">Best</th><th>Held by</th><th class="r">Median</th></tr></thead><tbody>${splits.map((z, k) => `<tr><td>${esc(z.n)}</td><td class="r num">${z.best ? tfmt(z.best.s.zones[k][0] * .015) : '—'}</td><td>${z.best ? `<a href="#map/${enc(map.name)}/${enc(z.best.pid)}">${esc(z.best.player)}</a>` : ''}</td><td class="r num"${tipAttr(`Median of ${z.cnt} logs`)}>${tfmt(z.med * .015)}</td></tr>`).join('')}<tr><td><b>Sum of best</b></td><td class="r num"><b>${tfmt(sob * .015)}</b></td><td colspan=2 style="color:#888">WR ${tfmt(map.wr)}</td></tr></tbody></table>`) : ''}` +
     mount('m-mbdd', () => document.querySelectorAll('.mbdd').forEach(el => el.onclick = e => openMenu(el, JSON.parse(el.dataset.items).map(([k, v, l]) => ({ label: esc(l), on: k === 'mb.sort' ? S.mb.sort === v : String(S.mbAll) === v, act: () => { if (k === 'mb.sort') S.mb.sort = v; else S.mbAll = v === 'true'; renderAll(); } })))));
 };
@@ -1313,7 +1362,7 @@ const recDate = f => { const m = /_(\d{9,11})\.rec$/.exec(f || ''); return m ? +
 const ago = t => { if (!t) return ''; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? Math.floor(d) + ' days ago' : d < 365 ? pl(Math.floor(d / 30.4), 'month') : pl(Math.floor(d / 365), 'year'); };
 const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's') + ' ago';
 const shortDate = t => t ? new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' }) : '';
-function logRow(r) { const lp = logParse(r), m = MAPS.get(r.map); return `<tr><td><a class="plink" href="#map/${enc(r.map)}/${enc(r.pid)}" style="color:${QCOL(lp.time.p)}">${esc(r.player)}</a></td><td>${mapLink(r.map, null, 20)} ${m ? `<span style="color:${tierCol(m.tier)};font-size:10px">T${m.tier}</span>` : ''}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r" style="color:#888">${ago(recDate(r.file))}</td></tr>`; }
+function logRow(r) { const lp = logParse(r), m = MAPS.get(r.map); return `<tr><td>${logNameLink(r, QCOL(lp.time.p))}</td><td>${mapLink(r.map, null, 20)} ${m ? `<span style="color:${tierCol(m.tier)};font-size:10px">T${m.tier}</span>` : ''}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r" style="color:#888">${ago(recDate(r.file))}</td></tr>`; }
 PAGES.home = () => {
   const runs = allRefRuns();
   const latest = runs.slice().sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);
