@@ -66,7 +66,7 @@ function derive(s) {
 }
 
 // ------------------------------------------------------------------ state
-const S = { page: null, mf: { tier: 0, type: 'all', logged: true }, pf: { type: 'all', tier: 0 }, rf: { type: 'all' }, runs: [], A: null, B: null, seg: 0, range: null, mode: 'analyze', view: 'tables', type: 'summary', cursor: 0, playing: false, mapGeo: null };
+const S = { mb: { sort: 'time' }, mbAll: false, page: null, mf: { tier: 0, type: 'all', logged: true }, pf: { type: 'all', tier: 0 }, rf: { type: 'all' }, runs: [], A: null, B: null, seg: 0, range: null, mode: 'analyze', view: 'tables', type: 'summary', cursor: 0, playing: false, mapGeo: null };
 function b64ToBuf(b64) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
 function guessMap(name) {
   const fi = KSF.parseFilename(name);
@@ -150,7 +150,7 @@ function logParse(r) {
   I.parse.set(r.file, o); return o;
 }
 const metricTip = (m, x) => ptip(m.n + ' Performance Comparison', x.p, x.scope, x.n, `${esc(m.d)}<br>Your value: ${m.f ? m.f(x.v) : f0(x.v)}`);
-const skillTip = sk => ptip('Skill Performance Comparison', sk.skill, sk.scope, sk.metrics.sync.n, 'Median of the strafe, angle, boarding and speed-kept parses');
+const skillTip = sk => ptip('Skill Performance Comparison', sk.skill, sk.scope, sk.metrics.sync.n, 'Median of these parses, each compared against the same logs:<br>' + METRICS.map(m => `${m.n}: <b style="color:${QCOL(sk.metrics[m.k].p)}">${isFinite(sk.metrics[m.k].p) ? Math.floor(sk.metrics[m.k].p) : '–'}</b> <span style="color:#777">(${m.f(sk.metrics[m.k].v)})</span>`).join('<br>'));
 const zoneTip = (z, name) => ptip(name + ' Performance Comparison', z.p, 'logs of this map with the same zones', z.n, isFinite(z.best) ? `Best ${tfmt(z.best * .015)}${z.bestBy ? ' by ' + esc(z.bestBy.player) : ''}` : '');
 function computeParses(run) {
   const self = run.name.replace(/^.*\//, ''), sp = skillParses(run.sum, run.map, self);
@@ -453,7 +453,7 @@ function renderAll() {
     try { html = (PAGES[S.page.k] || PAGES.maps)(S.page); } catch (err) { console.error(err); html = panel('Error', '', esc(err.stack || err.message)); }
     $('#filters').innerHTML = ''; el.innerHTML = html; flushMounts(); return;
   }
-  if (!S.A) return;
+  if (!S.A) { S.page = { k: 'home' }; history.replaceState(null, '', location.pathname + location.search + '#home'); return renderAll(); }
   renderChrome();
   let html = '';
   try {
@@ -989,14 +989,22 @@ function mapHeader(map, title) {
   const tc = tierCol(map.tier);
   return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:18px;border-color:${tc};background:linear-gradient(135deg,${tc}55,#0b1626)">T${map.tier}</div><div><div class="big">${title || esc(map.name)}</div><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a></div></div></div>`;
 }
-function mapBoard(map, limit, A) {
-  const runs = bestPerPlayer(idx().byMap.get(map.name) || []);
-  if (!runs.length) return `<div style="color:#888">No logs for this map yet. Upload a replay of it and it gets ranked here (uploads are kept in this browser).</div>`;
+const MB_SORT = [['time', 'Time'], ['skill', 'Skill'], ['sync', 'Sync'], ['acc', 'Strafe Accuracy'], ['airEff', 'Air Strafe Eff.'], ['impMed', 'Boarding Angle']];
+function mapBoard(map, limit, A, sortBy) {
+  const I = idx(), all = I.byMap.get(map.name) || [];
+  let runs = S.mbAll ? all.slice() : bestPerPlayer(all);
+  if (!runs.length) return `<div style="color:#888;padding:10px 0">No logs for this map yet. Upload a replay of it and it gets ranked here (uploads are kept in this browser).</div>`;
+  const key = sortBy || 'time', M = METRICS.find(m => m.k === key);
+  const val = r => key === 'time' ? r.time : key === 'skill' ? logParse(r).skill.skill : dv(r.s)[key];
+  const asc = key === 'time' || (M && !M.hi);
+  runs.sort((x, y) => { const p = val(x), q2 = val(y); if (!isFinite(p)) return 1; if (!isFinite(q2)) return -1; return asc ? p - q2 : q2 - p; });
+  const nz = Math.max(...runs.map(r => r.s.zones.length)), names = zoneNames(map, nz);
   const id = 'mb' + Math.random().toString(36).slice(2, 7);
-  return `<div class="scroll"><table><thead><tr><th class="r">Rank</th><th>Player</th><th class="r">Time</th><th class="r">Parse</th><th class="r">Skill</th><th class="r">Sync</th><th class="r">Accuracy</th><th class="r">Air eff.</th><th class="r">Board°</th><th>Log</th></tr></thead><tbody id="${id}">${runs.map((r, k) => {
+  const chip = (z, nm) => `<span class="chip" style="border-color:${QCOL(z.p)};color:${QCOL(z.p)}"${tipAttr(`<div class="tt-h">${esc(nm)}</div>${tfmt(z.ticks * .015)} · ${isFinite(z.p) ? Math.floor(z.p) + ' parse' : 'no parse'}<div class="tt-n">${isFinite(z.best) ? 'Best ' + tfmt(z.best * .015) + (z.bestBy ? ' by ' + esc(z.bestBy.player) : '') + ' · ' : ''}${z.n} logs compared</div>`)}>${isFinite(z.p) ? Math.floor(z.p) : '–'}</span>`;
+  return `<div class="scroll"><table class="mbt"><thead><tr><th class="r">Rank</th><th>Name</th><th class="r">Time</th><th class="r">Date</th><th class="r">Parse</th><th class="r">Skill</th><th>${map.linear ? 'Checkpoint' : 'Stage'} parses</th><th class="r">Sync</th><th class="r">Acc.</th><th class="r">Air eff.</th><th class="r">Board°</th><th>Log</th></tr></thead><tbody id="${id}">${runs.map((r, k) => {
     const lp = logParse(r), me = A && A.name === r.file;
-    return `<tr${k >= limit ? ' hidden' : ''} style="${me ? 'outline:1px solid #ffb100' : ''}"><td class="r">${lp.time.rank || '—'}</td><td><a class="plink" href="#map/${enc(map.name)}/${enc(r.pid)}" style="color:${QCOL(lp.time.p)}">${esc(r.player)}</a>${r.local ? ' <span style="color:#777">(upload)</span>' : ''}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td class="r num">${pc(r.s.sync)}</td><td class="r num">${pc(r.s.acc)}</td><td class="r num">${r.s.airEff == null ? '—' : pc(r.s.airEff)}</td><td class="r num">${r.s.impMed == null ? '—' : f1(r.s.impMed) + '°'}</td><td>${reportCell(r)}</td></tr>`;
-  }).join('')}</tbody></table></div>${runs.length > limit ? `<div style="padding:6px 0"><span class="dd" data-showall="${id}" style="color:#3db0ff">Show all players</span></div>` : ''}`;
+    return `<tr${k >= limit ? ' hidden' : ''} style="${me ? 'outline:1px solid #ffb100' : ''}"><td class="r">${key === 'time' ? (lp.time.rank || k + 1) : k + 1}</td><td><a class="plink" href="#map/${enc(map.name)}/${enc(r.pid)}" style="color:${QCOL(lp.time.p)}">${esc(r.player)}</a>${r.local ? ' <span style="color:#777">(upload)</span>' : ''} <a href="#player/${enc(r.pid)}" class="pprof" title="Profile">▸</a></td><td class="r num">${tfmt(r.time)}</td><td class="r" style="color:#aaa">${shortDate(recDate(r.file))}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td style="white-space:nowrap">${lp.skill.zones.map((z, j) => chip(z, names[j] || 'Zone ' + (j + 1))).join('')}</td><td class="r num">${pc(r.s.sync)}</td><td class="r num">${pc(r.s.acc)}</td><td class="r num">${r.s.airEff == null ? '—' : pc(r.s.airEff)}</td><td class="r num">${r.s.impMed == null ? '—' : f1(r.s.impMed) + '°'}</td><td>${reportCell(r)}</td></tr>`;
+  }).join('')}</tbody></table></div>${runs.length > limit ? `<div style="padding:6px 0"><span class="dd" data-showall="${id}" style="color:#3db0ff">Show all ${S.mbAll ? 'logs' : 'players'}</span></div>` : ''}`;
 }
 PAGES.map = pg => {
   const map = MAPS.get(pg.map);
@@ -1006,8 +1014,12 @@ PAGES.map = pg => {
   const nz = runs.length ? Math.max(...runs.map(r => r.s.zones.length)) : 0, names = zoneNames(map, nz);
   const splits = names.map((n, k) => { const peers = runs.filter(r => r.s.zones.length === nz); let best = null; peers.forEach(r => { if (!best || r.s.zones[k][0] < best.s.zones[k][0]) best = r; }); return { n, best, med: median(peers.map(r => r.s.zones[k][0])), cnt: peers.length }; });
   const sob = splits.reduce((p, z, k) => p + (z.best ? z.best.s.zones[k][0] : 0), 0);
-  return mapHeader(map) + `<div class="grid2">${panel('Rankings', 'best log per player · click a player for their breakdown', mapBoard(map, 10))}
-    ${nz > 1 ? panel(map.linear ? 'Best checkpoint splits' : 'Best stage times', 'hover a time for details', `<table><thead><tr><th>${map.linear ? 'Checkpoint' : 'Stage'}</th><th class="r">Best</th><th>Held by</th><th class="r">Median</th></tr></thead><tbody>${splits.map((z, k) => `<tr><td>${esc(z.n)}</td><td class="r num">${z.best ? tfmt(z.best.s.zones[k][0] * .015) : '—'}</td><td>${z.best ? `<a href="#map/${enc(map.name)}/${enc(z.best.pid)}">${esc(z.best.player)}</a>` : ''}</td><td class="r num"${tipAttr(`Median of ${z.cnt} logs`)}>${tfmt(z.med * .015)}</td></tr>`).join('')}<tr><td><b>Sum of best</b></td><td class="r num"><b>${tfmt(sob * .015)}</b></td><td colspan=2 style="color:#888">WR ${tfmt(map.wr)}</td></tr></tbody></table>`) : ''}</div>`;
+  const sortBy = S.mb.sort;
+  const dd = (label, items) => `<span class="dd mbdd" data-items="${esc(JSON.stringify(items))}">${label}</span>`;
+  return mapHeader(map) + `<div class="mbbar">${dd(MB_SORT.find(x => x[0] === sortBy)[1], MB_SORT.map(([k, l]) => ['mb.sort', k, l]))}${dd(S.mbAll ? 'All logs' : 'Best per player', [['mbAll', 'false', 'Best per player'], ['mbAll', 'true', 'All logs']])}<span class="sp"></span><a href="#maps">All maps</a></div>
+    ${panel('Rankings', 'click a name for that player’s breakdown on this map · ▸ opens their profile · hover any parse', mapBoard(map, 100, null, sortBy))}
+    ${nz > 1 ? panel(map.linear ? 'Best checkpoint splits' : 'Best stage times', '', `<table><thead><tr><th>${map.linear ? 'Checkpoint' : 'Stage'}</th><th class="r">Best</th><th>Held by</th><th class="r">Median</th></tr></thead><tbody>${splits.map((z, k) => `<tr><td>${esc(z.n)}</td><td class="r num">${z.best ? tfmt(z.best.s.zones[k][0] * .015) : '—'}</td><td>${z.best ? `<a href="#map/${enc(map.name)}/${enc(z.best.pid)}">${esc(z.best.player)}</a>` : ''}</td><td class="r num"${tipAttr(`Median of ${z.cnt} logs`)}>${tfmt(z.med * .015)}</td></tr>`).join('')}<tr><td><b>Sum of best</b></td><td class="r num"><b>${tfmt(sob * .015)}</b></td><td colspan=2 style="color:#888">WR ${tfmt(map.wr)}</td></tr></tbody></table>`) : ''}` +
+    mount('m-mbdd', () => document.querySelectorAll('.mbdd').forEach(el => el.onclick = e => openMenu(el, JSON.parse(el.dataset.items).map(([k, v, l]) => ({ label: esc(l), on: k === 'mb.sort' ? S.mb.sort === v : String(S.mbAll) === v, act: () => { if (k === 'mb.sort') S.mb.sort = v; else S.mbAll = v === 'true'; renderAll(); } })))));
 };
 function playerOnMap(map, pid) {
   const all = idx().byMap.get(map.name) || [], runs = all.filter(r => r.pid === pid).sort((x, y) => x.time - y.time), P = idx().players.get(pid);
@@ -1143,11 +1155,9 @@ PAGES.home = () => {
     try { await openLibraryReplay(want, { map: en.map || new URLSearchParams(location.search).get('map') || undefined, player: en.player }); return; }
     catch (err) { console.error(err); }
   }
-  try {
-    const s = window.KSF_SAMPLE;
-    const run = loadRun(b64ToBuf(s.b64), s.name, { map: s.map, player: s.player, sample: true });
-    addRun(run, true);
-  } catch (err) { console.error(err); $('#rtitle').textContent = 'Could not load the bundled sample: ' + err.message; }
+  readHashOnce();
+  if (!S.page) { history.replaceState(null, '', location.pathname + location.search + '#home'); readHash(); }
+  renderAll();
   loadLibrary().then(() => renderAll());
 })();
 dbInfo();
