@@ -1,0 +1,98 @@
+// KSFlogs API: stores uploaded .rec replays in R2 and their summaries in D1.
+//   POST /api/logs/<file>   multipart: rec=<file bytes>, meta=<JSON {map,time,ticks,summary}>
+//                           Authorization: Bearer <ADMIN_TOKEN> marks the log verified.
+//   GET  /api/logs?after=<rowid>&limit=<n>   page through every log (summaries, no bytes)
+//   GET  /api/rec/<file>    the replay bytes
+//   GET  /api/health
+const NAME = /^replay_css_(\d+)_(\d+)_(\d+)_(\d+)\.rec$/;
+
+function cors(req, env, extra = {}) {
+  const origin = req.headers.get('Origin') || '';
+  const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+  const h = { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin', ...extra };
+  h['Access-Control-Allow-Origin'] = req.method === 'GET' ? '*' : (allowed.includes(origin) ? origin : 'null');
+  return h;
+}
+const json = (req, env, body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: cors(req, env, { 'Content-Type': 'application/json', ...extra }) });
+
+// Cheap structural check of a .rec: header version and a byte length that matches the frame/event counts.
+function checkRec(u8) {
+  if (u8.length < 16) return 'File too small';
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const version = dv.getUint32(0, true);
+  if (version === 3) {
+    if (u8.length < 184) return 'Truncated v3 header';
+    const frames = dv.getUint32(8, true), events = dv.getUint32(12, true);
+    if (frames < 2 || frames > 2_000_000 || events > 10_000) return 'Implausible frame/event count';
+    if (184 + events * 524 + frames * 72 !== u8.length) return 'Size does not match a v3 replay';
+    return { version, frames };
+  }
+  if (version === 2) {
+    const frames = dv.getUint32(8, true), events = dv.getUint32(12, true);
+    if (frames < 2 || frames > 2_000_000 || events > 10_000) return 'Implausible frame/event count';
+    if (16 + events * 524 + frames * 40 !== u8.length) return 'Size does not match a v2 replay';
+    return { version, frames };
+  }
+  return 'Unknown replay version ' + version;
+}
+
+async function upload(req, env, file) {
+  const m = NAME.exec(file); if (!m) return json(req, env, { error: 'Filename must look like replay_css_<map>_<zone>_<player>_<time>.rec' }, 400);
+  const origin = req.headers.get('Origin');
+  const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim());
+  const admin = env.ADMIN_TOKEN && req.headers.get('Authorization') === 'Bearer ' + env.ADMIN_TOKEN;
+  if (!admin && origin && !allowed.includes(origin)) return json(req, env, { error: 'Origin not allowed' }, 403);
+  const len = +req.headers.get('Content-Length') || 0;
+  if (len > (+env.MAX_REC_BYTES || 16e6) + 200000) return json(req, env, { error: 'Too large' }, 413);
+  let form; try { form = await req.formData(); } catch (e) { return json(req, env, { error: 'Expected multipart form data' }, 400); }
+  const rec = form.get('rec'); if (!rec || typeof rec === 'string') return json(req, env, { error: 'Missing rec' }, 400);
+  const u8 = new Uint8Array(await rec.arrayBuffer());
+  if (u8.length > (+env.MAX_REC_BYTES || 16e6)) return json(req, env, { error: 'Too large' }, 413);
+  const chk = checkRec(u8); if (typeof chk === 'string') return json(req, env, { error: chk }, 422);
+  let meta = {}; try { meta = JSON.parse(form.get('meta') || '{}'); } catch (e) { return json(req, env, { error: 'Bad meta JSON' }, 400); }
+  const summary = meta.summary && typeof meta.summary === 'object' ? JSON.stringify(meta.summary) : null;
+  if (summary && summary.length > 64000) return json(req, env, { error: 'Summary too large' }, 413);
+  const time = +meta.time, ticks = +meta.ticks | 0, map = typeof meta.map === 'string' ? meta.map.slice(0, 64) : null;
+  if (!(time > 0 && time < 36000)) return json(req, env, { error: 'Bad time' }, 400);
+
+  const existing = await env.DB.prepare('SELECT verified FROM logs WHERE file = ?').bind(file).first();
+  if (existing) {
+    if (admin && !existing.verified) { await env.DB.prepare('UPDATE logs SET verified = 1 WHERE file = ?').bind(file).run(); return json(req, env, { status: 'verified' }); }
+    return json(req, env, { status: 'exists' });
+  }
+  await env.RECS.put('recs/' + file, u8, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
+  await env.DB.prepare('INSERT INTO logs (file, map_id, zone, player_id, recorded_at, map, time, ticks, version, size, summary, verified, uploaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(file, +m[1], +m[2], +m[3], +m[4], map, time, ticks, chk.version, u8.length, summary, admin ? 1 : 0, Date.now()).run();
+  return json(req, env, { status: 'stored', verified: !!admin }, 201);
+}
+
+async function list(req, env, url) {
+  const after = Math.max(0, +url.searchParams.get('after') || 0), limit = Math.min(10000, Math.max(1, +url.searchParams.get('limit') || 5000));
+  const { results } = await env.DB.prepare('SELECT rowid AS id, file, map, time, verified, summary FROM logs WHERE rowid > ? ORDER BY rowid LIMIT ?').bind(after, limit).all();
+  const logs = results.map(r => ({ id: r.id, file: r.file, map: r.map, time: r.time, v: r.verified, s: r.summary ? JSON.parse(r.summary) : null }));
+  return json(req, env, { logs, next: logs.length === limit ? logs[logs.length - 1].id : null }, 200, { 'Cache-Control': 'public, max-age=60' });
+}
+
+async function rec(req, env, file) {
+  if (!NAME.test(file)) return json(req, env, { error: 'Bad filename' }, 400);
+  const obj = await env.RECS.get('recs/' + file);
+  if (!obj) return json(req, env, { error: 'Not found' }, 404);
+  return new Response(obj.body, { headers: cors(req, env, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Disposition': `attachment; filename="${file}"` }) });
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url), p = url.pathname;
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(req, env) });
+    try {
+      if (p === '/api/health') return json(req, env, { ok: true });
+      if (p === '/api/logs' && req.method === 'GET') return await list(req, env, url);
+      let m;
+      if ((m = /^\/api\/logs\/([^/]+)$/.exec(p)) && req.method === 'POST') return await upload(req, env, decodeURIComponent(m[1]));
+      if ((m = /^\/api\/rec\/([^/]+)$/.exec(p)) && req.method === 'GET') return await rec(req, env, decodeURIComponent(m[1]));
+      return json(req, env, { error: 'Not found' }, 404);
+    } catch (e) {
+      return json(req, env, { error: 'Server error', detail: String(e && e.message || e) }, 500);
+    }
+  }
+};

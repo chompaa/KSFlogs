@@ -1,0 +1,17 @@
+name = "ksflogs-api"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+# Sites allowed to upload. Downloads are open to everyone.
+ALLOWED_ORIGINS = "https://etuckerman.github.io,http://localhost:8765"
+MAX_REC_BYTES = "16000000"
+
+[[r2_buckets]]
+binding = "RECS"
+bucket_name = "ksflogs-recs"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ksflogs"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
