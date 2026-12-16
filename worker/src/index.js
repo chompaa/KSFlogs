@@ -3,7 +3,8 @@
 //                           Authorization: Bearer <ADMIN_TOKEN> marks the log verified.
 //   PUT  /api/logs/<file>/meta   JSON {map,time,ticks,summary}; admin only. Replaces a stored log's summary
 //                           (used to re-analyse logs after the analysis engine changes).
-//   GET  /api/logs?after=<rowid>&limit=<n>   page through every log (summaries, no bytes)
+//   GET  /api/logs          every log (summaries, no bytes), served from a snapshot in R2 so a page visit costs
+//                           at most one D1 row read; the snapshot is rebuilt from D1 at most every few minutes after writes
 //   GET  /api/rec/<file>    the replay bytes
 //   GET  /api/usage         stored bytes vs the cap
 //   GET  /api/health
@@ -12,6 +13,25 @@
 //                           #signin/<token>. The token is signed here and holds only the public Steam ID, name and avatar.
 //   GET  /api/me            Authorization: Bearer <token> → the signed-in player
 const NAME = /^replay_css_(\d+)_(\d+)_(\d+)_(\d+)\.rec$/;
+const SNAP = 'index/logs-v1.json', CHECK_MS = 60_000, REBUILD_MS = 5 * 60_000;
+
+// Running counters (kv table) so nothing scans the whole logs table per request: D1's free tier allows 5M row reads a day.
+let kvReady = false;
+async function ensureKv(env) {
+  if (kvReady) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER NOT NULL)').run();
+  const have = await env.DB.prepare("SELECT k FROM kv WHERE k IN ('ver','bytes','logs')").all();
+  if ((have.results || []).length < 3) {
+    const t = await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM logs').first(); // one-time scan
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR IGNORE INTO kv (k, v) VALUES ('ver', 1)"),
+      env.DB.prepare("INSERT OR REPLACE INTO kv (k, v) VALUES ('bytes', ?)").bind(t.b),
+      env.DB.prepare("INSERT OR REPLACE INTO kv (k, v) VALUES ('logs', ?)").bind(t.n)]);
+  }
+  kvReady = true;
+}
+async function kvGet(env, k) { await ensureKv(env); const r = await env.DB.prepare('SELECT v FROM kv WHERE k = ?').bind(k).first(); return r ? r.v : 0; }
+const bumpVer = env => env.DB.prepare("UPDATE kv SET v = v + 1 WHERE k = 'ver'");
 
 function cors(req, env, extra = {}) {
   const origin = req.headers.get('Origin') || '';
@@ -64,16 +84,20 @@ async function upload(req, env, file) {
 
   const existing = await env.DB.prepare('SELECT verified FROM logs WHERE file = ?').bind(file).first();
   if (existing) {
-    if (admin && !existing.verified) { await env.DB.prepare('UPDATE logs SET verified = 1 WHERE file = ?').bind(file).run(); return json(req, env, { status: 'verified' }); }
+    if (admin && !existing.verified) { await ensureKv(env); await env.DB.batch([env.DB.prepare('UPDATE logs SET verified = 1 WHERE file = ?').bind(file), bumpVer(env)]); return json(req, env, { status: 'verified' }); }
     return json(req, env, { status: 'exists' });
   }
   // hard storage cap, kept under R2's free 10 GB so uploads stop instead of billing
   const cap = +env.STORAGE_CAP_BYTES || 9.5e9;
-  const used = (await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM logs').first()).n;
+  const used = await kvGet(env, 'bytes');
   if (used + u8.length > cap) return json(req, env, { error: `Storage is full (${(used / 1e9).toFixed(2)} GB of ${(cap / 1e9).toFixed(1)} GB). Ask the site owner to raise the limit.` }, 507);
   await env.RECS.put('recs/' + file, u8, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
-  await env.DB.prepare('INSERT INTO logs (file, map_id, zone, player_id, recorded_at, map, time, ticks, version, size, summary, verified, uploaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    .bind(file, +m[1], +m[2], +m[3], +m[4], map, time, ticks, chk.version, u8.length, summary, admin ? 1 : 0, Date.now()).run();
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO logs (file, map_id, zone, player_id, recorded_at, map, time, ticks, version, size, summary, verified, uploaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(file, +m[1], +m[2], +m[3], +m[4], map, time, ticks, chk.version, u8.length, summary, admin ? 1 : 0, Date.now()),
+    env.DB.prepare("UPDATE kv SET v = v + ? WHERE k = 'bytes'").bind(u8.length),
+    env.DB.prepare("UPDATE kv SET v = v + 1 WHERE k = 'logs'"),
+    bumpVer(env)]);
   return json(req, env, { status: 'stored', verified: !!admin }, 201);
 }
 
@@ -85,15 +109,32 @@ async function updateMeta(req, env, file) {
   if (!summary || summary.length > 64000) return json(req, env, { error: 'Bad summary' }, 400);
   const time = +meta.time, ticks = +meta.ticks | 0, map = typeof meta.map === 'string' ? meta.map.slice(0, 64) : null;
   if (!(time > 0 && time < 36000)) return json(req, env, { error: 'Bad time' }, 400);
-  const r = await env.DB.prepare('UPDATE logs SET summary = ?, time = ?, ticks = ?, map = COALESCE(?, map), verified = 1 WHERE file = ?').bind(summary, time, ticks, map, file).run();
+  await ensureKv(env);
+  const [r] = await env.DB.batch([env.DB.prepare('UPDATE logs SET summary = ?, time = ?, ticks = ?, map = COALESCE(?, map), verified = 1 WHERE file = ?').bind(summary, time, ticks, map, file), bumpVer(env)]);
   return json(req, env, { status: r.meta.changes ? 'updated' : 'missing' }, r.meta.changes ? 200 : 404);
 }
 
+async function rebuildSnapshot(env, ver) {
+  const { results } = await env.DB.prepare('SELECT rowid AS id, file, map, time, verified, summary FROM logs ORDER BY rowid').all();
+  const body = '{"logs":[' + results.map(r => JSON.stringify({ id: r.id, file: r.file, map: r.map, time: r.time, v: r.verified, s: null }).replace(/"s":null}$/, '"s":' + (r.summary || 'null') + '}')).join(',') + '],"next":null}';
+  await env.RECS.put(SNAP, body, { httpMetadata: { contentType: 'application/json' }, customMetadata: { ver: String(ver), built: String(Date.now()) } });
+  return body;
+}
+// Every log in one response. Pages past the first are empty, so older clients that page with ?after= still work.
 async function list(req, env, url) {
-  const after = Math.max(0, +url.searchParams.get('after') || 0), limit = Math.min(10000, Math.max(1, +url.searchParams.get('limit') || 5000));
-  const { results } = await env.DB.prepare('SELECT rowid AS id, file, map, time, verified, summary FROM logs WHERE rowid > ? ORDER BY rowid LIMIT ?').bind(after, limit).all();
-  const logs = results.map(r => ({ id: r.id, file: r.file, map: r.map, time: r.time, v: r.verified, s: r.summary ? JSON.parse(r.summary) : null }));
-  return json(req, env, { logs, next: logs.length === limit ? logs[logs.length - 1].id : null }, 200, { 'Cache-Control': 'public, max-age=60' });
+  const hdr = { 'Cache-Control': 'public, max-age=60' };
+  if (+url.searchParams.get('after') > 0) return json(req, env, { logs: [], next: null }, 200, hdr);
+  const head = await env.RECS.head(SNAP), meta = head ? head.customMetadata || {} : {}, age = head ? Date.now() - +meta.built : Infinity;
+  let body = null;
+  if (age > CHECK_MS) {
+    try {
+      const ver = await kvGet(env, 'ver');
+      if (!head || (String(ver) !== meta.ver && age > REBUILD_MS)) body = await rebuildSnapshot(env, ver);
+    } catch (e) { if (!head) throw e; /* D1 unavailable: serve the last snapshot */ }
+  }
+  if (body) return new Response(body, { headers: cors(req, env, { 'Content-Type': 'application/json', ...hdr }) });
+  const obj = await env.RECS.get(SNAP);
+  return new Response(obj.body, { headers: cors(req, env, { 'Content-Type': 'application/json', ...hdr }) });
 }
 
 async function rec(req, env, file) {
@@ -176,7 +217,7 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(req, env) });
     try {
       if (p === '/api/health') return json(req, env, { ok: true });
-      if (p === '/api/usage') { const r = await env.DB.prepare('SELECT COUNT(*) AS logs, COALESCE(SUM(size), 0) AS bytes FROM logs').first(); return json(req, env, { logs: r.logs, bytes: r.bytes, cap: +env.STORAGE_CAP_BYTES || 9.5e9 }); }
+      if (p === '/api/usage') return json(req, env, { logs: await kvGet(env, 'logs'), bytes: await kvGet(env, 'bytes'), cap: +env.STORAGE_CAP_BYTES || 9.5e9 }, 200, { 'Cache-Control': 'public, max-age=60' });
       if (p === '/api/auth/steam') return steamLogin(req, env, url);
       if (p === '/api/auth/steam/callback') return await steamCallback(req, env, url);
       if (p === '/api/me') return await me(req, env);
