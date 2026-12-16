@@ -132,21 +132,24 @@ function skillParses(s, map, self) {
   const ps = METRICS.map(m => metrics[m.k].p).filter(isFinite).sort((x, y) => x - y);
   return { metrics, zones, skill: ps.length ? ps[ps.length >> 1] : NaN, scope };
 }
-function timeParse(map, t, rank) {
-  const lb = (REF.recs[map.name] || []).slice().sort((x, y) => x - y), comp = Math.max(map.completions || 0, lb.length, idx().byMap.get(map.name)?.length || 0, 1);
+// Time parse works like a Warcraft Logs parse: the share of other logs of this map you beat.
+// The map's real leaderboard rank and completion count are shown in the hover.
+function timeParse(map, t, rank, self) {
+  const lb = (REF.recs[map.name] || []).slice().sort((x, y) => x - y), comp = Math.max(map.completions || 0, lb.length, 1);
   if (!rank && lb.length && t <= lb[lb.length - 1] + 0.0015) rank = 1 + lb.filter(x => x < t - 0.0015).length;
   if (!rank && map.wr && t <= map.wr + 0.0015) rank = 1;
-  let p = NaN, upper = false;
-  if (rank) p = rank === 1 ? 100 : Math.min(99.9, 100 * (1 - (rank - 1) / comp));
-  else if (lb.length) { p = Math.min(99.9, 100 * (1 - lb.length / comp)); upper = true; }
-  const note = rank === 1 ? 'World record' : rank ? 'Rank #' + rank : upper ? 'Outside the top ' + lb.length : '';
-  const tip = ptip('Time Performance Comparison', p, map.name + ' completions', comp, (rank ? `Rank #${rank} · ` : upper ? `Slower than the top ${lb.length} · at most ` : '') + `WR ${tfmt(map.wr || (lb[0] ?? NaN))}`);
-  return { p, rank, upper, note, tip, comp };
+  const others = (idx().byMap.get(map.name) || []).filter(r => r.file !== self).map(r => r.time);
+  let p = pctl(t, others, false);
+  if (rank === 1) p = 100;
+  const note = rank === 1 ? 'World record' : rank ? 'Rank #' + rank : lb.length ? 'Outside the top ' + lb.length : '';
+  const topPct = rank ? 100 * rank / comp : NaN;
+  const tip = ptip('Time Performance Comparison', p, map.name + ' logs', others.length + 1, (rank ? `Leaderboard rank #${rank} of ${comp.toLocaleString()} completions (top ${topPct < 1 ? topPct.toFixed(2) : topPct.toFixed(1)}%)` : lb.length ? `Slower than the top ${lb.length} of ${comp.toLocaleString()} completions` : '') + ` · WR ${tfmt(map.wr || (lb[0] ?? NaN))}`);
+  return { p, rank, upper: false, note, tip, comp };
 }
 function logParse(r) {
   const I = idx(); let o = I.parse.get(r.file); if (o) return o;
   const map = MAPS.get(r.map);
-  o = { time: map ? timeParse(map, r.time, r.rank) : { p: NaN, tip: '' }, skill: skillParses(r.s, map, r.file) };
+  o = { time: map ? timeParse(map, r.time, r.rank, r.file) : { p: NaN, tip: '' }, skill: skillParses(r.s, map, r.file) };
   I.parse.set(r.file, o); return o;
 }
 const metricTip = (m, x) => ptip(m.n + ' Performance Comparison', x.p, x.scope, x.n, `${esc(m.d)}<br>Your value: ${m.f ? m.f(x.v) : f0(x.v)}`);
@@ -155,7 +158,7 @@ const zoneTip = (z, name) => ptip(name + ' Performance Comparison', z.p, 'logs o
 function computeParses(run) {
   const self = run.name.replace(/^.*\//, ''), sp = skillParses(run.sum, run.map, self);
   const out = { metrics: sp.metrics, zones: sp.zones, skill: sp.skill, scope: sp.scope, time: null, sk: sp };
-  if (run.map) { const t = run.ref ? run.ref.time : run.sum.ticks * 0.015, tp = timeParse(run.map, t, run.ref && run.ref.rank); out.time = Object.assign({ t, wr: run.map.wr }, tp); out.timeUpper = tp.upper; }
+  if (run.map) { const t = run.ref ? run.ref.time : run.sum.ticks * 0.015, tp = timeParse(run.map, t, run.ref && run.ref.rank, self); out.time = Object.assign({ t, wr: run.map.wr }, tp); out.timeUpper = tp.upper; }
   return out;
 }
 function addRun(run, makeActive) {
@@ -199,6 +202,13 @@ addEventListener('click', e => { if (menuFor && !menuEl.contains(e.target) && !m
 addEventListener('scroll', closeMenu, true);
 $('#navTiers').onclick = e => openMenu(e.currentTarget, [{ label: 'All tiers', act: () => go('#maps') }].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => ({ label: `<span style="color:${tierCol(t)}">Tier ${t}</span>`, act: () => go('#maps/t' + t) }))));
 const go = h => { if (location.hash === h) { readHash(); renderAll(); } else location.hash = h; };
+const thumbUrl = (name, w) => `https://ksf.surf/_next/image?url=${encodeURIComponent('https://ksf.surf/images/' + name + '.jpg')}&w=${w || 128}&q=75`;
+// map thumbnail from ksf.surf, falls back to the tier badge if the map has no picture
+function mapThumb(m, size, w) {
+  if (!m) return '';
+  const tc = tierCol(m.tier);
+  return `<span class="mthumb" style="width:${size}px;height:${size}px;border-color:${tc}"><img src="${thumbUrl(m.name, w)}" alt="" loading="lazy" onerror="this.remove()"><b style="color:${tc}">T${m.tier}</b></span>`;
+}
 const tierCol = t => ['#9d9d9d', '#1eff00', '#1eff00', '#0070ff', '#0070ff', '#a335ee', '#a335ee', '#ff8000', '#e268a8'][t] || '#fff';
 
 // search: maps and players
@@ -286,7 +296,7 @@ function renderChrome() {
   renderTitle();
   const t = (R.endI - R.startI) * R.opt.dt, tp = A.parses.time;
   const tierCol = m ? ['#9d9d9d', '#1eff00', '#1eff00', '#0070ff', '#0070ff', '#a335ee', '#a335ee', '#ff8000', '#e268a8'][m.tier] || '#fff' : '#777';
-  $('#tier').textContent = m ? 'T' + m.tier : '?'; $('#tier').style.background = `linear-gradient(135deg,${tierCol}55,#0b1626)`; $('#tier').style.borderColor = tierCol;
+  $('#tier').innerHTML = m ? mapThumb(m, 36) : '?'; $('#tier').style.background = m ? 'none' : `linear-gradient(135deg,${tierCol}55,#0b1626)`; $('#tier').style.border = m ? '0' : ''; 
   $('#mapName').textContent = (m ? m.name : 'Pick map…') + (m ? ` (${m.linear ? 'Linear' : 'Staged'})` : '');
   $('#mapSt').innerHTML = `Completion (${tfmt(tp ? tp.t : t)}) <i>${A.rec.fileInfo ? A.rec.fileInfo.date.toLocaleDateString() : ''}</i>` + (tp && isFinite(tp.p) ? ` <span style="color:${QCOL(tp.p)};margin-left:6px"${tipAttr(tp.tip)}>${esc(tp.note)}</span>` : '');
   const seg = R.segments[S.seg];
@@ -955,7 +965,7 @@ V.library = () => {
 
 // ------------------------------------------------------------------ pages: maps, map rankings, player breakdown, profiles, global rankings
 const enc = encodeURIComponent;
-const mapLink = (name, label) => `<a href="#map/${enc(name)}">${esc(label || name)}</a>`;
+const mapLink = (name, label, thumb) => `<a href="#map/${enc(name)}" class="mlink">${thumb ? mapThumb(MAPS.get(name), thumb) : ''}${esc(label || name)}</a>`;
 const median = a => { const v = a.filter(isFinite).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : NaN; };
 const mean = a => { const v = a.filter(isFinite); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : NaN; };
 const PAGES = {};
@@ -986,8 +996,7 @@ function reportCell(r) {
 function bestPerPlayer(runs) { const m = new Map(); for (const r of runs) { const c = m.get(r.pid); if (!c || r.time < c.time) m.set(r.pid, r); } return [...m.values()].sort((x, y) => x.time - y.time); }
 function zoneNames(map, n) { return Array.from({ length: n }, (_, k) => map && !map.linear ? 'Stage ' + (k + 1) : (k === 0 ? 'Start' : 'CP' + k) + ' → ' + (k === n - 1 ? 'End' : 'CP' + (k + 1))); }
 function mapHeader(map, title) {
-  const tc = tierCol(map.tier);
-  return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:18px;border-color:${tc};background:linear-gradient(135deg,${tc}55,#0b1626)">T${map.tier}</div><div><div class="big">${title || esc(map.name)}</div><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a></div></div></div>`;
+  return `<div class="chead">${mapThumb(map, 56, 256)}<div><div class="big">${title || esc(map.name)}</div><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a></div></div></div>`;
 }
 const MB_SORT = [['time', 'Time'], ['skill', 'Skill'], ['sync', 'Sync'], ['acc', 'Strafe Accuracy'], ['airEff', 'Air Strafe Eff.'], ['impMed', 'Boarding Angle']];
 function mapBoard(map, limit, A, sortBy) {
@@ -1050,7 +1059,7 @@ PAGES.player = pg => {
   const f = S.pf, rows = playerRows(P, f).sort((x, y) => x.map.tier - y.map.tier || x.mn.localeCompare(y.mn));
   const best = mean(rows.map(x => x.lp.time.p)), sk = mean(rows.map(x => x.sk)), wrs = rows.filter(x => x.lp.time.rank === 1).length, logs = rows.reduce((p, x) => p + x.n, 0);
   const tiers = [...new Set(rows.map(x => x.map.tier))];
-  const body = tiers.map(t => { const tr = rows.filter(x => x.map.tier === t); return `<tr class="tierhdr"><td colspan=8><span style="color:${tierCol(t)}">Tier ${t}</span> <span style="font-weight:normal;color:#aaa;margin-left:8px">best perf. avg</span> <span style="color:${QCOL(mean(tr.map(x => x.lp.time.p)))}">${f1(mean(tr.map(x => x.lp.time.p)))}</span></td></tr>` + tr.map(x => `<tr><td><a href="#map/${enc(x.mn)}/${enc(P.pid)}">${esc(x.mn)}</a> <span style="color:#777;font-size:10px">${x.map.linear ? 'linear' : 'staged'}</span></td><td class="r">${parseCell(x.lp.time.p, x.lp.time.tip)}</td><td class="r num">${tfmt(x.best.time)}</td><td class="r">${x.lp.time.rank ? '#' + x.lp.time.rank : '—'}</td><td class="r num">${x.n}</td><td class="r">${parseCell(x.sk, skillTip(x.skObj))}</td><td class="r num">${pc(x.best.s.sync)}</td><td>${reportCell(x.best)}</td></tr>`).join(''); }).join('');
+  const body = tiers.map(t => { const tr = rows.filter(x => x.map.tier === t); return `<tr class="tierhdr"><td colspan=8><span style="color:${tierCol(t)}">Tier ${t}</span> <span style="font-weight:normal;color:#aaa;margin-left:8px">best perf. avg</span> <span style="color:${QCOL(mean(tr.map(x => x.lp.time.p)))}">${f1(mean(tr.map(x => x.lp.time.p)))}</span></td></tr>` + tr.map(x => `<tr><td><a href="#map/${enc(x.mn)}/${enc(P.pid)}" class="mlink">${mapThumb(x.map, 22)}${esc(x.mn)}</a> <span style="color:#777;font-size:10px">${x.map.linear ? 'linear' : 'staged'}</span></td><td class="r">${parseCell(x.lp.time.p, x.lp.time.tip)}</td><td class="r num">${tfmt(x.best.time)}</td><td class="r">${x.lp.time.rank ? '#' + x.lp.time.rank : '—'}</td><td class="r num">${x.n}</td><td class="r">${parseCell(x.sk, skillTip(x.skObj))}</td><td class="r num">${pc(x.best.s.sync)}</td><td>${reportCell(x.best)}</td></tr>`).join(''); }).join('');
   return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px;border-color:${QCOL(best)};background:linear-gradient(135deg,${QCOL(best)}44,#0b1626)">${esc(P.name.slice(0, 1).toUpperCase())}</div><div><div class="big" style="color:${QCOL(best)}">${esc(P.name)}</div><div class="sub">KSF surfer · ${P.pid.startsWith('n:') ? 'uploaded logs' : 'player ID ' + esc(P.pid)}</div></div></div>` +
     panel(`<span style="margin-right:auto">Map parses</span>`, '', `<div class="frow" style="padding-top:0">${pills('pf', 'type', [['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']])}${pills('pf', 'tier', [[0, 'All tiers']].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => [t, 'T' + t])))}</div>
       <div class="perf"><div><div class="pl2">Best Perf. Avg</div><div class="pv" style="color:${QCOL(best)}"${tipAttr('Average of this player’s best time parse on each map shown')}>${isFinite(best) ? f1(best) : '—'}</div></div>
@@ -1081,7 +1090,7 @@ PAGES.maps = () => {
     panel('Maps', '', `<div class="frow" style="padding-top:0">${pills('mf', 'tier', [[0, 'All tiers']].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => [t, 'T' + t])))}${pills('mf', 'type', [['all', 'All'], ['linear', 'Linear'], ['staged', 'Staged']])}${pills('mf', 'logged', [[true, 'With logs'], [false, 'All maps']])}</div>
       ${list.length ? '<div class="scroll"><table id="t-maps"></table></div>' : '<div style="color:#888">No maps match these filters.</div>'}`) +
     mount('m-maps', () => list.length && sortable($('#t-maps'), list, [
-      { h: 'Map', f: x => mapLink(x.m.name), v: x => -x.m.id }, { h: 'Tier', r: 1, f: x => `<span style="color:${tierCol(x.m.tier)}">T${x.m.tier}</span>`, v: x => x.m.tier },
+      { h: 'Map', f: x => mapLink(x.m.name, null, 22), v: x => -x.m.id }, { h: 'Tier', r: 1, f: x => `<span style="color:${tierCol(x.m.tier)}">T${x.m.tier}</span>`, v: x => x.m.tier },
       { h: 'Type', f: x => x.m.linear ? 'Linear' : 'Staged', v: x => +x.m.linear }, { h: 'Zones', r: 1, f: x => x.m.linear ? Math.max(0, x.m.cps - 1) + ' CPs' : x.m.cps + ' stages', v: x => x.m.cps },
       { h: 'Completions', r: 1, f: x => f0(x.m.completions), v: x => x.m.completions }, { h: 'WR', r: 1, f: x => tfmt(x.m.wr), v: x => x.m.wr },
       { h: 'Logs', r: 1, f: x => x.logs || '—', v: x => x.logs }, { h: 'Fastest log', f: x => x.top ? `<a href="#map/${enc(x.m.name)}/${enc(x.top.pid)}">${esc(x.top.player)}</a> ${tfmt(x.top.time)}` : '', v: x => x.top ? -x.top.time : -1e9 }
@@ -1120,7 +1129,7 @@ const recDate = f => { const m = /_(\d{9,11})\.rec$/.exec(f || ''); return m ? +
 const ago = t => { if (!t) return ''; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? Math.floor(d) + ' days ago' : d < 365 ? pl(Math.floor(d / 30.4), 'month') : pl(Math.floor(d / 365), 'year'); };
 const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's') + ' ago';
 const shortDate = t => t ? new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' }) : '';
-function logRow(r) { const lp = logParse(r), m = MAPS.get(r.map); return `<tr><td><a class="plink" href="#map/${enc(r.map)}/${enc(r.pid)}" style="color:${QCOL(lp.time.p)}">${esc(r.player)}</a></td><td>${mapLink(r.map)} ${m ? `<span style="color:${tierCol(m.tier)};font-size:10px">T${m.tier}</span>` : ''}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r" style="color:#888">${ago(recDate(r.file))}</td></tr>`; }
+function logRow(r) { const lp = logParse(r), m = MAPS.get(r.map); return `<tr><td><a class="plink" href="#map/${enc(r.map)}/${enc(r.pid)}" style="color:${QCOL(lp.time.p)}">${esc(r.player)}</a></td><td>${mapLink(r.map, null, 20)} ${m ? `<span style="color:${tierCol(m.tier)};font-size:10px">T${m.tier}</span>` : ''}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r" style="color:#888">${ago(recDate(r.file))}</td></tr>`; }
 PAGES.home = () => {
   const runs = allRefRuns();
   const latest = runs.slice().sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);

@@ -25,7 +25,7 @@ async def main():
         b=await p.chromium.launch(args=['--use-gl=swiftshader','--enable-unsafe-swiftshader'])
         pg=await b.new_page(viewport={'width':1400,'height':900})
         pg.on('pageerror', lambda e: errors.append(str(e)))
-        pg.on('console', lambda m: m.type=='error' and errors.append('console: '+m.text))
+        pg.on('console', lambda m: m.type=='error' and 'Failed to load resource' not in m.text and errors.append('console: '+m.text))
         await pg.route('**/*', route)
         async def check(label):
             t=await pg.evaluate("""()=>{const c=document.querySelector('#content');return {txt:c.innerText.slice(0,200),err:/Error\\n/.test(c.innerText)||c.innerText.includes('TypeError')||c.innerText.includes('ReferenceError'),len:c.innerText.length,hash:location.hash}}""")
