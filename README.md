@@ -49,3 +49,19 @@ Parses are always computed live against every log the site knows about, so they 
 ## Tests
 
 `python3 tests/clickall.py` clicks through every view × tab combination, page, link, menu and filter in headless Chromium and fails on any page error.
+
+## Storing uploads permanently (KSFlogs API)
+
+GitHub Pages only serves static files, so uploaded replays are stored by a small API in `worker/`: a Cloudflare Worker with R2 (replay files) and D1 (log index). Cloudflare's free tier covers about 10 GB of replays.
+
+1. Run `bash worker/setup.sh` once. It logs in to Cloudflare, creates the bucket and database, sets a random admin key, deploys, and writes the API address into `site/config.js`.
+2. Commit and push `site/config.js` and `worker/wrangler.toml`.
+
+After that:
+- **Upload logs** on the site takes many `.rec` files at once, whole folders, or `.zip` files. Each one is analysed in the browser and stored on the API.
+- Uploads made with the admin key are **verified**. Everyone else's are stored as **unverified**: they show on the player's profile but stay out of rankings and parse comparisons, because a `.rec` can be edited.
+- Large imports, such as the KSF replay dump, go faster from the command line and can resume after a stop:
+  `KSF_API=<api address> KSF_ADMIN_TOKEN=<admin key> node tools/bulk-upload.js /path/to/recs`
+- With `api` empty in `site/config.js`, uploads stay in the uploader's browser (IndexedDB).
+
+Player names and Steam IDs come from `data/players.csv` and map IDs from `data/maps-by-id.csv`, built into `site/ids.js` by `node tools/build-ids.js`.
