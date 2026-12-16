@@ -264,7 +264,7 @@ function readHash() {
   if (h === '' || h === 'home') { S.page = { k: 'home' }; return; }
   if (parts[0] === 'map' && parts[1]) { S.page = { k: 'map', map: parts[1], pid: parts[2] || null }; return; }
   if (parts[0] === 'player' && parts[1]) { S.page = { k: 'player', pid: parts[1] }; return; }
-  if (parts[0] === 'players') { S.page = { k: 'players' }; return; }
+  if (parts[0] === 'players') { S.page = { k: 'players', board: parts[1], type: parts[2] }; return; }
   if (parts[0] === 'maps') { S.page = { k: 'maps' }; if (parts[1]) S.mf.tier = +parts[1].replace(/\D/g, '') || 0; return; }
   if (parts[0] === 'library') { S.page = { k: 'library' }; loadLibrary().then(() => { if (S.page && S.page.k === 'library') renderAll(); }); return; }
   if (MODES.some(m => m[0] === h)) { S.mode = h; return; }
@@ -1045,16 +1045,19 @@ PAGES.player = pg => {
       <div style="font-size:12px;line-height:1.8"><div>Median Skill Avg: <b style="color:${QCOL(sk)}"${tipAttr('Average of the median skill parse on each map')}>${isFinite(sk) ? f1(sk) : '—'}</b></div><div>Maps: <b>${rows.length}</b> · Logs: <b>${logs}</b> · World records: <b style="color:#e5cc80">${wrs}</b></div></div></div>
       ${rows.length ? `<div class="scroll"><table><thead><tr><th>Map</th><th class="r">Best %</th><th class="r">Fastest</th><th class="r">Rank</th><th class="r">Logs</th><th class="r">Skill</th><th class="r">Sync</th><th>Log</th></tr></thead><tbody>${body}</tbody></table></div>` : '<div style="color:#888">No logs match these filters.</div>'}`);
 };
-PAGES.players = () => {
-  const f = { type: S.rf.type, tier: 0 };
-  const list = [...idx().players.values()].map(P => { const rows = playerRows(P, f); return { P, n: rows.length, pts: rows.reduce((p, x) => p + (isFinite(x.lp.time.p) ? x.lp.time.p : 0), 0), best: mean(rows.map(x => x.lp.time.p)), sk: mean(rows.map(x => x.sk)), wrs: rows.filter(x => x.lp.time.rank === 1).length }; }).filter(x => x.n).sort((x, y) => y.pts - x.pts);
-  list.forEach((x, k) => x.rank = k + 1);
-  return `<div class="chead"><div><div class="big">Player rankings</div><div class="sub">Points = sum of each player’s best time parse per map · hover a parse for details</div></div></div>` +
-    panel('Rankings', '', `<div class="frow" style="padding-top:0">${pills('rf', 'type', [['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']])}</div><div class="scroll"><table id="t-pl"></table></div>`) +
-    mount('m-pl', () => sortable($('#t-pl'), list, [
-      { h: '#', r: 1, f: x => x.rank, v: x => -x.rank }, { h: 'Player', f: x => `<a class="plink" href="#player/${enc(x.P.pid)}" style="color:${QCOL(x.best)}">${esc(x.P.name)}</a>`, v: x => -x.rank },
-      { h: 'Points', r: 1, f: x => f1(x.pts), v: x => x.pts }, { h: 'Best Perf. Avg', r: 1, f: x => parseCell(x.best, `<div class="tt-h">Best Perf. Avg</div>Average best time parse over ${x.n} maps`), v: x => x.best },
-      { h: 'Skill Avg', r: 1, f: x => parseCell(x.sk, `<div class="tt-h">Skill Avg</div>Average median skill parse over ${x.n} maps`), v: x => x.sk }, { h: 'Maps', r: 1, f: x => x.n, v: x => x.n }, { h: 'WRs', r: 1, f: x => x.wrs ? `<span style="color:#e5cc80">${x.wrs}</span>` : '0', v: x => x.wrs }
+PAGES.players = pg => {
+  const B = BOARDS.find(x => x.k === (pg.board || 'pts')) || BOARDS[1], type = pg.type || 'all';
+  const list = rankBoard(playerStats(type), B); list.forEach((x, k) => x.rank = k + 1);
+  const opt = (k, t) => `#players/${k}/${t}`;
+  return `<div class="chead"><div><div class="big">${B.n}</div><div class="sub">${esc(B.d)} · ${type === 'all' ? 'all maps' : type + ' maps'}</div></div></div>` +
+    panel('Rankings', '', `<div class="frow" style="padding-top:0"><div class="pills">${BOARDS.map(x => `<a href="${opt(x.k, type)}"><span class="${x === B ? 'on' : ''}">${x.n.replace(' (All Stars)', '')}</span></a>`).join('')}</div>
+      <div class="pills">${[['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']].map(([t, l]) => `<a href="${opt(B.k, t)}"><span class="${t === type ? 'on' : ''}">${l}</span></a>`).join('')}</div></div>${list.length ? '<div class="scroll"><table id="t-pl"></table></div>' : '<div style="color:#888">Nobody qualifies yet.</div>'}`) +
+    mount('m-pl', () => list.length && sortable($('#t-pl'), list, [
+      { h: 'Rank', r: 1, f: x => x.rank, v: x => -x.rank }, { h: 'Player', f: x => `<a class="plink" href="#player/${enc(x.P.pid)}" style="color:${QCOL(B.par(x))}">${esc(x.P.name)}</a>`, v: x => -x.rank },
+      { h: B.n.replace(' (All Stars)', ''), r: 1, f: x => `<b>${B.fmt(B.val(x))}</b>`, v: x => B.lo ? -B.val(x) : B.val(x) },
+      { h: 'Best Perf. Avg', r: 1, f: x => parseCell(x.best, `<div class="tt-h">Best Perf. Avg</div>Average best time parse over ${x.n} maps`), v: x => x.best },
+      { h: 'Skill Avg', r: 1, f: x => parseCell(x.sk, `<div class="tt-h">Skill Avg</div>Average skill parse over ${x.n} maps`), v: x => x.sk },
+      { h: 'Points', r: 1, f: x => f1(x.pts), v: x => x.pts }, { h: 'Maps', r: 1, f: x => x.n, v: x => x.n }, { h: 'Logs', r: 1, f: x => x.logs, v: x => x.logs }, { h: 'WRs', r: 1, f: x => x.wrs ? `<span style="color:#e5cc80">${x.wrs}</span>` : '0', v: x => x.wrs }
     ]));
 };
 PAGES.maps = () => {
@@ -1075,40 +1078,62 @@ PAGES.maps = () => {
 PAGES.library = () => V.library();
 
 // ------------------------------------------------------------------ front page
+// leaderboards across players (home page cards + rankings page)
+const BOARDS = [
+  { k: 'wrs', n: 'World Records', d: 'number of world-record logs', val: x => x.wrs, fmt: v => f0(v), par: x => x.best },
+  { k: 'pts', n: 'Speed (All Stars)', d: 'sum of the best time parse on each map', val: x => x.pts, fmt: f1, par: x => x.best },
+  { k: 'exec', n: 'Execution (All Stars)', d: 'sum of the best skill parse on each map', val: x => x.exec, fmt: f1, par: x => x.sk },
+  { k: 'sync', n: 'Sync', m: 'sync' }, { k: 'acc', n: 'Strafe Accuracy', m: 'acc' }, { k: 'airEff', n: 'Air Strafe Efficiency', m: 'airEff' },
+  { k: 'impMed', n: 'Boarding Angle', m: 'impMed' }, { k: 'keepPct', n: 'Speed Kept', m: 'keepPct' }, { k: 'logs', n: 'Most Logs', d: 'logs uploaded', val: x => x.logs, fmt: f0, par: x => x.best }
+];
+BOARDS.forEach(B => { if (!B.m) return; const M = METRICS.find(m => m.k === B.m); B.d = M.d + ' · average over maps (3+ maps)'; B.min = 3; B.val = x => x.mv[B.m]; B.fmt = M.f; B.lo = !M.hi; B.par = x => x.mp[B.m]; });
+function playerStats(type) {
+  const f = { type, tier: 0 };
+  return [...idx().players.values()].map(P => {
+    const rows = playerRows(P, f); if (!rows.length) return null;
+    const mv = {}, mp = {};
+    METRICS.forEach(m => { mv[m.k] = mean(rows.map(x => dv(x.best.s)[m.k])); mp[m.k] = mean(rows.map(x => x.lp.skill.metrics[m.k].p)); });
+    return { P, n: rows.length, logs: rows.reduce((p, x) => p + x.n, 0), pts: rows.reduce((p, x) => p + (isFinite(x.lp.time.p) ? x.lp.time.p : 0), 0), exec: rows.reduce((p, x) => p + (isFinite(x.lp.skill.skill) ? x.lp.skill.skill : 0), 0),
+      best: mean(rows.map(x => x.lp.time.p)), sk: mean(rows.map(x => x.lp.skill.skill)), wrs: rows.filter(x => x.lp.time.rank === 1).length, mv, mp };
+  }).filter(Boolean);
+}
+function rankBoard(list, B) { return list.filter(x => x.n >= (B.min || 1) && isFinite(B.val(x)) && (B.k !== 'wrs' || x.wrs > 0)).sort((x, y) => B.lo ? B.val(x) - B.val(y) : B.val(y) - B.val(x)); }
+const MEDAL = ['#e5cc80', '#c0c0c0', '#cd7f32'];
+const medal = k => `<svg width="22" height="22" viewBox="0 0 22 22" style="flex:none"><circle cx="11" cy="11" r="9" fill="${MEDAL[k]}" opacity=".9"/><circle cx="11" cy="11" r="6" fill="none" stroke="#0006" stroke-width="1.5"/><text x="11" y="14.5" text-anchor="middle" font-size="9" font-weight="bold" fill="#000">${k + 1}</text></svg>`;
+function card(B, list, type) {
+  const top = rankBoard(list, B).slice(0, 3);
+  return `<div class="hcard"><h4${tipAttr(esc(B.d))}>${B.n}</h4>${top.map((x, k) => `<div class="hrow">${medal(k)}<div style="flex:1"><a class="plink" href="#player/${enc(x.P.pid)}" style="color:${QCOL(B.par(x))}">${esc(x.P.name)}</a><div class="hsub">${x.n} map${x.n === 1 ? '' : 's'} · ${x.logs} log${x.logs === 1 ? '' : 's'}</div></div><div class="num">${B.fmt(B.val(x))}</div></div>`).join('') || '<div class="hsub" style="padding:8px 0">No logs yet</div>'}<a class="hmore" href="#players/${B.k}/${type}">View More…</a></div>`;
+}
 const recDate = f => { const m = /_(\d{9,11})\.rec$/.exec(f || ''); return m ? +m[1] : 0; };
 const ago = t => { if (!t) return ''; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? Math.floor(d) + ' days ago' : d < 365 ? pl(Math.floor(d / 30.4), 'month') : pl(Math.floor(d / 365), 'year'); };
 const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's') + ' ago';
+const shortDate = t => t ? new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' }) : '';
 function logRow(r) { const lp = logParse(r), m = MAPS.get(r.map); return `<tr><td><a class="plink" href="#map/${enc(r.map)}/${enc(r.pid)}" style="color:${QCOL(lp.time.p)}">${esc(r.player)}</a></td><td>${mapLink(r.map)} ${m ? `<span style="color:${tierCol(m.tier)};font-size:10px">T${m.tier}</span>` : ''}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r" style="color:#888">${ago(recDate(r.file))}</td></tr>`; }
 PAGES.home = () => {
-  const I = idx(), runs = allRefRuns();
+  const runs = allRefRuns();
   const latest = runs.slice().sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);
   const wrs = runs.filter(r => logParse(r).time.rank === 1).sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);
-  const players = [...I.players.values()].map(P => { const rows = playerRows(P, { type: 'all', tier: 0 }); return { P, pts: rows.reduce((p, x) => p + (isFinite(x.lp.time.p) ? x.lp.time.p : 0), 0), best: mean(rows.map(x => x.lp.time.p)), n: rows.length }; }).sort((x, y) => y.pts - x.pts).slice(0, 10);
-  const maps = [...I.byMap].map(([n, rs]) => ({ m: MAPS.get(n), n: rs.length })).filter(x => x.m).sort((x, y) => y.n - x.n || y.m.completions - x.m.completions).slice(0, 10);
+  const zone = (type, title, icon) => { const list = playerStats(type); return `<div class="hzone"><div class="hzh"><div class="hzi" style="background:${icon}">${type === 'linear' ? 'L' : 'S'}</div><b>${title}</b><span class="sp"></span><a href="#maps" data-set2="mf.type=${type}">All Maps</a><a href="#players/pts/${type}">Rankings</a></div><div class="hgrid">${BOARDS.map(B => card(B, list, type)).join('')}</div></div>`; };
   const th = '<thead><tr><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">Recorded</th></tr></thead>';
-  return `<style>.hero{text-align:center;padding:46px 12px 30px;background:radial-gradient(ellipse at 50% 0%,#14304f 0%,#000 70%);margin:0 -12px 18px;border-bottom:1px solid #1d2a3a}
-    .hero h1{font:bold 46px Arial,sans-serif;margin:10px 0 4px;color:#fff;letter-spacing:1px}.hero h1 span{color:#3db0ff}.hero p{color:#aab;margin:0 0 22px;font-size:13px}
-    .hero .hs{display:flex;max-width:620px;margin:0 auto 18px}.hero .hs input{flex:1;font-size:15px;padding:10px 12px;background:#111;border:1px solid #3a3a3a;border-right:0;border-radius:3px 0 0 3px}
-    .hero .hs button{background:#2a6fcf;border:0;padding:0 18px;color:#fff;font-weight:bold;border-radius:0 3px 3px 0;cursor:pointer}
-    .hero .cta{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}.hero .cta a,.hero .cta label{padding:9px 16px;border:1px solid #3d6a99;background:#10203a;color:#fff;border-radius:3px;cursor:pointer;font-size:12.5px}
-    .hero .cta .pri{background:#c98a00;border-color:#ffb100;color:#000;font-weight:bold}.stats{display:flex;gap:34px;justify-content:center;margin-top:22px;color:#aaa;font-size:11px}.stats b{display:block;font:bold 22px Arial;color:#fff}</style>
-  <div class="hero"><svg width="64" height="64" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#1a1a1a" stroke="#cfcfcf" stroke-width="2"/><path d="M8 28 L19 10 L23 10 L13 28Z" fill="#e8e8e8"/><path d="M17 28 L26 14 L30 14 L22 28Z" fill="#3db0ff"/></svg>
-    <h1>KSF<span>logs</span></h1><p>Per-tick reports and percentile parses for Counter-Strike: Source surf replays from KSF</p>
-    <div class="hs"><input id="hq" placeholder="Search a map or player" aria-label="Search a map or player" autocomplete="off"><button id="hqb">Search</button></div>
-    <div class="cta"><label class="pri" for="fileA">Upload a log (.rec)</label><a href="#maps">Browse maps</a><a href="#players">Player rankings</a><a href="#" id="trySample">Try a sample report</a></div>
-    <div class="stats"><div><b>${allRefRuns().length.toLocaleString()}</b>logs</div><div><b>${I.byMap.size}</b>maps with logs</div><div><b>${I.players.size}</b>players</div><div><b>${MAPS.size}</b>KSF maps</div></div></div>
-  <div class="grid2">${panel('Latest logs', '', `<table>${th}<tbody>${latest.map(logRow).join('')}</tbody></table>`)}${panel('Recent world records', '', `<table>${th}<tbody>${wrs.map(logRow).join('')}</tbody></table>`)}</div>
-  <div class="grid2">${panel('Top players', '<a href="#players">full rankings</a>', `<table><thead><tr><th class="r">#</th><th>Player</th><th class="r">Points</th><th class="r">Best Perf. Avg</th></tr></thead><tbody>${players.map((x, k) => `<tr><td class="r">${k + 1}</td><td><a class="plink" href="#player/${enc(x.P.pid)}" style="color:${QCOL(x.best)}">${esc(x.P.name)}</a></td><td class="r num">${f1(x.pts)}</td><td class="r">${parseCell(x.best, `<div class="tt-h">Best Perf. Avg</div>Average best time parse over ${x.n} maps`)}</td></tr>`).join('')}</tbody></table>`)}
-    ${panel('Most logged maps', '<a href="#maps">all maps</a>', `<table><thead><tr><th>Map</th><th class="r">Tier</th><th>Type</th><th class="r">WR</th></tr></thead><tbody>${maps.map(x => `<tr><td>${mapLink(x.m.name)}</td><td class="r" style="color:${tierCol(x.m.tier)}">T${x.m.tier}</td><td>${x.m.linear ? 'Linear' : 'Staged'}</td><td class="r num">${tfmt(x.m.wr)}</td></tr>`).join('')}</tbody></table>`)}</div>` +
+  return `<style>.hwrap{max-width:880px;margin:14px auto 0}.hzone{border:1px solid #2a2a2a;background:#0a0a0a;margin-bottom:16px}
+    .hzh{display:flex;align-items:center;gap:12px;background:linear-gradient(#1a1a1a,#0f0f0f);border-bottom:1px solid #2a2a2a;padding:0 10px 0 0;height:30px;font-size:15px}.hzh .sp{flex:1}.hzh a{font-size:11px;color:#fff;font-weight:bold}
+    .hzi{width:44px;height:30px;display:grid;place-items:center;font:bold 16px Arial;color:#fff}
+    .hgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;padding:8px 8px 8px 56px}
+    .hcard{border:1px solid #3a3a3a;background:#000;padding:8px 10px 6px;display:flex;flex-direction:column}.hcard h4{margin:0 0 6px;font:bold 14px Arial;color:#fff}
+    .hrow{display:flex;align-items:center;gap:8px;padding:3px 0;font-size:11px}.hrow .num{color:#ddd}.hsub{color:#888;font-size:10px}.hmore{text-align:center;font-size:11px;margin-top:auto;padding-top:6px}
+    .hsearch{display:flex;max-width:880px;margin:16px auto 0}.hsearch input{flex:1;font-size:14px;padding:9px 12px;background:#111;border:1px solid #3a3a3a;border-right:0}.hsearch button{background:#2a6fcf;border:0;padding:0 16px;color:#fff;font-weight:bold;cursor:pointer}
+    .hcta{display:flex;gap:8px;max-width:880px;margin:8px auto 0;flex-wrap:wrap}.hcta a,.hcta label{padding:6px 12px;border:1px solid #3d6a99;background:#10203a;color:#fff;cursor:pointer;font-size:11.5px}.hcta .pri{background:#c98a00;border-color:#ffb100;color:#000;font-weight:bold}</style>
+  <div class="hsearch"><input id="hq" placeholder="Search a map or player, e.g. surf_lovetunnel" aria-label="Search a map or player" autocomplete="off"><button id="hqb">Search</button></div>
+  <div class="hcta"><label class="pri" for="fileA">Upload a log (.rec)</label><a href="#maps">Browse maps</a><a href="#players">Player rankings</a><a href="#library">Hosted replays</a></div>
+  <div class="hwrap">${zone('linear', 'Linear Maps', 'linear-gradient(135deg,#1d5a8a,#0b1626)')}${zone('staged', 'Staged Maps', 'linear-gradient(135deg,#7a4a1d,#1a0f05)')}
+  <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))">${panel('Latest logs', '', `<table>${th}<tbody>${latest.map(logRow).join('')}</tbody></table>`)}${panel('Recent world records', '', `<table>${th}<tbody>${wrs.map(logRow).join('')}</tbody></table>`)}</div></div>` +
   mount('m-home', () => {
     const hq = $('#hq'), run = () => { suggAnchor = hq; q.value = hq.value; q.dispatchEvent(new Event('input')); const d = sugg.querySelector('[data-m],[data-p]'); if (d) pickSuggestion(d); else flash('Nothing found for “' + hq.value + '”', true); };
     hq.onkeydown = e => { if (e.key === 'Enter') run(); }; $('#hqb').onclick = run;
     hq.oninput = () => { suggAnchor = hq; q.value = hq.value; q.dispatchEvent(new Event('input')); };
-    $('#trySample').onclick = e => { e.preventDefault(); if (!S.A) return; S.page = null; S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary'; syncHash(true); renderAll(); };
+    document.querySelectorAll('[data-set2]').forEach(a => a.onclick = () => { const [k, v] = a.dataset.set2.split('='); S.mf.type = v; S.mf.tier = 0; });
   });
 };
-
-
 // ------------------------------------------------------------------ boot
 (async () => {
   const want = safeRec(new URLSearchParams(location.search).get('rec'));
