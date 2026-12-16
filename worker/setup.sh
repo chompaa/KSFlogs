@@ -7,11 +7,20 @@ cd "$(dirname "$0")"
 echo "== Installing wrangler (Cloudflare's CLI)"
 npm install --no-audit --no-fund >/dev/null
 
-echo "== Logging in to Cloudflare (a browser window opens)"
-npx wrangler whoami >/dev/null 2>&1 || npx wrangler login
+echo "== Checking the Cloudflare login"
+# `wrangler whoami` exits 0 even when logged out, so read what it says
+if npx wrangler whoami 2>&1 | grep -qiE "not authenticated|not logged in|CLOUDFLARE_API_TOKEN"; then
+  echo "Opening a browser to log in to Cloudflare..."
+  npx wrangler login
+  if npx wrangler whoami 2>&1 | grep -qiE "not authenticated|not logged in|CLOUDFLARE_API_TOKEN"; then
+    echo "Still not logged in. Run 'cd worker && npx wrangler login' yourself, then run this script again."; exit 1
+  fi
+fi
 
 echo "== Creating the R2 bucket for replay files"
-npx wrangler r2 bucket create ksflogs-recs 2>&1 | grep -v "already exists" || true
+if ! out=$(npx wrangler r2 bucket create ksflogs-recs 2>&1); then
+  printf '%s' "$out" | grep -qi "already exists" || { printf '%s\n' "$out"; echo "Creating the R2 bucket failed (R2 may need enabling once in the Cloudflare dashboard: R2 > Get started)."; exit 1; }
+fi
 
 echo "== Creating the D1 database for the log index"
 if grep -q REPLACE_WITH_D1_DATABASE_ID wrangler.toml; then
