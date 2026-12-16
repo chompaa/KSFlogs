@@ -7,6 +7,10 @@
 //   GET  /api/rec/<file>    the replay bytes
 //   GET  /api/usage         stored bytes vs the cap
 //   GET  /api/health
+//   GET  /api/auth/steam?return=<site url>   Sign in through Steam (OpenID 2.0). Steam sends the player back to
+//                           /api/auth/steam/callback, which checks the answer with Steam and returns to the site with
+//                           #signin/<token>. The token is signed here and holds only the public Steam ID, name and avatar.
+//   GET  /api/me            Authorization: Bearer <token> → the signed-in player
 const NAME = /^replay_css_(\d+)_(\d+)_(\d+)_(\d+)\.rec$/;
 
 function cors(req, env, extra = {}) {
@@ -99,6 +103,73 @@ async function rec(req, env, file) {
   return new Response(obj.body, { headers: cors(req, env, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Disposition': `attachment; filename="${file}"` }) });
 }
 
+// ---------------------------------------------------------------- Steam sign-in
+const STEAM_OP = 'https://steamcommunity.com/openid/login';
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64uStr = str => b64u(new TextEncoder().encode(str));
+const unb64u = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
+async function sessionKey(env) {
+  const secret = env.SESSION_SECRET || ('ksflogs-session-v1:' + (env.ADMIN_TOKEN || ''));
+  if (!env.SESSION_SECRET && !env.ADMIN_TOKEN) throw new Error('Sign-in is not configured');
+  return crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+async function signToken(env, payload) {
+  const body = b64uStr(JSON.stringify(payload));
+  const sig = await crypto.subtle.sign('HMAC', await sessionKey(env), new TextEncoder().encode(body));
+  return body + '.' + b64u(sig);
+}
+async function readToken(env, tok) {
+  const [body, sig] = String(tok || '').split('.'); if (!body || !sig) return null;
+  const raw = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  if (!await crypto.subtle.verify('HMAC', await sessionKey(env), raw, new TextEncoder().encode(body))) return null;
+  const p = JSON.parse(unb64u(body)); return p.exp > Date.now() / 1000 ? p : null;
+}
+// only send players back to the site itself
+function safeReturn(env, ret) {
+  const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+  try { const u = new URL(ret); if (allowed.includes(u.origin)) return u; } catch (e) { /* fall through */ }
+  return allowed[0] ? new URL(allowed[0] + '/KSFlogs/') : null;
+}
+function steamLogin(req, env, url) {
+  const back = safeReturn(env, url.searchParams.get('return') || ''); if (!back) return json(req, env, { error: 'No site configured' }, 500);
+  const cb = new URL('/api/auth/steam/callback', url.origin); cb.searchParams.set('return', back.origin + back.pathname);
+  const q = new URLSearchParams({ 'openid.ns': 'http://specs.openid.net/auth/2.0', 'openid.mode': 'checkid_setup', 'openid.return_to': cb.href, 'openid.realm': url.origin,
+    'openid.identity': 'http://specs.openid.net/auth/2.0/identifier_select', 'openid.claimed_id': 'http://specs.openid.net/auth/2.0/identifier_select' });
+  return Response.redirect(STEAM_OP + '?' + q, 302);
+}
+async function steamProfile(id64) {
+  try {
+    const r = await fetch(`https://steamcommunity.com/profiles/${id64}/?xml=1`, { headers: { 'User-Agent': 'KSFlogs' }, cf: { cacheTtl: 3600 } });
+    const x = await r.text(), tag = t => { const m = new RegExp(`<${t}><!\\[CDATA\\[([\\s\\S]*?)\\]\\]></${t}>`).exec(x) || new RegExp(`<${t}>([^<]*)</${t}>`).exec(x); return m ? m[1].trim() : ''; };
+    const avatar = tag('avatarMedium');
+    return { name: tag('steamID').slice(0, 64), avatar: /^https:\/\/avatars\.(steamstatic|akamai\.steamstatic|fastly\.steamstatic)\.com\//.test(avatar) || /^https:\/\/[a-z0-9.-]+\.steamstatic\.com\//.test(avatar) ? avatar : '' };
+  } catch (e) { return { name: '', avatar: '' }; }
+}
+async function steamCallback(req, env, url) {
+  const back = safeReturn(env, url.searchParams.get('return') || '');
+  const fail = why => Response.redirect(back.origin + back.pathname + '#signin-failed/' + encodeURIComponent(why), 302);
+  const P = url.searchParams;
+  if (P.get('openid.mode') !== 'id_res') return fail('cancelled');
+  const rt = P.get('openid.return_to') || '';
+  if (!rt.startsWith(url.origin + '/api/auth/steam/callback')) return fail('bad return address');
+  if (P.get('openid.op_endpoint') !== STEAM_OP) return fail('not Steam');
+  const m = /^https:\/\/steamcommunity\.com\/openid\/id\/(\d{17})$/.exec(P.get('openid.claimed_id') || '');
+  if (!m) return fail('no Steam ID');
+  // ask Steam to confirm the signed answer really came from it
+  const check = new URLSearchParams(); for (const [k, v] of P) if (k.startsWith('openid.')) check.set(k, v);
+  check.set('openid.mode', 'check_authentication');
+  const r = await fetch(STEAM_OP, { method: 'POST', body: check, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+  if (!/is_valid\s*:\s*true/.test(await r.text())) return fail('Steam could not confirm the sign-in');
+  const id64 = m[1], prof = await steamProfile(id64), now = Math.floor(Date.now() / 1000);
+  const tok = await signToken(env, { sid: id64, name: prof.name, avatar: prof.avatar, iat: now, exp: now + 60 * 60 * 24 * 30 });
+  return new Response(null, { status: 302, headers: { Location: back.origin + back.pathname + '#signin/' + tok, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+}
+async function me(req, env) {
+  const tok = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+  const p = await readToken(env, tok).catch(() => null);
+  return p ? json(req, env, { sid: p.sid, name: p.name, avatar: p.avatar, exp: p.exp }) : json(req, env, { error: 'Not signed in' }, 401);
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), p = url.pathname;
@@ -106,6 +177,9 @@ export default {
     try {
       if (p === '/api/health') return json(req, env, { ok: true });
       if (p === '/api/usage') { const r = await env.DB.prepare('SELECT COUNT(*) AS logs, COALESCE(SUM(size), 0) AS bytes FROM logs').first(); return json(req, env, { logs: r.logs, bytes: r.bytes, cap: +env.STORAGE_CAP_BYTES || 9.5e9 }); }
+      if (p === '/api/auth/steam') return steamLogin(req, env, url);
+      if (p === '/api/auth/steam/callback') return await steamCallback(req, env, url);
+      if (p === '/api/me') return await me(req, env);
       if (p === '/api/logs' && req.method === 'GET') return await list(req, env, url);
       let m;
       if ((m = /^\/api\/logs\/([^/]+)$/.exec(p)) && req.method === 'POST') return await upload(req, env, decodeURIComponent(m[1]));

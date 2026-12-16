@@ -18,7 +18,7 @@
   }
 
   // bump when summaries change meaning; the site re-analyses or flags older ones
-  const SUMMARY_VERSION = 3;
+  const SUMMARY_VERSION = 4;
   function parseFilename(name) {
     const m = /replay_css_(\d+)_(\d+)_(\d+)_(\d+)/.exec(name || '');
     if (!m) return null;
@@ -382,7 +382,7 @@
       T.board[i] = r.slam ? 2 : 1; T.boardE[i] = r.boardE; T.slamE[i] = r.slamE;
     });
 
-    // ---------------- losses ("deaths") ----------------
+    // ---------------- speed losses (wall/floor hits, teleports) ----------------
     const losses = [];
     for (let i = 1; i < N; i++) {
       const k = T.kind[i];
@@ -410,7 +410,7 @@
 
   // shared per-range accumulation (ticks a..b inclusive)
   function accumulate(T, a, b) {
-    const o = { syncY: 0, syncN: 0, eAcc: 0, eClip: 0, eOpt: 0, act: 0, gainV: 0, optV: 0, wastedV: 0, steerV: 0, airGainV: 0, airOptV: 0, airWasteV: 0,
+    const o = { syncY: 0, syncN: 0, eAcc: 0, eClip: 0, eOpt: 0, act: 0, gainV: 0, optV: 0, wastedV: 0, steerV: 0, airGainV: 0, airOptV: 0, airWasteV: 0, airUseV: 0,
       rampGainV: 0, rampOptV: 0, rampWasteV: 0, winY: 0, winN: 0, devAbs: 0, devN: 0, over: 0, under: 0, yawR: [], mouse: 0, overlap: 0, fwd: 0, ramp: 0, air: 0, steerT: 0, ticks: 0 };
     for (let i = Math.max(1, a); i <= b; i++) {
       o.ticks++;
@@ -420,7 +420,7 @@
       if (k === 1) o.ramp++; else if (k === 0) o.air++;
       if (!isNaN(T.eff[i])) {
         o.eOpt += T.dEopt[i]; o.act += T.act[i]; o.gainV += T.gainV[i]; o.optV += T.optV[i]; o.wastedV += T.wastedV[i];
-        if (k === 0) { o.airGainV += T.gainV[i]; o.airOptV += T.optV[i]; o.airWasteV += T.wastedV[i]; }
+        if (k === 0) { o.airGainV += T.gainV[i]; o.airOptV += T.optV[i]; o.airWasteV += T.wastedV[i]; o.airUseV += Math.max(0, Math.min(T.gainV[i], T.optV[i])); }
         else { o.rampGainV += T.gainV[i]; o.rampOptV += T.optV[i]; o.rampWasteV += T.wastedV[i]; }
         o.winN++; if (T.inWin[i] > 0) o.winY++;
         if (k === 0) { o.devAbs += Math.abs(T.angDev[i]); o.devN++; if (T.angDev[i] > 0) o.over++; else o.under++; }
@@ -435,7 +435,8 @@
     o.angDev = o.devN ? o.devAbs / o.devN : NaN;            // mean |angle error| in air (deg)
     o.overPct = o.devN ? o.over / o.devN : NaN;
     o.eff = o.optV > 0 ? o.gainV / o.optV : NaN;            // speed actually gained from input / best possible
-    o.airEff = o.airOptV > 0 ? o.airGainV / o.airOptV : NaN;
+    o.airEff = o.airOptV > 0 ? o.airUseV / o.airOptV : NaN;        // share of the possible air-strafe gain taken (0–100%)
+    o.airNet = o.airOptV > 0 ? o.airGainV / o.airOptV : NaN;        // net, including speed spent turning
     o.rampPct = o.ticks ? o.ramp / o.ticks : 0;
     return o;
   }
@@ -491,7 +492,7 @@
   // compact per-run record used for percentile rankings (identical to the scraper used to build refdata.js)
   function summarize(R) {
     const T = R.T, a = R.startI + 1, b = R.endI;
-    let syY = 0, syN = 0, wY = 0, wN = 0, dev = 0, dN = 0, gA = 0, oA = 0, spd = 0, top = 0, dead = 0, yr = [];
+    let syY = 0, syN = 0, wY = 0, wN = 0, dev = 0, dN = 0, gA = 0, oA = 0, uA = 0, spd = 0, top = 0, dead = 0, yr = [];
     let slamE = 0, seamE = 0, wallE = 0, airErr = 0, rampErr = 0, ux = 0, uxMax = 0;
     const F = R.rec.frames, g = R.opt.gravity;
     for (let i = a; i <= b; i++) {
@@ -504,7 +505,7 @@
         if (dv > 25) ux++;
       }
       if (T.sync[i]) { syN++; if (T.sync[i] > 0) syY++; }
-      if (!isNaN(T.eff[i])) { wN++; if (T.inWin[i] > 0) wY++; if (k === 0) { dev += Math.abs(T.angDev[i]); dN++; gA += T.gainV[i]; oA += T.optV[i]; } }
+      if (!isNaN(T.eff[i])) { wN++; if (T.inWin[i] > 0) wY++; if (k === 0) { dev += Math.abs(T.angDev[i]); dN++; gA += T.gainV[i]; oA += T.optV[i]; uA += Math.max(0, Math.min(T.gainV[i], T.optV[i])); } }
       if (!isNaN(T.yawRatio[i])) yr.push(T.yawRatio[i]);
       if (k !== 2 && k !== 6 && T.smE[i] === 0 && T.fmE[i] === 0) dead++;
       if (k === 0 && T.dEacc[i] < 0) airErr += T.dEacc[i];
@@ -518,7 +519,7 @@
     const strafes = R.strafes.filter(s => s.a >= R.startI && s.b <= R.endI).length;
     const r1 = v => Math.round(v * 10) / 10, r3 = v => Math.round(v * 1000) / 1000, n = Math.max(1, b - a + 1);
     return { v: SUMMARY_VERSION, ux, uxMax: Math.round(uxMax), ticks: R.endI - R.startI, maxvel: R.maxvel, zones: R.stages.map(z => [z.b - z.a, Math.round(R.T.spd[z.a])]),
-      sync: r3(syY / Math.max(1, syN)), acc: r3(wY / Math.max(1, wN)), airEff: oA > 0 ? r3(gA / oA) : null, angDev: dN ? r3(dev / dN) : null, yaw: yr.length ? r3(yr[yr.length >> 1]) : null,
+      sync: r3(syY / Math.max(1, syN)), acc: r3(wY / Math.max(1, wN)), airEff: oA > 0 ? r3(uA / oA) : null, airNet: oA > 0 ? r3(gA / oA) : null, angDev: dN ? r3(dev / dN) : null, yaw: yr.length ? r3(yr[yr.length >> 1]) : null,
       avg: Math.round(spd / n), top: Math.round(top), strafes, sps: r1(strafes / (n * R.opt.dt)), boards: boards.length, impMed: imp.length ? r1(imp[imp.length >> 1]) : null,
       slams: boards.filter(r => r.slam).length, lostE: Math.round(-(-slamE + seamE + wallE + airErr + rampErr) / 1000), dead };
   }
