@@ -981,15 +981,18 @@ document.addEventListener('click', e => { const d = e.target.closest('[data-show
 document.addEventListener('click', async e => {
   const d = e.target.closest('[data-openfile]'); if (!d) return; e.preventDefault();
   const file = d.dataset.openfile, have = S.runs.find(x => x.name === file);
-  S.page = null; S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary';
-  history.pushState(null, '', location.pathname + location.search + '#tables-summary');
-  if (have) { S.A = have; S.seg = 0; S.range = null; S.cursor = have.R.startI; renderAll(); }
+  const to = d.dataset.to || 'tables';
+  S.page = null; S.type = 'summary'; if (to === 'replay') { S.mode = 'replay'; } else { S.mode = 'analyze'; S.view = to; }
+  history.pushState(null, '', location.pathname + location.search + '#' + reportHash());
+  if (have) { S.A = have; S.seg = 0; S.range = null; S.cursor = have.R.startI; renderAll(); return; }
   else { try { await openLibraryReplay(file, { map: d.dataset.map, player: d.dataset.player }); } catch (err) { flash(err.message, true); renderAll(); } }
   scrollTo(0, 0);
 });
 const ksfReplay = r => `https://ksf.surf/replays/${enc(r.map)}/${enc(r.file)}`;
+const hasRec = r => S.runs.some(x => x.name === r.file) || (LIB && LIB.some(e => e.file === r.file));
+const openLink = (r, to, label, cls) => `<a href="#" class="${cls || ''}" data-openfile="${esc(r.file)}" data-to="${to}" data-map="${esc(r.map)}" data-player="${esc(r.player)}">${label}</a>`;
 function reportCell(r) {
-  if (S.runs.some(x => x.name === r.file) || (LIB && LIB.some(e => e.file === r.file))) return `<a href="#" data-openfile="${esc(r.file)}" data-map="${esc(r.map)}" data-player="${esc(r.player)}">Open report</a>`;
+  if (hasRec(r)) return openLink(r, 'tables', 'Report') + ' · ' + openLink(r, 'replay', '▶ Replay');
   if (r.local) return `<span style="color:#777"${tipAttr('Upload this .rec again to reopen its full report')}>uploaded</span>`;
   return `<a href="${ksfReplay(r)}" target="_blank" rel="noopener"${tipAttr('The full report needs this .rec file. Watch it on ksf.surf, or download it there and drop it on this page.')}>ksf.surf ↗</a>`;
 }
@@ -1043,7 +1046,9 @@ function playerOnMap(map, pid) {
     (runs.length > 1 ? `<div class="frow"><span style="color:#888">Logs on this map:</span>${runs.map((x, i) => `<span class="lnk ${x === r ? 'on' : ''}" data-pom="${i}">${tfmt(x.time)}</span>`).join('')}</div>` : '') +
     `<div class="kp">${tile('Time', tfmt(r.time), lp.time.note || '', lp.time.p, lp.time.tip)}${tile('Skill', isFinite(sk.skill) ? Math.floor(sk.skill) : '—', 'median parse', sk.skill, skillTip(sk))}
       ${tile('Avg speed', f0(r.s.avg), 'u/s', M.avg.p, ptip('Average Speed Performance Comparison', M.avg.p, M.avg.scope, M.avg.n))}${tile('Sync', pc(r.s.sync), 'mouse with key', M.sync.p, mt('sync'))}${tile('Strafe accuracy', pc(r.s.acc), 'gaining ticks', M.acc.p, mt('acc'))}
-      ${tile('Air strafe eff.', r.s.airEff == null ? '—' : pc(r.s.airEff), 'of best possible', M.airEff.p, mt('airEff'))}${tile('Boarding angle', r.s.impMed == null ? '—' : f1(r.s.impMed) + '°', `${r.s.boards} boards · ${r.s.slams} slams`, M.impMed.p, mt('impMed'))}${tile('Log', reportCell(r), 'full per-tick report', NaN)}</div>
+      ${tile('Air strafe eff.', r.s.airEff == null ? '—' : pc(r.s.airEff), 'of best possible', M.airEff.p, mt('airEff'))}${tile('Boarding angle', r.s.impMed == null ? '—' : f1(r.s.impMed) + '°', `${r.s.boards} boards · ${r.s.slams} slams`, M.impMed.p, mt('impMed'))}</div>
+    <div class="abar">${hasRec(r) ? openLink(r, 'replay', '▶ Replay with key timeline', 'btn on') + openLink(r, 'timelines', 'Input timeline', 'btn') + openLink(r, 'tables', 'Full report', 'btn') + openLink(r, 'events', 'Events', 'btn')
+      : `<span class="btn" style="opacity:.55;cursor:default"${tipAttr('This run’s .rec file isn’t hosted on KSFlogs yet')}>▶ Replay with key timeline</span><span style="color:#aaa">The replay, input timeline and per-tick report need this run’s .rec. <a href="${ksfReplay(r)}" target="_blank" rel="noopener">Download it from ksf.surf ↗</a> and drop it anywhere on this page.</span>`}</div>
     <div class="grid2">${panel(map.linear ? 'Checkpoints' : 'Stages', 'hover a parse for the comparison', `<table><thead><tr><th>Zone</th><th class="r">Parse</th><th class="r">Time</th><th class="r">Best</th><th class="r">Δ best</th></tr></thead><tbody>${sk.zones.map((z, k) => `<tr><td>${esc(names[k])}</td><td class="r">${parseCell(z.p, zoneTip(z, names[k]))}</td><td class="r num">${tfmt(z.ticks * .015)}</td><td class="r num"${tipAttr(z.bestBy ? 'Held by ' + esc(z.bestBy.player) : '')}>${isFinite(z.best) ? tfmt(Math.min(z.best, z.ticks) * .015) : '—'}</td><td class="r num ${z.ticks > z.best ? 'neg' : 'pos'}">${isFinite(z.best) ? (z.ticks > z.best ? '+' + f3((z.ticks - z.best) * .015) : 'best') : ''}</td></tr>`).join('')}</tbody></table>`)}
     ${panel('Parses', 'hover a parse for the comparison', `<table><thead><tr><th>Metric</th><th class="r">Parse</th><th class="r">Value</th><th class="r">Map median</th></tr></thead><tbody>${METRICS.map(m => `<tr><td${tipAttr(esc(m.d))}>${m.n}</td><td class="r">${parseCell(M[m.k].p, metricTip(m, M[m.k]))}</td><td class="r num">${m.f(M[m.k].v)}</td><td class="r num" style="color:#999">${isFinite(med(m.k)) ? m.f(med(m.k)) : '—'}</td></tr>`).join('')}</tbody></table>`)}</div>` +
     mount('m-pom', () => document.querySelectorAll('[data-pom]').forEach(x => x.onclick = () => { S.pom = { pid, map: map.name, i: +x.dataset.pom }; renderAll(); }));
