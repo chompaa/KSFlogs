@@ -57,7 +57,7 @@ function buildAll() {
   return out;
 }
 const allRefRuns = () => ALL || (ALL = buildAll());
-function dataChanged() { ALL = null; IDX = null; dbInfo(); }
+function dataChanged() { ALL = null; IDX = null; dbInfo(); for (const r of S.runs) r.parses = computeParses(r); }
 // IndexedDB: replay bytes and summaries of logs uploaded in this browser
 const DB = (() => {
   let p = null;
@@ -84,9 +84,10 @@ async function loadHosted() {
       if (!j.next) break; after = j.next;
     }
   } catch (e) { console.warn('Could not load hosted logs', e); flash('Could not reach the KSFlogs server, showing bundled logs only', true); }
-  dataChanged();
+  HOSTED_READY = true; dataChanged();
 }
-function dbInfo() { const I = idx(); $('#dbInfo').textContent = `${allRefRuns().length.toLocaleString()} logs · ${I.byMap.size} maps · ${I.players.size} players`; }
+let HOSTED_READY = !API;
+function dbInfo() { if (!HOSTED_READY) { $('#dbInfo').textContent = 'Loading logs…'; return; } const I = idx(); $('#dbInfo').textContent = `${allRefRuns().length.toLocaleString()} logs · ${I.byMap.size} maps · ${I.players.size} players`; }
 
 // percentile = share of reference runs you beat (ties count half), like a WCL parse
 function pctl(val, arr, higher) {
@@ -128,6 +129,7 @@ function guessMap(name) {
   return null;
 }
 function loadRun(buf, name, meta) {
+  meta = Object.fromEntries(Object.entries(meta || {}).filter(([, v]) => v !== undefined && v !== null && v !== ''));
   const rec = KSF.parse(buf, name);
   if (rec.n < 2) throw new Error('No frames found in ' + name);
   const mapName = (meta && meta.map) || guessMap(name);
@@ -1412,7 +1414,7 @@ const BOARDS = [
   { k: 'sync', n: 'Sync', m: 'sync' }, { k: 'acc', n: 'Strafe Accuracy', m: 'acc' }, { k: 'airEff', n: 'Air Strafe Efficiency', m: 'airEff' },
   { k: 'impMed', n: 'Boarding Angle', m: 'impMed' }, { k: 'keepPct', n: 'Speed Kept', m: 'keepPct' }, { k: 'logs', n: 'Most Logs', d: 'logs uploaded', val: x => x.logs, fmt: f0, par: x => x.best }
 ];
-BOARDS.forEach(B => { if (!B.m) return; const M = METRICS.find(m => m.k === B.m); B.d = M.d + ' · average over maps (3+ maps)'; B.min = 3; B.val = x => x.mv[B.m]; B.fmt = M.f; B.lo = !M.hi; B.par = x => x.mp[B.m]; });
+BOARDS.forEach(B => { if (!B.m) return; const M = METRICS.find(m => m.k === B.m); B.d = M.d + ' · average over maps (5+ maps)'; B.min = 5; B.val = x => x.mv[B.m]; B.fmt = M.f; B.lo = !M.hi; B.par = x => x.mp[B.m]; });
 function playerStats(type) {
   const f = { type, tier: 0 };
   return [...idx().players.values()].map(P => {
@@ -1434,8 +1436,9 @@ const recDate = f => { const m = /_(\d{9,11})\.rec$/.exec(f || ''); return m ? +
 const ago = t => { if (!t) return ''; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? Math.floor(d) + ' days ago' : d < 365 ? pl(Math.floor(d / 30.4), 'month') : pl(Math.floor(d / 365), 'year'); };
 const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's') + ' ago';
 const shortDate = t => t ? new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' }) : '';
-function logRow(r) { const lp = logParse(r); return `<tr><td class="ell">${logNameLink(r, QCOL(lp.time.p))}</td><td class="ell">${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r" style="color:#888;white-space:nowrap">${ago(recDate(r.file))}</td></tr>`; }
-const logTable = rows => `<table class="ltab"><colgroup><col style="width:30%"><col style="width:36%"><col style="width:13%"><col style="width:8%"><col style="width:13%"></colgroup><thead><tr><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">When</th></tr></thead><tbody>${rows.map(logRow).join('')}</tbody></table>`;
+function logRow(r) { const lp = logParse(r); return `<tr><td class="ell">${logNameLink(r, QCOL(lp.time.p))}</td><td class="ell">${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r" style="color:#888;white-space:nowrap" title="${esc(shortDate(recDate(r.file)))}">${agoShort(recDate(r.file))}</td></tr>`; }
+const agoShort = t => { if (!t) return ''; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? 'today' : d < 30 ? Math.floor(d) + 'd ago' : d < 365 ? Math.floor(d / 30.4) + 'mo ago' : Math.floor(d / 365) + 'y ago'; };
+const logTable = rows => `<table class="ltab"><colgroup><col style="width:27%"><col style="width:35%"><col style="width:14%"><col style="width:10%"><col style="width:14%"></colgroup><thead><tr><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">When</th></tr></thead><tbody>${rows.map(logRow).join('')}</tbody></table>`;
 PAGES.home = () => {
   const runs = allRefRuns();
   const latest = runs.slice().sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);
@@ -1444,7 +1447,7 @@ PAGES.home = () => {
   return `<style>.hwrap{max-width:1180px;margin:14px auto 0}.ltab{table-layout:fixed;width:100%}.ltab td,.ltab th{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ltab .mlink{max-width:100%;overflow:hidden}.hzone{border:1px solid #2a2a2a;background:#0a0a0a;margin-bottom:16px}
     .hzh{display:flex;align-items:center;gap:12px;background:linear-gradient(#1a1a1a,#0f0f0f);border-bottom:1px solid #2a2a2a;padding:0 10px 0 0;height:30px;font-size:15px}.hzh .sp{flex:1}.hzh a{font-size:11px;color:#fff;font-weight:bold}
     .hzi{width:44px;height:30px;display:grid;place-items:center;font:bold 16px Arial;color:#fff}
-    .hgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;padding:8px 8px 8px 56px}
+    .hgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:8px 8px 8px 56px}@media(max-width:900px){.hgrid{grid-template-columns:repeat(2,minmax(0,1fr));padding-left:8px}}@media(max-width:600px){.hgrid{grid-template-columns:1fr}}
     .hcard{border:1px solid #3a3a3a;background:#000;padding:8px 10px 6px;display:flex;flex-direction:column}.hcard h4{margin:0 0 6px;font:bold 14px Arial;color:#fff}
     .hrow{display:flex;align-items:center;gap:8px;padding:3px 0;font-size:11px}.hrow .num{color:#ddd}.hsub{color:#888;font-size:10px}.hmore{text-align:center;font-size:11px;margin-top:auto;padding-top:6px}
     .hsearch{display:flex;max-width:1180px;margin:16px auto 0}.hsearch input{flex:1;font-size:14px;padding:9px 12px;background:#111;border:1px solid #3a3a3a;border-right:0}.hsearch button{background:#2a6fcf;border:0;padding:0 16px;color:#fff;font-weight:bold;cursor:pointer}
@@ -1464,16 +1467,18 @@ PAGES.home = () => {
 (async () => {
   const want = safeRec(new URLSearchParams(location.search).get('rec'));
   if (want && !location.hash) history.replaceState(null, '', location.pathname + location.search + '#tables-summary');
+  const dataReady = Promise.all([loadLocalStore(), loadHosted(), loadLibrary()]);
   if (want) {
-    const lib = await loadLibrary(), en = lib.find(e => e.file === want) || {};
-    try { await openLibraryReplay(want, { map: en.map || new URLSearchParams(location.search).get('map') || undefined, player: en.player }); return; }
-    catch (err) { console.error(err); }
+    // a shared report: needs the full log list first, for its parses and to find the replay
+    $('#content').innerHTML = '<div style="padding:40px;color:#aaa;text-align:center">Loading report…</div>';
+    await dataReady;
+    try { await openLibraryReplay(want, { map: new URLSearchParams(location.search).get('map') || undefined }); return; }
+    catch (err) { console.error(err); flash(err.message, true); }
   }
   readHashOnce();
   if (!S.page) { history.replaceState(null, '', location.pathname + location.search + '#home'); readHash(); }
   renderAll();
-  loadLibrary().then(() => renderAll());
-  Promise.all([loadLocalStore(), loadHosted()]).then(() => renderAll());
+  dataReady.then(() => renderAll());
 })();
 dbInfo();
 }
