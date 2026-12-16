@@ -45,6 +45,33 @@ const normPid = x => { if (!x) return x; if (/^\d+$/.test(x)) { const p = PLAYER
 const steam64 = st => { const m = /^STEAM_\d:([01]):(\d+)$/.exec(st || ''); return m ? (76561197960265728n + BigInt(m[2]) * 2n + BigInt(m[1])).toString() : null; };
 const LOCAL_KEY = 'ksflogs:uploads';
 let LOCAL = []; try { LOCAL = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'); } catch (e) { LOCAL = []; }
+// ---------- log integrity: red = physically impossible (suspected cheat), yellow = bad or outdated.
+// Flagged logs stay visible but are left out of parse pools, rank numbers and leaderboards.
+const FLAG_CACHE = new WeakMap();
+function logFlag(r) {
+  const s = r && r.s; if (!s) return null;
+  let f = FLAG_CACHE.get(s); if (f !== undefined) return f;
+  const map = MAPS.get(r.map), why = [];
+  if (s.ux > 2) why.push(`${s.ux} mid-air speed jumps that physics can't explain (largest +${s.uxMax} u/s in one tick; clean runs stay under 13)`);
+  if (s.airEff > 1.02) why.push(`air strafing gained ${pc(s.airEff)} of the theoretical maximum`);
+  if (map && s.top > map.maxvel * Math.SQRT2 * 1.01) why.push(`top speed ${f0(s.top)} u/s is above the ${map.maxvel} per-axis cap`);
+  if (s.sync >= 0.995 && s.angDev < 0.15) why.push(`bot-perfect strafing (${pc(s.sync)} sync, ${f3(s.angDev)}° average angle error)`);
+  if (why.length) f = { level: 'red', title: 'Suspected cheat', why };
+  else {
+    const t = r.time;
+    if (map && map.wr && t < map.wr * 0.998) why.push(`faster than the current world record (${tfmt(map.wr)}), so it was probably run on an older version of the map`);
+    const snap = !!r.rank && !r.hosted; // bundled ksf.surf snapshot: analysed once, can't be re-analysed
+    if (map && s.zones && s.zones.length !== Math.max(1, map.cps || 1) && (s.v || 1) >= 2 && !snap) why.push(`the replay has ${s.zones.length} of the map's ${map.cps} ${map.linear ? 'checkpoint legs' : 'stages'}, so its zones don't match the current map`);
+    if (map && map.wr && t > map.wr * 4) why.push(`over 4× the world record time (AFK or lots of restarts)`);
+    if ((s.v || 1) < 2 && !snap) why.push('analysed by an older version of KSFlogs and needs re-analysing');
+    f = why.length ? { level: 'yellow', title: 'Bad or outdated log', why } : null;
+  }
+  FLAG_CACHE.set(s, f); return f;
+}
+const flagTip = f => `<div class="tt-h" style="color:${f.level === 'red' ? '#ff5a5a' : '#ffcc33'}">${f.level === 'red' ? '⚑ ' : ''}${f.title}</div>${f.why.map(w => '• ' + esc(w)).join('<br>')}<div class="tt-n">${f.level === 'red' ? 'Flagged automatically from the replay’s physics. It may be a false positive, but it doesn’t count towards parses or rankings.' : 'Doesn’t count towards parses or rankings.'}</div>`;
+const flagIcon = r => { const f = logFlag(r); return f ? ` <span class="flag ${f.level}"${tipAttr(flagTip(f))}>${f.level === 'red' ? '⚑' : '!'}</span>` : ''; };
+const rowFlagCls = r => { const f = logFlag(r); return f ? ' class="fl-' + f.level + '"' : ''; };
+
 // ---------- log sources: bundled record runs, the hosted API, and this browser's own uploads
 const API = ((window.KSF_CONFIG || {}).api || '').replace(/\/+$/, '');
 const HOSTED = new Map();          // file -> log entry served by the API
@@ -194,16 +221,17 @@ function remember(run) {
 let IDX = null;
 function idx() {
   if (IDX) return IDX;
-  const players = new Map(), byMap = new Map();
+  const players = new Map(), byMap = new Map(), flaggedByMap = new Map();
   for (const r of allRefRuns()) {
     r.pid = pidOf(r.file) || 'n:' + r.player;
     const known = nameOf(r.file); if (known && !/^Player #/.test(known)) r.player = known;
     let P = players.get(r.pid); if (!P) { P = { pid: r.pid, name: r.player, runs: [] }; players.set(r.pid, P); }
     P.runs.push(r); if (r.player && r.player !== 'Unknown surfer') P.name = r.player;
-    if (r.unv) continue; // unverified uploads stay out of rankings and parse pools
+    if (!r.unv && logFlag(r)) { if (!flaggedByMap.has(r.map)) flaggedByMap.set(r.map, []); flaggedByMap.get(r.map).push(r); }
+    if (r.unv || logFlag(r)) continue; // unverified and flagged logs stay out of rankings and parse pools
     if (!byMap.has(r.map)) byMap.set(r.map, []); byMap.get(r.map).push(r);
   }
-  return IDX = { players, byMap, parse: new Map() };
+  return IDX = { players, byMap, flaggedByMap, parse: new Map() };
 }
 const DER = new WeakMap(); const dv = s => { let d = DER.get(s); if (!d) { d = derive(s); DER.set(s, d); } return d; };
 // Parse pools: each comparison group is built and sorted once, then every parse is a binary search.
@@ -235,9 +263,9 @@ function poolFor(map, self) {
   let pool = same;
   if (others(pool) < 5 && map) {
     const key = `t:${map.tier}:${map.linear}`;
-    pool = POOLS.get(key) || buildPool(key, allRefRuns().filter(r => { if (r.unv) return false; const m = MAPS.get(r.map); return m && m.linear === map.linear && Math.abs(m.tier - map.tier) <= 1; }), `tier ${Math.max(1, map.tier - 1)}–${map.tier + 1} ${map.linear ? 'linear' : 'staged'} map logs`);
+    pool = POOLS.get(key) || buildPool(key, allRefRuns().filter(r => { if (r.unv || logFlag(r)) return false; const m = MAPS.get(r.map); return m && m.linear === map.linear && Math.abs(m.tier - map.tier) <= 1; }), `tier ${Math.max(1, map.tier - 1)}–${map.tier + 1} ${map.linear ? 'linear' : 'staged'} map logs`);
   }
-  if (others(pool) < 20) pool = POOLS.get('all') || buildPool('all', allRefRuns().filter(r => !r.unv), 'logs on all maps');
+  if (others(pool) < 20) pool = POOLS.get('all') || buildPool('all', allRefRuns().filter(r => !r.unv && !logFlag(r)), 'logs on all maps');
   return { same, pool, scope: pool.scope, selfInPool: pool.files.has(self), selfInSame: same.files.has(self) };
 }
 // a map's stages (staged) or start/checkpoint/end legs (linear); logs with another count can't be compared split by split
@@ -704,6 +732,24 @@ document.addEventListener('click', e => { if (e.target.id === 'fSeg') segMenu(e.
 
 const V = {};
 // ---------- Summary
+// the result card: what a player sees after tabbing out of a run
+function runCard(A) {
+  if (GRAPH_ONLY || !A.map) return '';
+  const P = A.parses, tp = P.time, t = A.ref ? A.ref.time : A.sum.ticks * 0.015, map = A.map;
+  const fl = logFlag({ s: A.sum, map: map.name, time: t, file: A.name });
+  const pid = runPid(A), mine = pid ? (idx().players.get(pid)?.runs || []).filter(r => r.map === map.name && r.file !== A.name.replace(/^.*\//, '') && !logFlag(r)) : [];
+  const pb = mine.length ? Math.min(...mine.map(r => r.time)) : NaN;
+  const pbTxt = !isFinite(pb) ? '<span style="color:#aaa">First log on this map</span>' : t < pb - 0.0005 ? `<span style="color:#2bdd66">New PB by ${f3(pb - t)}</span>` : t <= pb + 0.0005 ? '<span style="color:#2bdd66">Personal best</span>' : `<span style="color:#ff8a65">+${f3(t - pb)} off PB</span>`;
+  const wrTxt = map.wr ? (t <= map.wr + 0.0005 ? '<span style="color:#e5cc80">World record</span>' : `<span style="color:#aaa">+${f3(t - map.wr)} to WR</span>`) : '';
+  const names = A.R.stages.map(z => z.name);
+  const chips = P.zones.map((z, k) => `<div class="rc-chip"${tipAttr(z.bad ? 'Splits can’t be compared for this log' : zoneTip(z, names[k] || 'Zone ' + (k + 1)))}><div style="color:${QCOL(z.p)}">${isFinite(z.p) ? Math.floor(z.p) : '–'}</div><span>${esc((names[k] || '').replace('Start → ', '').replace(' → ', '→'))}</span></div>`).join('');
+  const beat = isFinite(tp && tp.p) ? `Faster than ${Math.floor(tp.p)}% of logged runs on ${esc(map.name)}` : '';
+  return (fl ? `<div class="flagban ${fl.level}"><b>${fl.level === 'red' ? '⚑ Suspected cheat' : '! Bad or outdated log'}</b> · ${fl.why.map(esc).join(' · ')}. This log doesn’t count towards parses or rankings.</div>` : '') +
+    `<div class="runcard"><div class="rc-main"${tipAttr(tp ? tp.tip : '')}><div class="rc-p" style="color:${QCOL(tp && tp.p)}">${tp && isFinite(tp.p) ? Math.floor(tp.p) : '—'}</div><div class="rc-l">parse</div></div>
+      <div class="rc-mid"><div class="rc-t">${tfmt(t)} <span style="font-size:13px;font-weight:normal">${pbTxt}${wrTxt ? ' · ' + wrTxt : ''}</span></div><div class="rc-s">${tp && tp.rank ? `Leaderboard rank <b>#${tp.rank}</b> of ${tp.comp.toLocaleString()} completions · ` : ''}${beat}</div>
+      <div class="rc-chips">${chips}</div></div>
+      <div class="rc-side"><div${tipAttr(skillTip(P.sk))}><span>Skill</span><b style="color:${QCOL(P.skill)}">${isFinite(P.skill) ? Math.floor(P.skill) : '—'}</b></div><div${tipAttr(metricTip(METRICS[0], P.metrics.sync))}><span>Sync</span><b style="color:${QCOL(P.metrics.sync.p)}">${pc(P.metrics.sync.v)}</b></div><div${tipAttr(metricTip(METRICS.find(m => m.k === 'impMed'), P.metrics.impMed))}><span>Boarding</span><b style="color:${QCOL(P.metrics.impMed.p)}">${isFinite(P.metrics.impMed.v) ? f1(P.metrics.impMed.v) + '°' : '—'}</b></div></div></div>`;
+}
 V.summary = () => {
   const A = S.A, R = A.R, T = R.T, [a, b] = cur(), s = R.stats(a, b), P = A.parses, bud = s.budget;
   const gains = [['Gravity (height → speed)', bud.gravity, C.s1, 'GRV'], ['Air strafing', bud.airGain, '#3ecf5e', 'AIR'], ['Ramp strafing', bud.rampGain, C.s3, 'RMP'], ['Boosters / pushes', bud.push, C.s7, 'PSH']].filter(x => x[1] > 0);
@@ -713,7 +759,7 @@ V.summary = () => {
   const pm = P.metrics, tp = P.time;
   const kp = (l, v, d, p, tip) => `<div${tipAttr(tip)}><div class="l">${l}</div><div class="v num" style="color:${isFinite(p) ? QCOL(p) : '#fff'}">${v}</div><div class="d">${d}${isFinite(p) ? ` · parse ${Math.floor(p)}` : ''}</div></div>`;
   const mt = k => { const m = METRICS.find(x => x.k === k); return m ? metricTip(m, pm[k]) : ptip('Average Speed Performance Comparison', pm.avg.p, pm.avg.scope, pm.avg.n); };
-  return graphPanel({ a, b, height: 190, yLabel: 'Speed (u/s)', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal speed', C.s1], ['3D speed', C.s2], ['Ramp contact', 'rgba(0,168,136,.6)'], ['Slammed board', 'rgba(235,98,99,.7)']], series: [{ name: '3D speed', color: C.s2, get: i => T.spd3[i], width: 1.2 }, { name: 'Horizontal', color: C.s1, get: i => T.spd[i], fill: true }] }) +
+  return runCard(A) + graphPanel({ a, b, height: 190, yLabel: 'Speed (u/s)', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal speed', C.s1], ['3D speed', C.s2], ['Ramp contact', 'rgba(0,168,136,.6)'], ['Slammed board', 'rgba(235,98,99,.7)']], series: [{ name: '3D speed', color: C.s2, get: i => T.spd3[i], width: 1.2 }, { name: 'Horizontal', color: C.s1, get: i => T.spd[i], fill: true }] }) +
   `<div class="kp">
     ${S.range || R.segments[S.seg].kind !== 'run' ? kp('Time', tfmt(s.time), `${s.ticks} ticks`, NaN) : kp('Time', tfmt(s.time), tp && tp.note ? esc(tp.note) : `${s.ticks} ticks`, tp && tp.p, tp && tp.tip)}
     ${kp('Avg speed', f0(s.avgSpd), `u/s · ${f1(s.avgSpd * .015)} units/tick`, pm.avg.p, mt('avg'))}
@@ -1274,10 +1320,15 @@ function mapHeader(map, title) {
   return `<div class="chead">${mapThumb(map, 56, 256)}<div><div class="big">${title || esc(map.name)}</div><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a></div></div></div>`;
 }
 const MB_SORT = [['time', 'Time'], ['skill', 'Skill'], ['sync', 'Sync'], ['acc', 'Strafe Accuracy'], ['airEff', 'Air Strafe Eff.'], ['impMed', 'Boarding Angle']];
+function flaggedRows(map) {
+  const fl = (idx().flaggedByMap.get(map.name) || []).slice().sort((x, y) => (logFlag(x).level === 'red' ? 0 : 1) - (logFlag(y).level === 'red' ? 0 : 1) || x.time - y.time);
+  if (!fl.length) return '';
+  return `<tr class="sechdr"><td colspan="12">Flagged logs <span style="font-weight:normal;color:#999">· not ranked and left out of parses · hover the flag for why</span></td></tr>` + fl.map(r => `<tr${rowFlagCls(r)}><td class="r">—</td><td>${logNameLink(r, '#ddd')}${flagIcon(r)}</td><td class="r num">${tfmt(r.time)}</td><td class="r" style="color:#999">${shortDate(recDate(r.file))}</td><td colspan="7" style="color:#bbb">${esc(logFlag(r).why[0])}</td><td>${reportCell(r)}</td></tr>`).join('');
+}
 function mapBoard(map, limit, A, sortBy) {
   const I = idx(), all = I.byMap.get(map.name) || [];
   let runs = S.mbAll ? all.slice() : bestPerPlayer(all);
-  if (!runs.length) return `<div style="color:#888;padding:10px 0">No logs for this map yet. Upload a replay of it and it gets ranked here (uploads are kept in this browser).</div>`;
+  if (!runs.length && !(I.flaggedByMap.get(map.name) || []).length) return `<div style="color:#888;padding:10px 0">No logs for this map yet. Upload a replay of it and it gets ranked here (uploads are kept in this browser).</div>`;
   const key = sortBy || 'time', M = METRICS.find(m => m.k === key);
   const val = r => key === 'time' ? r.time : key === 'skill' ? logParse(r).skill.skill : dv(r.s)[key];
   const asc = key === 'time' || (M && !M.hi);
@@ -1287,8 +1338,8 @@ function mapBoard(map, limit, A, sortBy) {
   const chip = (z, nm) => `<span class="chip" style="border-color:${QCOL(z.p)};color:${QCOL(z.p)}"${tipAttr(`<div class="tt-h">${esc(nm)}</div>${tfmt(z.ticks * .015)} · ${isFinite(z.p) ? Math.floor(z.p) + ' parse' : 'no parse'}<div class="tt-n">${isFinite(z.best) ? 'Best ' + tfmt(z.best * .015) + (z.bestBy ? ' by ' + esc(z.bestBy.player) : '') + ' · ' : ''}${z.n} logs compared</div>`)}>${isFinite(z.p) ? Math.floor(z.p) : '–'}</span>`;
   return `<div class="scroll"><table class="mbt"><thead><tr><th class="r">Rank</th><th>Name</th><th class="r">Time</th><th class="r">Date</th><th class="r">Parse</th><th class="r">Skill</th><th>${map.linear ? 'Checkpoint' : 'Stage'} parses</th><th class="r">Sync</th><th class="r">Acc.</th><th class="r">Air eff.</th><th class="r">Board°</th><th>Log</th></tr></thead><tbody id="${id}">${runs.map((r, k) => {
     const lp = logParse(r), me = A && A.name === r.file;
-    return `<tr${k >= limit ? ' hidden' : ''} style="${me ? 'outline:1px solid #ffb100' : ''}"><td class="r">${key === 'time' ? (lp.time.rank || k + 1) : k + 1}</td><td>${logNameLink(r, QCOL(lp.time.p))}${r.local ? ' <span style="color:#777">(upload)</span>' : ''} <a href="#map/${enc(map.name)}/${enc(r.pid)}" class="pprof" title="Splits and parses on this map">≡</a> <a href="#player/${enc(r.pid)}" class="pprof" title="Profile">▸</a></td><td class="r num">${tfmt(r.time)}</td><td class="r" style="color:#aaa">${shortDate(recDate(r.file))}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td style="white-space:nowrap">${lp.skill.zonesOk ? lp.skill.zones.map((z, j) => chip(z, names[j] || 'Zone ' + (j + 1))).join('') : `<span class="chip" style="border-color:#444;color:#777;min-width:auto;padding:0 6px"${tipAttr(`This log has ${r.s.zones.length} ${map.linear ? 'legs' : 'stages'} instead of ${expectedZones(map)}, so its splits can’t be compared. ${r.s.v >= 2 ? 'The replay itself is missing zone events (the map’s zones may have changed since).' : 'It was analysed by an older version and needs re-analysing.'}`)}>${r.s.v >= 2 ? 'no splits' : 're-analyse'}</span>`}</td><td class="r">${metricCell(r, 'sync')}</td><td class="r">${metricCell(r, 'acc')}</td><td class="r">${metricCell(r, 'airEff')}</td><td class="r">${metricCell(r, 'impMed')}</td><td>${reportCell(r)}</td></tr>`;
-  }).join('')}</tbody></table></div>${runs.length > limit ? `<div style="padding:6px 0"><span class="dd" data-showall="${id}" style="color:#3db0ff">Show all ${S.mbAll ? 'logs' : 'players'}</span></div>` : ''}`;
+    return `<tr${k >= limit ? ' hidden' : ''} style="${me ? 'outline:1px solid #ffb100' : ''}"><td class="r">${key === 'time' ? (lp.time.rank || k + 1) : k + 1}</td><td>${logNameLink(r, QCOL(lp.time.p))}${flagIcon(r)}${r.local ? ' <span style="color:#777">(upload)</span>' : ''} <a href="#map/${enc(map.name)}/${enc(r.pid)}" class="pprof" title="Splits and parses on this map">≡</a> <a href="#player/${enc(r.pid)}" class="pprof" title="Profile">▸</a></td><td class="r num">${tfmt(r.time)}</td><td class="r" style="color:#aaa">${shortDate(recDate(r.file))}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td style="white-space:nowrap">${lp.skill.zonesOk ? lp.skill.zones.map((z, j) => chip(z, names[j] || 'Zone ' + (j + 1))).join('') : `<span class="chip" style="border-color:#444;color:#777;min-width:auto;padding:0 6px"${tipAttr(`This log has ${r.s.zones.length} ${map.linear ? 'legs' : 'stages'} instead of ${expectedZones(map)}, so its splits can’t be compared. ${r.s.v >= 2 ? 'The replay itself is missing zone events (the map’s zones may have changed since).' : 'It was analysed by an older version and needs re-analysing.'}`)}>${r.s.v >= 2 ? 'no splits' : 're-analyse'}</span>`}</td><td class="r">${metricCell(r, 'sync')}</td><td class="r">${metricCell(r, 'acc')}</td><td class="r">${metricCell(r, 'airEff')}</td><td class="r">${metricCell(r, 'impMed')}</td><td>${reportCell(r)}</td></tr>`;
+  }).join('')}${flaggedRows(map)}</tbody></table></div>${runs.length > limit ? `<div style="padding:6px 0"><span class="dd" data-showall="${id}" style="color:#3db0ff">Show all ${S.mbAll ? 'logs' : 'players'}</span></div>` : ''}`;
 }
 PAGES.map = pg => {
   const map = MAPS.get(pg.map);
@@ -1326,8 +1377,8 @@ function playerOnMap(map, pid) {
     mount('m-pom', () => document.querySelectorAll('[data-pom]').forEach(x => x.onclick = () => { S.pom = { pid, map: map.name, i: +x.dataset.pom }; renderAll(); }));
 }
 function playerRows(P, f, withUnverified) {
-  const byMap = new Map(); for (const r of P.runs) { if (r.unv && !withUnverified) continue; if (!byMap.has(r.map)) byMap.set(r.map, []); byMap.get(r.map).push(r); }
-  return [...byMap].map(([mn, rs]) => { const map = MAPS.get(mn); rs.sort((x, y) => x.time - y.time); const best = rs[0], lp = logParse(best); return { map, mn, best, lp, n: rs.length, sk: median(rs.map(r => logParse(r).skill.skill)), skObj: lp.skill }; })
+  const byMap = new Map(); for (const r of P.runs) { if ((r.unv || logFlag(r)) && !withUnverified) continue; if (!byMap.has(r.map)) byMap.set(r.map, []); byMap.get(r.map).push(r); }
+  return [...byMap].map(([mn, rs]) => { const map = MAPS.get(mn); rs.sort((x, y) => (logFlag(x) ? 1 : 0) - (logFlag(y) ? 1 : 0) || x.time - y.time); const best = rs[0], lp = logParse(best); return { map, mn, best, lp, n: rs.length, sk: median(rs.map(r => logParse(r).skill.skill)), skObj: lp.skill }; })
     .filter(x => x.map && (f.type === 'all' || (f.type === 'linear') === x.map.linear) && (!f.tier || x.map.tier === f.tier));
 }
 function playerIdLine(pid) {
@@ -1341,16 +1392,43 @@ PAGES.player = pg => {
     if (!kp) return panel('Player not found', '', `There's no KSF player with that ID. <a href="#players">See the rankings</a>`);
     return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px">${esc(kp.name.slice(0, 1).toUpperCase())}</div><div><div class="big">${esc(kp.name)}</div><div class="sub">${playerIdLine(pg.pid)}</div></div></div>` + panel('Map parses', '', `<div style="color:#888">No logs for ${esc(kp.name)} yet. Upload one of their replays and it shows up here.</div>`);
   }
-  const f = S.pf, rows = playerRows(P, f, true).sort((x, y) => x.map.tier - y.map.tier || x.mn.localeCompare(y.mn));
-  const best = mean(rows.map(x => x.lp.time.p)), sk = mean(rows.map(x => x.sk)), wrs = rows.filter(x => x.lp.time.rank === 1).length, logs = rows.reduce((p, x) => p + x.n, 0);
+  const I = idx(), f = S.pf;
+  const allRows = playerRows(P, { type: 'all', tier: 0 }, true), clean = allRows.filter(x => !logFlag(x.best) && !x.best.unv);
+  const rows = playerRows(P, f, true).sort((x, y) => x.map.tier - y.map.tier || x.mn.localeCompare(y.mn));
+  const rowsClean = rows.filter(x => !logFlag(x.best) && !x.best.unv);
+  const best = mean(clean.map(x => x.lp.time.p)), med = median(clean.map(x => x.lp.time.p)), sk = mean(clean.map(x => x.sk));
+  const wrs = clean.filter(x => x.lp.time.rank === 1).length, logs = P.runs.length;
+  // standing among players (points = sum of best time parses), per map type
+  const standing = type => { const list = rankedPlayers(type), k = list.findIndex(x => x.P === P); return k < 0 ? null : { rank: k + 1, of: list.length, x: list[k] }; };
+  const tile = (title, st, type) => `<div class="ptile"><div class="pt-h">${title}</div>${st ? `<div class="pt-v" style="color:${QCOL(st.x.best)}"${tipAttr(`<div class="tt-h">${title}</div>Best Perf. Avg over ${st.x.n} ${type} maps<br>${f1(st.x.pts)} points (sum of best parses)`)}>${f1(st.x.best)}</div><div class="pt-s">Rank <b style="color:${st.rank <= 10 ? '#e5cc80' : st.rank <= 100 ? '#ff8000' : '#fff'}">#${st.rank}</b> of ${st.of.toLocaleString()}</div>` : '<div class="pt-v" style="color:#555">—</div><div class="pt-s">no logs</div>'}</div>`;
+  const lin = standing('linear'), stg = standing('staged');
+  // parse distribution of best-per-map parses
+  const buckets = [[100, 101, '100', '#e5cc80'], [99, 100, '99', '#e268a8'], [95, 99, '95–98', '#ff8000'], [75, 95, '75–94', '#a335ee'], [50, 75, '50–74', '#0070ff'], [25, 50, '25–49', '#1eff00'], [0, 25, '0–24', '#666']];
+  const ps = clean.map(x => x.lp.time.p).filter(isFinite), counts = buckets.map(([lo, hi]) => ps.filter(p => p >= lo && p < hi).length);
+  const distBar = ps.length ? `<div class="dbar">${buckets.map((bk, k) => counts[k] ? `<div style="flex:${counts[k]};background:${bk[3]}"${tipAttr(`<b style="color:${bk[3]}">${counts[k]}</b> map${counts[k] === 1 ? '' : 's'} with a best parse of ${bk[2]}`)}>${counts[k] / ps.length > 0.06 ? counts[k] : ''}</div>` : '').join('')}</div><div class="dleg">${buckets.map((bk, k) => counts[k] ? `<span><i style="background:${bk[3]}"></i>${bk[2]}: <b>${counts[k]}</b></span>` : '').join('')}</div>` : '';
+  // strengths: average parse per skill metric across their best logs
+  const str = METRICS.map(m => ({ m, p: mean(clean.map(x => x.lp.skill.metrics[m.k].p)), v: mean(clean.map(x => x.lp.skill.metrics[m.k].v)) })).filter(x => isFinite(x.p)).sort((a, b) => b.p - a.p);
+  const strengths = str.map((x, k) => `<div class="sbar"${tipAttr(`<div class="tt-h">${esc(x.m.n)}</div>${esc(x.m.d)}<br>Average parse <b style="color:${QCOL(x.p)}">${Math.floor(x.p)}</b> across ${clean.length} maps · typical value ${x.m.f(x.v)}`)}><span class="sl">${esc(x.m.n)}${k < 3 ? ' <span class="tag good">strength</span>' : k >= str.length - 2 ? ' <span class="tag work">work on</span>' : ''}</span><span class="st"><i style="width:${Math.max(2, x.p)}%;background:${QCOL(x.p)}"></i></span><b style="color:${QCOL(x.p)}">${Math.floor(x.p)}</b></div>`).join('');
+  const logCard = x => { const r = x.best || x, lp = logParse(r); return `<div class="lcard">${mapThumb(MAPS.get(r.map), 44)}<div class="lc-b"><div>${mapLink(r.map)}</div><div class="lc-s">${tfmt(r.time)} · ${lp.time.rank ? 'rank #' + lp.time.rank : agoShort(recDate(r.file))}${flagIcon(r)}</div><div>${hasRec(r) ? openLink(r, 'tables', 'Report') + ' · ' + openLink(r, 'replay', '▶ Replay') : reportCell(r)}</div></div><div class="lc-p" style="color:${QCOL(lp.time.p)}"${tipAttr(lp.time.tip)}>${isFinite(lp.time.p) ? Math.floor(lp.time.p) : '—'}</div></div>`; };
+  const top = clean.slice().sort((a, b) => (b.lp.time.p - a.lp.time.p) || (a.lp.time.rank || 1e9) - (b.lp.time.rank || 1e9)).slice(0, 6);
+  const recent = P.runs.slice().sort((a, b) => recDate(b.file) - recDate(a.file)).slice(0, 6);
   const tiers = [...new Set(rows.map(x => x.map.tier))];
-  const body = tiers.map(t => { const tr = rows.filter(x => x.map.tier === t); return `<tr class="tierhdr"><td colspan=8><span style="color:${tierCol(t)}">Tier ${t}</span> <span style="font-weight:normal;color:#aaa;margin-left:8px">best perf. avg</span> <span style="color:${QCOL(mean(tr.map(x => x.lp.time.p)))}">${f1(mean(tr.map(x => x.lp.time.p)))}</span></td></tr>` + tr.map(x => `<tr><td><a href="#map/${enc(x.mn)}/${enc(P.pid)}" class="mlink">${mapThumb(x.map, 22)}${esc(x.mn)}</a> <span style="color:#777;font-size:10px">${x.map.linear ? 'linear' : 'staged'}</span>${x.best.unv ? ` <span style="color:#ffb100;font-size:10px"${tipAttr('Uploaded by a player, not yet verified against KSF’s replays. Unverified logs don’t count in rankings.')}>unverified</span>` : ''}</td><td class="r">${parseCell(x.lp.time.p, x.lp.time.tip)}</td><td class="r num">${tfmt(x.best.time)}</td><td class="r">${x.lp.time.rank ? '#' + x.lp.time.rank : '—'}</td><td class="r num">${x.n}</td><td class="r">${parseCell(x.sk, skillTip(x.skObj))}</td><td class="r">${metricCell(x.best, 'sync')}</td><td>${reportCell(x.best)}</td></tr>`).join(''); }).join('');
-  return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px;border-color:${QCOL(best)};background:linear-gradient(135deg,${QCOL(best)}44,#0b1626)">${esc(P.name.slice(0, 1).toUpperCase())}</div><div><div class="big" style="color:${QCOL(best)}">${esc(P.name)}</div><div class="sub">${playerIdLine(P.pid)}</div></div></div>` +
-    panel(`<span style="margin-right:auto">Map parses</span>`, '', `<div class="frow" style="padding-top:0">${pills('pf', 'type', [['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']])}${pills('pf', 'tier', [[0, 'All tiers']].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => [t, 'T' + t])))}</div>
-      <div class="perf"><div><div class="pl2">Best Perf. Avg</div><div class="pv" style="color:${QCOL(best)}"${tipAttr('Average of this player’s best time parse on each map shown')}>${isFinite(best) ? f1(best) : '—'}</div></div>
-      <div style="font-size:12px;line-height:1.8"><div>Median Skill Avg: <b style="color:${QCOL(sk)}"${tipAttr('Average of the median skill parse on each map')}>${isFinite(sk) ? f1(sk) : '—'}</b></div><div>Maps: <b>${rows.length}</b> · Logs: <b>${logs}</b> · World records: <b style="color:#e5cc80">${wrs}</b></div></div></div>
+  const body = tiers.map(t => { const tr = rows.filter(x => x.map.tier === t), trc = tr.filter(x => !logFlag(x.best) && !x.best.unv); return `<tr class="tierhdr"><td colspan=8><span style="color:${tierCol(t)}">Tier ${t}</span> <span style="font-weight:normal;color:#aaa;margin-left:8px">best perf. avg</span> <span style="color:${QCOL(mean(trc.map(x => x.lp.time.p)))}">${isFinite(mean(trc.map(x => x.lp.time.p))) ? f1(mean(trc.map(x => x.lp.time.p))) : '—'}</span></td></tr>` + tr.map(x => `<tr${rowFlagCls(x.best)}><td><a href="#map/${enc(x.mn)}/${enc(P.pid)}" class="mlink">${mapThumb(x.map, 22)}${esc(x.mn)}</a> <span style="color:#777;font-size:10px">${x.map.linear ? 'linear' : 'staged'}</span>${flagIcon(x.best)}${x.best.unv ? ` <span style="color:#ffb100;font-size:10px"${tipAttr('Uploaded by a player, not yet verified against KSF’s replays. Unverified logs don’t count in rankings.')}>unverified</span>` : ''}</td><td class="r">${logFlag(x.best) ? '<span style="color:#666">—</span>' : parseCell(x.lp.time.p, x.lp.time.tip)}</td><td class="r num">${tfmt(x.best.time)}</td><td class="r">${x.lp.time.rank && !logFlag(x.best) ? '#' + x.lp.time.rank : '—'}</td><td class="r num">${x.n}</td><td class="r">${parseCell(x.sk, skillTip(x.skObj))}</td><td class="r">${metricCell(x.best, 'sync')}</td><td>${reportCell(x.best)}</td></tr>`).join(''); }).join('');
+  return `<div class="phead"><div class="pav" style="border-color:${QCOL(best)};color:${QCOL(best)}">${esc(((P.name.match(/[\p{L}\p{N}]/u) || ['?'])[0]).toUpperCase())}</div><div class="pid"><div class="big" style="color:${QCOL(best)}">${esc(P.name)}</div><div class="sub">${playerIdLine(P.pid)}</div></div>
+      <div class="ptiles">${tile('Linear maps', lin, 'linear')}${tile('Staged maps', stg, 'staged')}<div class="ptile"><div class="pt-h">World records</div><div class="pt-v" style="color:${wrs ? '#e5cc80' : '#555'}">${wrs}</div><div class="pt-s">${clean.length} maps · ${logs} logs</div></div></div></div>
+    <div class="grid2" style="grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)">
+      ${panel('Performance', '', `<div class="perf"><div><div class="pl2">Best Perf. Avg</div><div class="pv" style="color:${QCOL(best)}"${tipAttr('Average of the best time parse on each map (flagged logs excluded)')}>${isFinite(best) ? f1(best) : '—'}</div></div><div style="font-size:12.5px;line-height:1.9"><div>Median Perf.: <b style="color:${QCOL(med)}">${isFinite(med) ? f1(med) : '—'}</b></div><div>Skill Avg: <b style="color:${QCOL(sk)}"${tipAttr('Average of the median skill parse on each map')}>${isFinite(sk) ? f1(sk) : '—'}</b></div><div>World records: <b style="color:#e5cc80">${wrs}</b></div></div></div>${distBar}`)}
+      ${panel('Strengths', 'average parse per skill across their best runs · hover for details', strengths || '<div style="color:#888">Not enough logs yet.</div>')}
+    </div>
+    <div class="grid2">${panel('Best logs', '', `<div class="lcards">${top.map(logCard).join('') || '<div style="color:#888">No clean logs yet.</div>'}</div>`)}${panel('Recent logs', '', `<div class="lcards">${recent.map(logCard).join('')}</div>`)}</div>` +
+    panel(`<span style="margin-right:auto">Map parses</span>`, '', `<div class="frow" style="padding-top:0">${pills('pf', 'type', [['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']])}${pills('pf', 'tier', [[0, 'All tiers']].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => [t, 'T' + t])))}<span style="color:#888;margin-left:auto">${rowsClean.length} maps · best perf. avg <b style="color:${QCOL(mean(rowsClean.map(x => x.lp.time.p)))}">${isFinite(mean(rowsClean.map(x => x.lp.time.p))) ? f1(mean(rowsClean.map(x => x.lp.time.p))) : '—'}</b></span></div>
       ${rows.length ? `<div class="scroll"><table><thead><tr><th>Map</th><th class="r">Best %</th><th class="r">Fastest</th><th class="r">Rank</th><th class="r">Logs</th><th class="r">Skill</th><th class="r">Sync</th><th>Log</th></tr></thead><tbody>${body}</tbody></table></div>` : '<div style="color:#888">No logs match these filters.</div>'}`);
 };
+// players ranked by points (sum of best time parses), cached per data set
+function rankedPlayers(type) {
+  const I = idx(); I.ranked = I.ranked || {};
+  return I.ranked[type] || (I.ranked[type] = playerStats(type).filter(x => x.n).sort((a, b) => b.pts - a.pts));
+}
 PAGES.players = pg => {
   const B = BOARDS.find(x => x.k === (pg.board || 'pts')) || BOARDS[1], type = pg.type || 'all';
   const list = rankBoard(playerStats(type), B); list.forEach((x, k) => x.rank = k + 1);
@@ -1384,13 +1462,13 @@ PAGES.maps = () => {
 PAGES.library = () => {
   const f = S.lg, ql = f.q.trim().toLowerCase();
   let rows = allRefRuns().filter(r => !ql || r.player.toLowerCase().includes(ql) || r.map.includes(ql));
-  if (f.kind === 'full') rows = rows.filter(hasRec); else if (f.kind === 'snapshot') rows = rows.filter(isSnapshot);
+  if (f.kind === 'full') rows = rows.filter(hasRec); else if (f.kind === 'snapshot') rows = rows.filter(isSnapshot); else if (f.kind === 'flagged') rows = rows.filter(r => logFlag(r));
   rows.sort((x, y) => recDate(y.file) - recDate(x.file));
   const per = 100, pages = Math.max(1, Math.ceil(rows.length / per)), page = Math.min(f.page, pages - 1), shown = rows.slice(page * per, page * per + per);
   const pager = pages > 1 ? `<div class="frow"><span class="btn${page ? '' : ' off'}" data-lgp="${page - 1}">‹ Newer</span><span style="color:#aaa">Page ${page + 1} of ${pages}</span><span class="btn${page < pages - 1 ? '' : ' off'}" data-lgp="${page + 1}">Older ›</span></div>` : '';
   return `<div class="chead"><div><div class="big">Logs</div><div class="sub">Every log on KSFlogs, newest first · click a name for the full report</div></div></div>` +
-    panel('All logs', '', `<div class="frow" style="padding-top:0"><input id="lgq" placeholder="Filter by player or map" value="${esc(f.q)}" style="background:#111;border:1px solid #333;color:#fff;padding:5px 8px;width:240px" aria-label="Filter logs by player or map">${pills('lg', 'kind', [['all', 'All'], ['full', 'Full reports'], ['snapshot', 'ksf.surf snapshot']])}<span style="color:#888">${rows.length.toLocaleString()} logs</span></div>${pager}
-      <div class="scroll"><table><thead><tr><th>When</th><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">Skill</th><th class="r">Sync</th><th>Log</th></tr></thead><tbody>${shown.map(r => { const lp = logParse(r); return `<tr><td style="color:#999;white-space:nowrap">${shortDate(recDate(r.file))}</td><td>${logNameLink(r, QCOL(lp.time.p))}${r.unv ? ' <span style="color:#ffb100;font-size:10px">unverified</span>' : ''}</td><td>${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td class="r">${metricCell(r, 'sync')}</td><td>${reportCell(r)}</td></tr>`; }).join('')}</tbody></table></div>${pager}`) +
+    panel('All logs', '', `<div class="frow" style="padding-top:0"><input id="lgq" placeholder="Filter by player or map" value="${esc(f.q)}" style="background:#111;border:1px solid #333;color:#fff;padding:5px 8px;width:240px" aria-label="Filter logs by player or map">${pills('lg', 'kind', [['all', 'All'], ['full', 'Full reports'], ['snapshot', 'ksf.surf snapshot'], ['flagged', 'Flagged']])}<span style="color:#888">${rows.length.toLocaleString()} logs</span></div>${pager}
+      <div class="scroll"><table><thead><tr><th>When</th><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">Skill</th><th class="r">Sync</th><th>Log</th></tr></thead><tbody>${shown.map(r => { const lp = logParse(r); return `<tr${rowFlagCls(r)}><td style="color:#999;white-space:nowrap">${shortDate(recDate(r.file))}</td><td>${logNameLink(r, QCOL(lp.time.p))}${flagIcon(r)}${r.unv ? ' <span style="color:#ffb100;font-size:10px">unverified</span>' : ''}</td><td>${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td class="r">${metricCell(r, 'sync')}</td><td>${reportCell(r)}</td></tr>`; }).join('')}</tbody></table></div>${pager}`) +
     mount('m-lg', () => {
       const i = $('#lgq'); let t = 0; i.oninput = () => { clearTimeout(t); t = setTimeout(() => { S.lg.q = i.value; S.lg.page = 0; renderAll(); const j = $('#lgq'); j.focus(); j.setSelectionRange(j.value.length, j.value.length); }, 250); };
       document.querySelectorAll('[data-lgp]').forEach(b => b.onclick = () => { if (b.classList.contains('off')) return; S.lg.page = +b.dataset.lgp; renderAll(); scrollTo(0, 0); });
