@@ -24,6 +24,8 @@ jobs:
           node-version: 20
       - name: Check the analysis engine still parses the sample replay
         run: node tools/analyze.js samples/replay_css_3737_0_712551_1797295436.rec > /dev/null
+      - name: Stamp script URLs so browsers fetch the new version after each deploy
+        run: sed -i -E 's#src="([a-z_]+\.js)"#src="\1?v='"${GITHUB_SHA::7}"'"#g' site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
