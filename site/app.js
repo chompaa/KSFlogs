@@ -197,21 +197,50 @@ function idx() {
   return IDX = { players, byMap, parse: new Map() };
 }
 const DER = new WeakMap(); const dv = s => { let d = DER.get(s); if (!d) { d = derive(s); DER.set(s, d); } return d; };
+// Parse pools: each comparison group is built and sorted once, then every parse is a binary search.
+// (With ~9,000 logs a linear scan per metric per log froze the page.)
+let POOLS = new Map();
+const lowerB = (a, v) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < v) lo = m + 1; else hi = m; } return lo; };
+const upperB = (a, v) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= v) lo = m + 1; else hi = m; } return lo; };
+// same result as pctl(val, pool without self, higher)
+function pctlSorted(val, sorted, higher, selfIn) {
+  if (!isFinite(val)) return NaN;
+  let n = sorted.length; const lo = lowerB(sorted, val), hi = upperB(sorted, val);
+  let eq = hi - lo; const less = lo, greater = n - hi;
+  if (selfIn) { eq--; n--; }
+  if (n <= 0) return NaN;
+  const worse = higher ? less : greater;
+  return worse === n ? 100 : Math.min(99.9, 100 * (worse + Math.max(0, eq) * 0.5) / n);
+}
+function buildPool(key, runs, scope) {
+  const P = { key, runs, scope, files: new Set(runs.map(r => r.file)), sorted: {} };
+  for (const m of METRICS) P.sorted[m.k] = Float64Array.from(runs.map(r => dv(r.s)[m.k]).filter(isFinite)).sort();
+  P.sorted.avg = Float64Array.from(runs.map(r => r.s.avg).filter(isFinite)).sort();
+  POOLS.set(key, P); return P;
+}
 function poolFor(map, self) {
-  const same = ((map && idx().byMap.get(map.name)) || []).filter(r => r.file !== self);
-  let pool = same, scope = map ? map.name + ' logs' : 'logs';
-  if (pool.length < 5 && map) { pool = allRefRuns().filter(r => { if (r.file === self) return false; const m = MAPS.get(r.map); return m && m.linear === map.linear && Math.abs(m.tier - map.tier) <= 1; }); scope = `tier ${Math.max(1, map.tier - 1)}–${map.tier + 1} ${map.linear ? 'linear' : 'staged'} map logs`; }
-  if (pool.length < 20) { pool = allRefRuns().filter(r => r.file !== self); scope = 'logs on all maps'; }
-  return { same, pool, scope };
+  const I = idx(); if (I.pools !== POOLS) { POOLS = new Map(); I.pools = POOLS; }
+  const sameRuns = (map && I.byMap.get(map.name)) || [];
+  const same = POOLS.get('m:' + (map ? map.name : '')) || buildPool('m:' + (map ? map.name : ''), sameRuns, map ? map.name + ' logs' : 'logs');
+  const others = P => P.runs.length - (P.files.has(self) ? 1 : 0);
+  let pool = same;
+  if (others(pool) < 5 && map) {
+    const key = `t:${map.tier}:${map.linear}`;
+    pool = POOLS.get(key) || buildPool(key, allRefRuns().filter(r => { if (r.unv) return false; const m = MAPS.get(r.map); return m && m.linear === map.linear && Math.abs(m.tier - map.tier) <= 1; }), `tier ${Math.max(1, map.tier - 1)}–${map.tier + 1} ${map.linear ? 'linear' : 'staged'} map logs`);
+  }
+  if (others(pool) < 20) pool = POOLS.get('all') || buildPool('all', allRefRuns().filter(r => !r.unv), 'logs on all maps');
+  return { same, pool, scope: pool.scope, selfInPool: pool.files.has(self), selfInSame: same.files.has(self) };
 }
 function skillParses(s, map, self) {
-  const { same, pool, scope } = poolFor(map, self), ds = derive(s), dp = pool.map(r => dv(r.s));
+  const { same, pool, scope, selfInPool, selfInSame } = poolFor(map, self), ds = derive(s);
   const metrics = {};
-  for (const m of METRICS) { const arr = dp.map(d => d[m.k]); metrics[m.k] = { v: ds[m.k], p: pctl(ds[m.k], arr, m.hi), n: arr.filter(isFinite).length, scope }; }
-  metrics.avg = { v: ds.avg, p: pctl(ds.avg, same.map(r => r.s.avg), true), n: same.length, scope: map ? map.name + ' logs' : 'logs' };
+  for (const m of METRICS) { const arr = pool.sorted[m.k]; const selfHere = selfInPool && isFinite(ds[m.k]); metrics[m.k] = { v: ds[m.k], p: pctlSorted(ds[m.k], arr, m.hi, selfHere), n: arr.length - (selfHere ? 1 : 0), scope }; }
+  const avgSelf = selfInSame && isFinite(ds.avg);
+  metrics.avg = { v: ds.avg, p: pctlSorted(ds.avg, same.sorted.avg, true, avgSelf), n: same.sorted.avg.length - (avgSelf ? 1 : 0), scope: same.scope };
+  const peersAll = same.runs.filter(r => r.file !== self && r.s.zones.length === s.zones.length);
   const zones = s.zones.map((z, k) => {
-    const peers = same.filter(r => r.s.zones.length === s.zones.length), arr = peers.map(r => r.s.zones[k][0]);
-    let best = NaN, bestBy = null; peers.forEach(r => { if (!(r.s.zones[k][0] >= best)) { best = r.s.zones[k][0]; bestBy = r; } });
+    const arr = peersAll.map(r => r.s.zones[k][0]);
+    let best = NaN, bestBy = null; peersAll.forEach(r => { if (!(r.s.zones[k][0] >= best)) { best = r.s.zones[k][0]; bestBy = r; } });
     return { ticks: z[0], p: pctl(z[0], arr, false), n: arr.length, best, bestBy };
   });
   const ps = METRICS.map(m => metrics[m.k].p).filter(isFinite).sort((x, y) => x - y);
