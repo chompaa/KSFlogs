@@ -3,6 +3,7 @@
 //                           Authorization: Bearer <ADMIN_TOKEN> marks the log verified.
 //   GET  /api/logs?after=<rowid>&limit=<n>   page through every log (summaries, no bytes)
 //   GET  /api/rec/<file>    the replay bytes
+//   GET  /api/usage         stored bytes vs the cap
 //   GET  /api/health
 const NAME = /^replay_css_(\d+)_(\d+)_(\d+)_(\d+)\.rec$/;
 
@@ -60,6 +61,10 @@ async function upload(req, env, file) {
     if (admin && !existing.verified) { await env.DB.prepare('UPDATE logs SET verified = 1 WHERE file = ?').bind(file).run(); return json(req, env, { status: 'verified' }); }
     return json(req, env, { status: 'exists' });
   }
+  // hard storage cap, kept under R2's free 10 GB so uploads stop instead of billing
+  const cap = +env.STORAGE_CAP_BYTES || 9.5e9;
+  const used = (await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM logs').first()).n;
+  if (used + u8.length > cap) return json(req, env, { error: `Storage is full (${(used / 1e9).toFixed(2)} GB of ${(cap / 1e9).toFixed(1)} GB). Ask the site owner to raise the limit.` }, 507);
   await env.RECS.put('recs/' + file, u8, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
   await env.DB.prepare('INSERT INTO logs (file, map_id, zone, player_id, recorded_at, map, time, ticks, version, size, summary, verified, uploaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(file, +m[1], +m[2], +m[3], +m[4], map, time, ticks, chk.version, u8.length, summary, admin ? 1 : 0, Date.now()).run();
@@ -86,6 +91,7 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(req, env) });
     try {
       if (p === '/api/health') return json(req, env, { ok: true });
+      if (p === '/api/usage') { const r = await env.DB.prepare('SELECT COUNT(*) AS logs, COALESCE(SUM(size), 0) AS bytes FROM logs').first(); return json(req, env, { logs: r.logs, bytes: r.bytes, cap: +env.STORAGE_CAP_BYTES || 9.5e9 }); }
       if (p === '/api/logs' && req.method === 'GET') return await list(req, env, url);
       let m;
       if ((m = /^\/api\/logs\/([^/]+)$/.exec(p)) && req.method === 'POST') return await upload(req, env, decodeURIComponent(m[1]));

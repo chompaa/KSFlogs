@@ -6,6 +6,8 @@ compatibility_date = "2026-11-01"
 # Sites allowed to upload. Downloads are open to everyone.
 ALLOWED_ORIGINS = "https://etuckerman.github.io,http://localhost:8765"
 MAX_REC_BYTES = "16000000"
+# Uploads stop once stored replays reach this size (R2 free tier is 10 GB). Raise it only if you accept R2 charges.
+STORAGE_CAP_BYTES = "9500000000"
 
 [[r2_buckets]]
 binding = "RECS"
