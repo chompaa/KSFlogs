@@ -30,3 +30,7 @@ Event types: 3 = left start zone (index = stage on staged maps), 2 = entered sta
 
 ## Tools
 - `node tools/analyze.js samples/replay_css_3737_0_712551_1797295436.rec` – command-line summary.
+
+## Hosting
+`site/` deploys to GitHub Pages on every push to `main` (`.github/workflows/pages.yml`).
+Hosted replays live in `site/replays/` and are listed in `site/replays/index.json`; a report can be shared as `https://<site>/?rec=<file>.rec`.
