@@ -178,6 +178,7 @@ function readHash() {
   const h = location.hash.slice(1);
   if (MODES.some(m => m[0] === h)) { S.mode = h; return; }
   if (h === 'maps') { S.mode = 'rankings'; return; }
+  if (h === 'library') { S.mode = 'library'; loadLibrary().then(() => renderAll()); return; }
   const [v, t] = h.split('-'); if (VIEWS.some(x => x[0] === v)) { S.mode = 'analyze'; S.view = v; if (TYPES.some(x => x[0] === t)) S.type = t; }
 }
 addEventListener('hashchange', () => { readHash(); renderAll(); });
@@ -186,7 +187,9 @@ function renderTitle() {
   const A = S.A; if (!A) return;
   const fi = A.rec.fileInfo;
   $('#rtitle').innerHTML = `Report: <b>${esc(A.map ? A.map.name : 'Unknown map')}</b> — ${esc(A.meta.player)} · ${esc(A.name)}${fi ? ' · recorded ' + esc(fi.date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })) : ''} · ${A.rec.n.toLocaleString()} ticks` +
+    (A.meta.lib ? ` · <span class="dd" id="shareLnk" style="color:#3db0ff">Copy report link</span>` : '') +
     (S.runs.length > 1 ? ` · <span class="dd" id="runPick" style="color:#3db0ff">${S.runs.length} logs loaded</span>` : '');
+  const sl = $('#shareLnk'); if (sl) sl.onclick = async () => { try { await navigator.clipboard.writeText(shareLink(A)); sl.textContent = 'Link copied'; } catch (e) { sl.textContent = shareLink(A); } };
   const rp = $('#runPick'); if (rp) rp.onclick = () => { const i = (S.runs.indexOf(S.A) + 1) % S.runs.length; S.A = S.runs[i]; S.seg = 0; S.range = null; S.cursor = S.A.R.startI; renderAll(); };
 }
 function renderChrome() {
@@ -355,7 +358,8 @@ function renderAll() {
   stopReplay();
   let html = '';
   try {
-    if (S.mode === 'rankings') html = V.rankings();
+    if (S.mode === 'library') html = V.library();
+    else if (S.mode === 'rankings') html = V.rankings();
     else if (S.mode === 'compare') html = V.compare();
     else if (S.mode === 'replay') html = V.replay();
     else if (S.view === 'timelines') html = V.timelines();
@@ -810,10 +814,41 @@ V.format = () => {
     panel('Model', 'CS:S CGameMovement, from the decompilation at css.dafyddjon.es', `<ol style="margin:0;padding-left:18px;line-height:1.7"><li>Previous velocity − half gravity (6 u/s).</li><li>Wish direction from this tick's yaw and last tick's forward/side move; AirAccelerate with sv_airaccelerate 150 and the 30 u/s projection cap.</li><li>Compare with the recorded velocity: exact match = free air; otherwise the removed component is ClipVelocity's surface normal (0 &lt; nz &lt; 0.7 = surf ramp). Per-axis sv_maxvelocity clamps (map value, e.g. 3500/5000/10000) are separated out as energy.</li><li>Ramp boards: impact = angle between incoming velocity and the surface. Only energy beyond a clean ${S.A.R.opt.slamDeg}° board counts as a slam loss; riding and steering a ramp are booked as “spent”, not lost.</li><li>Linear maps are split into checkpoints, staged maps into stages, using the map list from ksf.surf.</li></ol>`);
 };
 
-// ------------------------------------------------------------------ boot
-try {
-  const s = window.KSF_SAMPLE;
-  const run = loadRun(b64ToBuf(s.b64), s.name, { map: s.map, player: s.player, sample: true });
+// ------------------------------------------------------------------ hosted replay library + shareable links
+let LIB = null;
+async function loadLibrary() {
+  if (LIB) return LIB;
+  try { const r = await fetch('replays/index.json', { cache: 'no-cache' }); LIB = r.ok ? await r.json() : []; } catch (e) { LIB = []; }
+  return LIB;
+}
+const safeRec = f => /^[A-Za-z0-9_.\-]+\.rec$/.test(f || '') ? f : null;
+async function openLibraryReplay(file, meta) {
+  const f = safeRec(file); if (!f) throw new Error('Not a replay file name');
+  const r = await fetch('replays/' + f); if (!r.ok) throw new Error('Replay not found on this site: ' + f);
+  const run = loadRun(await r.arrayBuffer(), f, Object.assign({ lib: true }, meta || {}));
   addRun(run, true);
-} catch (err) { console.error(err); $('#rtitle').textContent = 'Could not load the bundled sample: ' + err.message; }
+  const u = new URL(location.href); u.searchParams.set('rec', f); history.replaceState(null, '', u.pathname + u.search + location.hash);
+}
+function shareLink(run) { const u = new URL(location.href); u.hash = ''; u.search = ''; u.searchParams.set('rec', run.name); return u.href; }
+V.library = () => {
+  const rows = (LIB || []);
+  return panel('Replay library', `${rows.length} replays hosted on this site · open one to get a report you can share as a link`, rows.length ? `<table><thead><tr><th>Map</th><th>Player</th><th class="r">Time</th><th class="r">Rank</th><th></th><th></th></tr></thead><tbody>${rows.map((e, k) => `<tr><td class="ab">${esc(e.map)}</td><td>${esc(e.player)}</td><td class="r num">${tfmt(e.time)}</td><td class="r">${e.rank ? '#' + esc(e.rank) : ''}</td><td><span class="dd" data-open="${k}" style="color:#3db0ff">Open report</span></td><td>${e.source ? `<a href="${esc(e.source)}">source ↗</a>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div style="color:#888">No hosted replays found. On a local copy or in the Claude preview the library is unavailable — upload a .rec instead.</div>') +
+    mount('m-lib', () => { const t = $('#content'); t.onclick = async e => { const d = e.target.closest('[data-open]'); if (!d) return; const en = LIB[+d.dataset.open]; try { await openLibraryReplay(en.file, { map: en.map, player: en.player }); S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary'; syncHash(); renderAll(); } catch (err) { flash(err.message, true); } }; });
+};
+
+// ------------------------------------------------------------------ boot
+(async () => {
+  const want = safeRec(new URLSearchParams(location.search).get('rec'));
+  if (want) {
+    const lib = await loadLibrary(), en = lib.find(e => e.file === want) || {};
+    try { await openLibraryReplay(want, { map: en.map || new URLSearchParams(location.search).get('map') || undefined, player: en.player }); return; }
+    catch (err) { console.error(err); }
+  }
+  try {
+    const s = window.KSF_SAMPLE;
+    const run = loadRun(b64ToBuf(s.b64), s.name, { map: s.map, player: s.player, sample: true });
+    addRun(run, true);
+  } catch (err) { console.error(err); $('#rtitle').textContent = 'Could not load the bundled sample: ' + err.message; }
+  loadLibrary();
+})();
 }
