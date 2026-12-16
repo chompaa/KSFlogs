@@ -130,9 +130,9 @@ function pctl(val, arr, higher) {
 }
 const METRICS = [
   { k: 'sync', n: 'Sync', hi: true, f: pc, d: 'Ticks where the mouse turned the same way as the held strafe key' },
-  { k: 'acc', n: 'Gaining ticks', hi: true, f: pc, d: 'Share of strafing ticks where your view angle was inside the window that adds speed. Turning too slowly or too fast misses it' },
+  { k: 'acc', n: 'Strafe angle %', hi: true, f: pc, d: 'Share of strafing ticks where your strafe angle was inside the window that adds speed. Turning too slowly or too fast misses it' },
   { k: 'airEff', n: 'Gain', hi: true, f: pc, d: 'Bhop-style gain: of the speed your air strafes could have added at your current speed, the share you actually got, tick by tick. Speed spent deliberately turning in the air does not count against you' },
-  { k: 'angDev', n: 'Air angle error', hi: false, f: v => f3(v) + '°', d: 'Mean |wish angle − optimal|' },
+  { k: 'angDev', n: 'Strafe angle error', hi: false, f: v => f3(v) + '°', d: 'How far your strafe angle was from the ideal one on average, in degrees. Lower is better' },
   { k: 'yawDev', n: 'Yaw speed match', hi: false, f: v => pc(1 - v), d: 'Median turn rate vs. the ideal atan(30/v), closeness to 100%' },
   { k: 'impMed', n: 'Boarding angle', hi: false, f: v => f1(v) + '°', d: 'Median angle you hit each ramp at (0° = tangent)' },
   { k: 'slamRate', n: 'Slam-free boards', hi: true, f: pc, d: 'Share of ramp boards under the slam threshold' },
@@ -795,9 +795,9 @@ V.summary = () => {
     ${S.range || R.segments[S.seg].kind !== 'run' ? kp('Time', tfmt(s.time), `${s.ticks} ticks`, NaN) : kp('Time', tfmt(s.time), tp && tp.note ? esc(tp.note) : `${s.ticks} ticks`, tp && tp.p, tp && tp.tip)}
     ${kp('Avg speed', f0(s.avgSpd), `u/s · ${f1(s.avgSpd * .015)} units/tick`, pm.avg.p, mt('avg'))}
     ${kp('Sync', pc(s.sync), 'mouse with key', pm.sync.p, mt('sync'))}
-    ${kp('Gaining ticks', pc(s.accuracy), 'angle in the gain window', pm.acc.p, mt('acc'))}
+    ${kp('Strafe angle %', pc(s.accuracy), 'ticks in the gain window', pm.acc.p, mt('acc'))}
     ${kp('Gain', pc(s.airEff), `${f1(s.airUseV)} of ${f1(s.airOptV)} u/s possible`, pm.airEff.p, mt('airEff'))}
-    ${kp('Air angle error', f3(s.angDev) + '°', `${pc(s.overPct)} over-turned`, pm.angDev.p, mt('angDev'))}
+    ${kp('Strafe angle error', f3(s.angDev) + '°', `${pc(s.overPct)} over-turned`, pm.angDev.p, mt('angDev'))}
     ${kp('Boarding angle', f1(A.sum.impMed) + '°', `${A.sum.boards} boards · ${A.sum.slams} slams`, pm.impMed.p, mt('impMed'))}
     ${kp('Top speed', f0(s.maxSpd3), `3D · map maxvel ${R.maxvel}/axis`, NaN)}
   </div>
@@ -1098,7 +1098,7 @@ V.compare = () => {
   if (!B) return panel('Compare', 'load a second replay of the same map', pick + mount('m-b', bindB));
   S.B = B;
   const RA = A.R, RB = B.R, dA = KSF.alignRuns(RA, RB), sA = RA.stats(RA.startI, RA.endI), sB = RB.stats(RB.startI, RB.endI);
-  const rows = [['Time', x => tfmt(x.time), (p, q2) => q2.time - p.time], ['Avg speed', x => f0(x.avgSpd), (p, q2) => p.avgSpd - q2.avgSpd], ['Sync', x => pc(x.sync), (p, q2) => p.sync - q2.sync], ['Gaining ticks', x => pc(x.accuracy), (p, q2) => p.accuracy - q2.accuracy], ['Gain', x => pc(x.airEff), (p, q2) => p.airEff - q2.airEff], ['Angle error', x => f3(x.angDev) + '°', (p, q2) => q2.angDev - p.angDev], ['Seam loss', x => kE(x.budget.seam), (p, q2) => p.budget.seam - q2.budget.seam], ['Slam loss', x => kE(x.budget.slam), (p, q2) => p.budget.slam - q2.budget.slam]];
+  const rows = [['Time', x => tfmt(x.time), (p, q2) => q2.time - p.time], ['Avg speed', x => f0(x.avgSpd), (p, q2) => p.avgSpd - q2.avgSpd], ['Sync', x => pc(x.sync), (p, q2) => p.sync - q2.sync], ['Strafe angle %', x => pc(x.accuracy), (p, q2) => p.accuracy - q2.accuracy], ['Gain', x => pc(x.airEff), (p, q2) => p.airEff - q2.airEff], ['Angle error', x => f3(x.angDev) + '°', (p, q2) => q2.angDev - p.angDev], ['Seam loss', x => kE(x.budget.seam), (p, q2) => p.budget.seam - q2.budget.seam], ['Slam loss', x => kE(x.budget.slam), (p, q2) => p.budget.slam - q2.budget.slam]];
   const pl = r => { const id = runPid(r); return id ? `<a href="#player/${encodeURIComponent(id)}">${esc(r.meta.player)}</a>` : esc(r.meta.player); };
   return (A.map && B.map && A.map !== B.map ? `<div class="note" style="color:#ffb100;margin-bottom:8px">These logs are on different maps (${esc(A.map.name)} vs ${esc(B.map.name)}); the route comparison below won't line up.</div>` : '') + panel(`${pl(A)} vs ${pl(B)}`, `<span style="color:${C.acc}">${esc(A.name)}</span> vs ${esc(B.name)} · ${pick}`, `<table><thead><tr><th>Metric</th><th class="r">${esc(A.meta.player)}</th><th class="r">${esc(B.meta.player)}</th></tr></thead><tbody>${rows.map(([n, f, bt]) => { const d = bt(sA, sB); return `<tr><td>${n}</td><td class="r num ${d > 0 ? 'pos' : ''}">${f(sA)}</td><td class="r num ${d < 0 ? 'pos' : ''}">${f(sB)}</td></tr>`; }).join('')}${RA.stages.map((z, k) => RB.stages[k] ? `<tr><td>${esc(z.name)}</td><td class="r num">${tfmt((z.b - z.a) * .015)}</td><td class="r num">${tfmt((RB.stages[k].b - RB.stages[k].a) * .015)}</td></tr>` : '').join('')}</tbody></table>`) +
     panel('Time difference along the route', 'B matched to the nearest point on A’s path — above zero, B is behind', mount('c-c1', el => new TimeChart(el, { a: RA.startI, b: RA.endI, height: 200, zero: true, markers: zoneMarkers(), yFmt: v => v.toFixed(2) + 's', series: [{ name: 'B behind A', color: C.s7, get: i => (dA[i - RA.startI] ?? NaN) * .015, fmt: v => sgn(v, f3) + 's' }] }))) +
@@ -1357,7 +1357,7 @@ function zoneNames(map, n) { return Array.from({ length: n }, (_, k) => map && !
 function mapHeader(map, title) {
   return `<div class="chead">${mapThumb(map, 56, 256)}<div><div class="big">${title || esc(map.name)}</div><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a></div></div></div>`;
 }
-const MB_SORT = [['time', 'Time'], ['skill', 'Skill'], ['sync', 'Sync'], ['acc', 'Gaining Ticks'], ['airEff', 'Gain'], ['impMed', 'Boarding Angle']];
+const MB_SORT = [['time', 'Time'], ['skill', 'Skill'], ['sync', 'Sync'], ['acc', 'Strafe Angle %'], ['airEff', 'Gain'], ['impMed', 'Boarding Angle']];
 function flaggedRows(map) {
   const fl = (idx().flaggedByMap.get(map.name) || []).slice().sort((x, y) => (logFlag(x).level === 'red' ? 0 : 1) - (logFlag(y).level === 'red' ? 0 : 1) || x.time - y.time);
   if (!fl.length) return '';
@@ -1374,7 +1374,7 @@ function mapBoard(map, limit, A, sortBy) {
   const nz = expectedZones(map), names = zoneNames(map, nz);
   const id = 'mb' + Math.random().toString(36).slice(2, 7);
   const chip = (z, nm) => `<span class="chip" style="border-color:${QCOL(z.p)};color:${QCOL(z.p)}"${tipAttr(`<div class="tt-h">${esc(nm)}</div>${tfmt(z.ticks * .015)} · ${isFinite(z.p) ? Math.floor(z.p) + ' parse' : 'no parse'}<div class="tt-n">${isFinite(z.best) ? 'Best ' + tfmt(z.best * .015) + (z.bestBy ? ' by ' + esc(z.bestBy.player) : '') + ' · ' : ''}${z.n} logs compared</div>`)}>${isFinite(z.p) ? Math.floor(z.p) : '–'}</span>`;
-  return `<div class="scroll"><table class="mbt"><thead><tr><th class="r">Rank</th><th>Name</th><th class="r">Time</th><th class="r">Date</th><th class="r">Parse</th><th class="r">Skill</th><th>${map.linear ? 'Checkpoint' : 'Stage'} parses</th><th class="r">Sync</th><th class="r">Gain ticks</th><th class="r">Gain</th><th class="r">Board°</th><th>Log</th></tr></thead><tbody id="${id}">${runs.map((r, k) => {
+  return `<div class="scroll"><table class="mbt"><thead><tr><th class="r">Rank</th><th>Name</th><th class="r">Time</th><th class="r">Date</th><th class="r">Parse</th><th class="r">Skill</th><th>${map.linear ? 'Checkpoint' : 'Stage'} parses</th><th class="r">Sync</th><th class="r">Angle %</th><th class="r">Gain</th><th class="r">Board°</th><th>Log</th></tr></thead><tbody id="${id}">${runs.map((r, k) => {
     const lp = logParse(r), me = (A && A.name === r.file) || isMe(r.pid);
     return `<tr${k >= limit ? ' hidden' : ''} style="${me ? 'outline:1px solid #ffb100' : ''}"><td class="r">${key === 'time' ? (lp.time.rank || k + 1) : k + 1}</td><td>${logNameLink(r, QCOL(lp.time.p))}${flagIcon(r)}${r.local ? ' <span style="color:#777">(upload)</span>' : ''} <a href="#map/${enc(map.name)}/${enc(r.pid)}" class="pprof" title="Splits and parses on this map">≡</a> <a href="#player/${enc(r.pid)}" class="pprof" title="Profile">▸</a></td><td class="r num">${tfmt(r.time)}</td><td class="r" style="color:#aaa">${shortDate(recDate(r.file))}</td><td class="r">${parseCell(lp.time.p, lp.time.tip, lp.time.n)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td style="white-space:nowrap">${lp.skill.zonesOk ? lp.skill.zones.map((z, j) => chip(z, names[j] || 'Zone ' + (j + 1))).join('') : `<span class="chip" style="border-color:#444;color:#777;min-width:auto;padding:0 6px"${tipAttr(`This log has ${r.s.zones.length} ${map.linear ? 'legs' : 'stages'} instead of ${expectedZones(map)}, so its splits can’t be compared. ${r.s.v >= 2 ? 'The replay itself is missing zone events (the map’s zones may have changed since).' : 'It was analysed by an older version and needs re-analysing.'}`)}>${r.s.v >= 2 ? 'no splits' : 're-analyse'}</span>`}</td><td class="r">${metricCell(r, 'sync')}</td><td class="r">${metricCell(r, 'acc')}</td><td class="r">${metricCell(r, 'airEff')}</td><td class="r">${metricCell(r, 'impMed')}</td><td>${reportCell(r)}</td></tr>`;
   }).join('')}${flaggedRows(map)}</tbody></table></div>${runs.length > limit ? `<div style="padding:6px 0"><span class="dd" data-showall="${id}" style="color:#3db0ff">Show all ${S.mbAll ? 'logs' : 'players'}</span></div>` : ''}`;
@@ -1407,7 +1407,7 @@ function playerOnMap(map, pid) {
   return mapHeader(map, `<a href="#player/${enc(pid)}" style="color:${QCOL(lp.time.p)}" title="Open ${esc(r.player)}’s profile">${esc(r.player)}</a> <span style="font-size:16px;color:#aaa;font-weight:normal">on</span> <a href="#map/${enc(map.name)}" style="font-size:18px">${esc(map.name)}</a>${back}`) +
     (runs.length > 1 ? `<div class="frow"><span style="color:#888">Logs on this map:</span>${runs.map((x, i) => `<span class="lnk ${x === r ? 'on' : ''}" data-pom="${i}">${tfmt(x.time)}</span>`).join('')}</div>` : '') +
     `<div class="kp">${tile('Time', tfmt(r.time), lp.time.note || '', lp.time.p, lp.time.tip)}${tile('Skill', isFinite(sk.skill) ? Math.floor(sk.skill) : '—', 'median parse', sk.skill, skillTip(sk))}
-      ${tile('Avg speed', f0(r.s.avg), 'u/s', M.avg.p, ptip('Average Speed Performance Comparison', M.avg.p, M.avg.scope, M.avg.n))}${tile('Sync', pc(r.s.sync), 'mouse with key', M.sync.p, mt('sync'))}${tile('Gaining ticks', pc(r.s.acc), 'gaining ticks', M.acc.p, mt('acc'))}
+      ${tile('Avg speed', f0(r.s.avg), 'u/s', M.avg.p, ptip('Average Speed Performance Comparison', M.avg.p, M.avg.scope, M.avg.n))}${tile('Sync', pc(r.s.sync), 'mouse with key', M.sync.p, mt('sync'))}${tile('Strafe angle %', pc(r.s.acc), 'gaining ticks', M.acc.p, mt('acc'))}
       ${tile('Gain', !isFinite(dv(r.s).airEff) ? '—' : pc(r.s.airEff), 'of possible strafe gain', M.airEff.p, mt('airEff'))}${tile('Boarding angle', r.s.impMed == null ? '—' : f1(r.s.impMed) + '°', `${r.s.boards} boards · ${r.s.slams} slams`, M.impMed.p, mt('impMed'))}</div>
     <div class="abar">${hasRec(r) ? openLink(r, 'replay', '▶ Replay with key timeline', 'btn on') + openLink(r, 'timelines', 'Input timeline', 'btn') + openLink(r, 'tables', 'Full report', 'btn') + openLink(r, 'events', 'Events', 'btn')
       : `<span style="color:#aaa">This run comes from the ksf.surf records snapshot, so its replay isn’t on KSFlogs yet. <a href="${ksfReplay(r)}" target="_blank" rel="noopener">Watch it on ksf.surf ↗</a>${runs.some(x => x !== r && hasRec(x)) ? ' · their other logs on this map above have full reports' : ''}</span>`}</div>
@@ -1439,7 +1439,7 @@ PAGES.player = pg => {
   const wrs = clean.filter(x => x.lp.time.rank === 1).length, logs = P.runs.length;
   // standing among players (points = sum of best time parses), per map type
   const standing = type => { const list = rankedPlayers(type), k = list.findIndex(x => x.P === P); return k < 0 ? null : { rank: k + 1, of: list.length, x: list[k] }; };
-  const tile = (title, st, type) => `<div class="ptile"><div class="pt-h">${title}</div>${st ? `<div class="pt-v" style="color:${QCOL(st.x.best)}"${tipAttr(`<div class="tt-h">${title}</div>Best Perf. Avg over ${st.x.n} ${type} maps<br>${f1(st.x.pts)} points (sum of best parses)`)}>${f1(st.x.best)}</div><div class="pt-s">${st.rank <= 3 ? medal(st.rank - 1).replace('width="22" height="22"', 'width="16" height="16" style="vertical-align:-3px"') + ' ' : ''}Rank <b style="color:${st.rank <= 10 ? '#e5cc80' : st.rank <= 100 ? '#ff8000' : '#fff'}">#${st.rank}</b> of ${st.of.toLocaleString()}</div>` : '<div class="pt-v" style="color:#555">—</div><div class="pt-s">no logs</div>'}</div>`;
+  const tile = (title, st, type) => `<div class="ptile"><div class="pt-h">${title}</div>${st ? `<div class="pt-v" style="color:${QCOL(st.x.best)}"${tipAttr(`<div class="tt-h">${title}</div>Best Perf. Avg over ${st.x.n} ${type} maps<br>Ranked by Performance <b>${f1(st.x.perf)}</b>: the average adjusted for map count`)}>${f1(st.x.best)}</div><div class="pt-s">${st.rank <= 3 ? medal(st.rank - 1).replace('width="22" height="22"', 'width="16" height="16" style="vertical-align:-3px"') + ' ' : ''}Rank <b style="color:${st.rank <= 10 ? '#e5cc80' : st.rank <= 100 ? '#ff8000' : '#fff'}">#${st.rank}</b> of ${st.of.toLocaleString()}</div>` : '<div class="pt-v" style="color:#555">—</div><div class="pt-s">no logs</div>'}</div>`;
   const lin = standing('linear'), stg = standing('staged');
   // parse distribution of best-per-map parses
   const buckets = [[100, 101, '100', '#e5cc80'], [99, 100, '99', '#e268a8'], [95, 99, '95–98', '#ff8000'], [75, 95, '75–94', '#a335ee'], [50, 75, '50–74', '#0070ff'], [25, 50, '25–49', '#1eff00'], [0, 25, '0–24', '#666']];
@@ -1466,23 +1466,23 @@ PAGES.player = pg => {
 // players ranked by points (sum of best time parses), cached per data set
 function rankedPlayers(type) {
   const I = idx(); I.ranked = I.ranked || {};
-  return I.ranked[type] || (I.ranked[type] = playerStats(type).filter(x => x.n).sort((a, b) => b.pts - a.pts));
+  return I.ranked[type] || (I.ranked[type] = playerStats(type).filter(x => x.n).sort((a, b) => b.perf - a.perf));
 }
 PAGES.players = pg => {
-  const B = BOARDS.find(x => x.k === (pg.board || 'pace')) || BOARDS[1], type = pg.type || 'all';
+  const B = BOARDS.find(x => x.k === (pg.board === 'pts' ? 'perf' : pg.board || 'perf')) || BOARDS[1], type = pg.type || 'all';
   const list = rankBoard(playerStats(type), B); list.forEach((x, k) => x.rank = k + 1);
   const opt = (k, t) => `#players/${k}/${t}`;
   const mine = ME ? list.find(x => isMe(x.P.pid)) : null;
   const strip = !ME ? '' : `<div class="mestrip">${avatarHtml(22)}<span>${mine ? `You are <b style="color:${QCOL(B.par(mine))}">#${mine.rank}</b> of ${list.length.toLocaleString()} on this board · ${esc(B.n.replace(' (All Stars)', ''))} <b>${B.fmt(B.val(mine))}</b>` : `You’re not on this board yet${B.min ? ` (it needs ${B.min}+ maps)` : ''}.`}</span><span class="sp"></span><a href="#player/${enc(ME.pid)}">My profile</a></div>`;
   return `<div class="chead"><div><div class="big">${B.n}</div><div class="sub">${esc(B.d)} · ${type === 'all' ? 'all maps' : type + ' maps'}</div></div></div>` + strip +
-    panel('Rankings', '', `<div class="frow" style="padding-top:0"><div class="pills">${BOARDS.map(x => `<a href="${opt(x.k, type)}"><span class="${x === B ? 'on' : ''}">${x.n.replace(' (All Stars)', '')}</span></a>`).join('')}</div>
+    panel('Rankings', '', `<div class="frow" style="padding-top:0"><div class="pills">${BOARDS.map(x => `<a href="${opt(x.k, type)}"><span class="${x === B ? 'on' : ''}">${x.n}</span></a>`).join('')}</div>
       <div class="pills">${[['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']].map(([t, l]) => `<a href="${opt(B.k, t)}"><span class="${t === type ? 'on' : ''}">${l}</span></a>`).join('')}</div></div>${list.length ? '<div class="scroll"><table id="t-pl"></table></div>' : '<div style="color:#888">Nobody qualifies yet.</div>'}`) +
     mount('m-pl', () => list.length && sortable($('#t-pl'), list, [
       { h: 'Rank', r: 1, f: x => x.rank, v: x => -x.rank }, { h: 'Player', f: x => `<a class="plink" href="#player/${enc(x.P.pid)}" style="color:${QCOL(B.par(x))}">${esc(x.P.name)}</a>${isMe(x.P.pid) ? ' <span class="youtag">you</span>' : ''}`, v: x => -x.rank },
       { h: B.n.replace(' (All Stars)', ''), r: 1, f: x => `<b>${B.fmt(B.val(x))}</b>`, v: x => B.lo ? -B.val(x) : B.val(x) },
       { h: 'Best Perf. Avg', r: 1, f: x => parseCell(x.best, `<div class="tt-h">Best Perf. Avg</div>Average best time parse over ${x.n} maps`), v: x => x.best },
       { h: 'Skill Avg', r: 1, f: x => parseCell(x.sk, `<div class="tt-h">Skill Avg</div>Average skill parse over ${x.n} maps`), v: x => x.sk },
-      { h: 'Points', r: 1, f: x => f1(x.pts), v: x => x.pts }, { h: 'Maps', r: 1, f: x => x.n, v: x => x.n }, { h: 'Logs', r: 1, f: x => x.logs, v: x => x.logs }, { h: 'WRs', r: 1, f: x => x.wrs ? `<span style="color:#e5cc80">${x.wrs}</span>` : '0', v: x => x.wrs }
+      { h: 'Maps', r: 1, f: x => x.n, v: x => x.n }, { h: 'Logs', r: 1, f: x => x.logs, v: x => x.logs }, { h: 'WRs', r: 1, f: x => x.wrs ? `<span style="color:#e5cc80">${x.wrs}</span>` : '0', v: x => x.wrs }
     ]));
 };
 PAGES.maps = () => {
@@ -1528,21 +1528,25 @@ PAGES.uploads = () => {
 // leaderboards across players (home page cards + rankings page)
 const BOARDS = [
   { k: 'wrs', n: 'World Records', d: 'number of world-record logs', val: x => x.wrs, fmt: v => f0(v), par: x => x.best },
-  { k: 'pace', n: 'WR Pace', d: 'how close your best times are to the world records: WR time ÷ your time, averaged over your maps (5+ maps). 100% is WR pace everywhere, so it is fair across slow and fast maps', min: 5, val: x => x.pace, fmt: v => (v * 100).toFixed(2) + '%', par: x => x.best },
-  { k: 'pts', n: 'Points (All Stars)', home: false, d: 'sum of the best time parse on each map, so playing more maps scores more', val: x => x.pts, fmt: f1, par: x => x.best },
-  { k: 'exec', n: 'Execution (All Stars)', d: 'sum of the best skill parse on each map', val: x => x.exec, fmt: f1, par: x => x.sk },
-  { k: 'sync', n: 'Sync', m: 'sync' }, { k: 'airEff', n: 'Gain', m: 'airEff' }, { k: 'acc', n: 'Gaining Ticks', m: 'acc' },
-  { k: 'impMed', n: 'Boarding Angle', m: 'impMed' }, { k: 'keepPct', n: 'Speed Kept', m: 'keepPct' }, { k: 'logs', n: 'Most Logs', d: 'logs uploaded', val: x => x.logs, fmt: f0, par: x => x.best }
+  { k: 'perf', n: 'Performance', d: 'average best time parse over your maps, adjusted for how many maps you have: everyone starts with 5 maps at a parse of 50, so one-map specialists can’t top the board and more maps only help until your average shows', val: x => x.perf, fmt: f1, par: x => x.best },
+  { k: 'pace', n: 'WR Pace', d: 'how close your best times are to the world records: WR time ÷ your time, averaged over your maps and adjusted the same way (everyone starts with 5 maps at 95%). 100% is WR pace everywhere, so slow and fast maps count the same', min: 3, val: x => x.pace, fmt: v => (v * 100).toFixed(2) + '%', par: x => x.best },
+  { k: 'exec', n: 'Execution', d: 'average skill parse over your maps, adjusted the same way as Performance (everyone starts with 5 maps at 50)', val: x => x.exec, fmt: f1, par: x => x.sk },
+  { k: 'sync', n: 'Sync', m: 'sync' }, { k: 'airEff', n: 'Gain', m: 'airEff' }, { k: 'acc', n: 'Strafe Angle %', m: 'acc' },
+  { k: 'impMed', n: 'Boarding Angle', m: 'impMed' }, { k: 'keepPct', n: 'Speed Kept', m: 'keepPct' }, { k: 'logs', n: 'Most Logs', home: false, d: 'logs uploaded', val: x => x.logs, fmt: f0, par: x => x.best }
 ];
 BOARDS.forEach(B => { if (!B.m) return; const M = METRICS.find(m => m.k === B.m); B.d = M.d + ' · average over maps (5+ maps)'; B.min = 5; B.val = x => x.mv[B.m]; B.fmt = M.f; B.lo = !M.hi; B.par = x => x.mp[B.m]; });
+// Leaderboard averages are confidence-adjusted: everyone starts with ADJ_K phantom maps at an average result, so a
+// player with one or two great maps can't top a board, while players with many maps converge on their real average.
+const ADJ_K = 5, adjAvg = (vals, prior) => { const v = vals.filter(isFinite); return v.length ? (v.reduce((p, x) => p + x, 0) + ADJ_K * prior) / (v.length + ADJ_K) : NaN; };
 function playerStats(type) {
   const f = { type, tier: 0 };
   return [...idx().players.values()].map(P => {
     const rows = playerRows(P, f); if (!rows.length) return null;
     const mv = {}, mp = {};
     METRICS.forEach(m => { mv[m.k] = mean(rows.map(x => dv(x.best.s)[m.k])); mp[m.k] = mean(rows.map(x => x.lp.skill.metrics[m.k].p)); });
-    return { P, n: rows.length, logs: rows.reduce((p, x) => p + x.n, 0), pts: rows.reduce((p, x) => p + (isFinite(x.lp.time.p) ? x.lp.time.p : 0), 0), exec: rows.reduce((p, x) => p + (isFinite(x.lp.skill.skill) ? x.lp.skill.skill : 0), 0),
-      pace: mean(rows.map(x => { const m = MAPS.get(x.best.map); return m && m.wr > 0 ? Math.min(1, m.wr / x.best.time) : NaN; }).filter(isFinite)),
+    const tp = rows.map(x => x.lp.time.p), sp = rows.map(x => x.lp.skill.skill), paces = rows.map(x => { const m = MAPS.get(x.best.map); return m && m.wr > 0 ? Math.min(1, m.wr / x.best.time) : NaN; });
+    return { P, n: rows.length, logs: rows.reduce((p, x) => p + x.n, 0), perf: adjAvg(tp, 50), exec: adjAvg(sp, 50),
+      pace: adjAvg(paces, 0.95), paceRaw: mean(paces.filter(isFinite)),
       best: mean(rows.map(x => x.lp.time.p)), sk: mean(rows.map(x => x.lp.skill.skill)), wrs: rows.filter(x => x.lp.time.rank === 1).length, mv, mp };
   }).filter(Boolean);
 }
@@ -1564,7 +1568,7 @@ PAGES.home = () => {
   const runs = allRefRuns();
   const latest = runs.slice().sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);
   const wrs = runs.filter(r => logParse(r).time.rank === 1).sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);
-  const zone = (type, title, icon) => { const list = playerStats(type); return `<div class="hzone"><div class="hzh"><div class="hzi" style="background:${icon}">${type === 'linear' ? 'L' : 'S'}</div><b>${title}</b><span class="sp"></span><a href="#maps" data-set2="mf.type=${type}">All Maps</a><a href="#players/pace/${type}">Rankings</a></div><div class="hgrid">${BOARDS.filter(B => B.home !== false).map(B => card(B, list, type)).join('')}</div></div>`; };
+  const zone = (type, title, icon) => { const list = playerStats(type); return `<div class="hzone"><div class="hzh"><div class="hzi" style="background:${icon}">${type === 'linear' ? 'L' : 'S'}</div><b>${title}</b><span class="sp"></span><a href="#maps" data-set2="mf.type=${type}">All Maps</a><a href="#players/perf/${type}">Rankings</a></div><div class="hgrid">${BOARDS.filter(B => B.home !== false).map(B => card(B, list, type)).join('')}</div></div>`; };
   return `<style>.hwrap{max-width:1180px;margin:14px auto 0}.ltab{table-layout:fixed;width:100%}.ltab td,.ltab th{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ltab .mlink{max-width:100%;overflow:hidden}.hzone{border:1px solid #2a2a2a;background:#0a0a0a;margin-bottom:16px}
     .hzh{display:flex;align-items:center;gap:12px;background:linear-gradient(#1a1a1a,#0f0f0f);border-bottom:1px solid #2a2a2a;padding:0 10px 0 0;height:30px;font-size:15px}.hzh .sp{flex:1}.hzh a{font-size:11px;color:#fff;font-weight:bold}
     .hzi{width:44px;height:30px;display:grid;place-items:center;font:bold 16px Arial;color:#fff}
@@ -1684,7 +1688,7 @@ PAGES.about = () => `<div class="doc"><h1>About KSFlogs</h1>
   <p>A parse is a number from 0 to 100 showing how a run compares with everyone else. The colours follow Warcraft Logs:
   <span class="qrow">${[[100, '100'], [99, '99'], [95, '95–98'], [75, '75–94'], [50, '50–74'], [25, '25–49'], [0, '0–24']].map(([p, l]) => `<b style="color:${QCOL(p)}">${l}</b>`).join(' ')}</span></p>
   <p><b>Time parse</b>: where the time would place on the map’s full leaderboard, out of every player who has completed it. A parse of 90 means the time beats 90% of them. The top 20 and the completion count come from ksf.surf; below the top 20 the place is estimated from logged players’ best times, and the hover says so. Estimates based on fewer than 10 players are underlined with dots and marked “provisional”.</p>
-  <p><b>Skill parses</b> (sync, gain, gaining ticks, boarding and so on) compare the run with other logged runs on the same map, or similar maps when a map has few logs. The <b>Skill</b> number is the median of them.</p>
+  <p><b>Skill parses</b> (sync, gain, strafe angle, boarding and so on) compare the run with other logged runs on the same map, or similar maps when a map has few logs. The <b>Skill</b> number is the median of them.</p>
   <p><b>Stage and checkpoint parses</b> compare each split with the same split in other logs of the map.</p>
   <h2>Flags</h2>
   <p><span class="flag fl-red">⚑</span> <b>Suspected cheat</b>: the replay shows something a player can’t do, such as speed gained in mid-air that strafing can’t explain, top speed above the map’s cap, or machine-perfect strafing. <span class="flag fl-yellow">!</span> <b>Bad or outdated</b>: usually a run on an older version of the map (faster than the current WR) or one whose stages don’t match the map. Flagged logs are shown but never count towards parses or rankings. Hover a flag to see why.</p>
