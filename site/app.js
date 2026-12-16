@@ -1161,7 +1161,7 @@ function initReplay() {
     else { cam.fov = 60; cam.position.set(o.x, o.y + RV.orbit.dist * 4, o.z + 1); cam.lookAt(o); }
     cam.updateProjectionMatrix(); renderer.render(scene, cam);
     for (const G of GH) { const sp = G.mesh.position.clone().add(new THREE.Vector3(0, 50, 0)).project(cam), w = renderer.domElement.clientWidth, hgt = renderer.domElement.clientHeight; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
-    $('#hud-g').innerHTML = GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s</span></div>` + gRows.join('') + '<div style="color:#888;font-size:10px">gap = your split minus theirs at the last checkpoint</div>' : '';
+    $('#hud-g').innerHTML = GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s</span></div>` + gRows.join('') + `<div style="color:#888;font-size:10px">ahead / behind ${esc(A.meta.player)} at the last ${A.map && !A.map.linear ? 'stage' : 'checkpoint'}</div>` : '';
     // HUD
     const b = F.buttons[i], key = (l, m) => `<span class="key ${b & m ? 'on' : ''}">${l}</span>`;
     const dev = T.angDev[i], win = T.kind[i] === 0 && T.spd[i - 1] > 30 ? Math.asin(30 / T.spd[i - 1]) * 180 / Math.PI : 1, pos = isFinite(dev) ? Math.max(-1, Math.min(1, dev / (win * 2))) : 0;
