@@ -18,7 +18,7 @@
   }
 
   // bump when summaries change meaning; the site re-analyses or flags older ones
-  const SUMMARY_VERSION = 2;
+  const SUMMARY_VERSION = 3;
   function parseFilename(name) {
     const m = /replay_css_(\d+)_(\d+)_(\d+)_(\d+)/.exec(name || '');
     if (!m) return null;
@@ -492,9 +492,17 @@
   function summarize(R) {
     const T = R.T, a = R.startI + 1, b = R.endI;
     let syY = 0, syN = 0, wY = 0, wN = 0, dev = 0, dN = 0, gA = 0, oA = 0, spd = 0, top = 0, dead = 0, yr = [];
-    let slamE = 0, seamE = 0, wallE = 0, airErr = 0, rampErr = 0;
+    let slamE = 0, seamE = 0, wallE = 0, airErr = 0, rampErr = 0, ux = 0, uxMax = 0;
+    const F = R.rec.frames, g = R.opt.gravity;
     for (let i = a; i <= b; i++) {
       const k = T.kind[i]; spd += T.spd[i]; if (T.spd3[i] > top) top = T.spd3[i];
+      // integrity: free-air speed gain that gravity, air strafing and the speed cap can't explain (speed hacks, mid-air teleports)
+      if (k === 0 && i > 0) {
+        const dz = F.z[i] - F.z[i - 1], rest = T.dEtot[i] - g * dz - T.dEacc[i] - (T.capped[i] ? T.capE[i] : 0);
+        const dv = rest / Math.max(50, T.spd3[i]);
+        if (dv > uxMax) uxMax = dv;
+        if (dv > 25) ux++;
+      }
       if (T.sync[i]) { syN++; if (T.sync[i] > 0) syY++; }
       if (!isNaN(T.eff[i])) { wN++; if (T.inWin[i] > 0) wY++; if (k === 0) { dev += Math.abs(T.angDev[i]); dN++; gA += T.gainV[i]; oA += T.optV[i]; } }
       if (!isNaN(T.yawRatio[i])) yr.push(T.yawRatio[i]);
@@ -509,7 +517,7 @@
     const boards = R.ramps.filter(r => !r.reboard && r.a >= R.startI && r.b <= R.endI); const imp = boards.map(r => r.impact).sort((x, y) => x - y);
     const strafes = R.strafes.filter(s => s.a >= R.startI && s.b <= R.endI).length;
     const r1 = v => Math.round(v * 10) / 10, r3 = v => Math.round(v * 1000) / 1000, n = Math.max(1, b - a + 1);
-    return { v: SUMMARY_VERSION, ticks: R.endI - R.startI, maxvel: R.maxvel, zones: R.stages.map(z => [z.b - z.a, Math.round(R.T.spd[z.a])]),
+    return { v: SUMMARY_VERSION, ux, uxMax: Math.round(uxMax), ticks: R.endI - R.startI, maxvel: R.maxvel, zones: R.stages.map(z => [z.b - z.a, Math.round(R.T.spd[z.a])]),
       sync: r3(syY / Math.max(1, syN)), acc: r3(wY / Math.max(1, wN)), airEff: oA > 0 ? r3(gA / oA) : null, angDev: dN ? r3(dev / dN) : null, yaw: yr.length ? r3(yr[yr.length >> 1]) : null,
       avg: Math.round(spd / n), top: Math.round(top), strafes, sps: r1(strafes / (n * R.opt.dt)), boards: boards.length, impMed: imp.length ? r1(imp[imp.length >> 1]) : null,
       slams: boards.filter(r => r.slam).length, lostE: Math.round(-(-slamE + seamE + wallE + airErr + rampErr) / 1000), dead };
