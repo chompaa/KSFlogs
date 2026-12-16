@@ -5,6 +5,8 @@
 // Options:
 //   --concurrency 6     parallel uploads (default 6)
 //   --dry-run           analyse everything, upload nothing
+//   --update            re-analyse every replay and send only the new summary for logs already stored
+//                       (needed after the analysis engine changes); replays not stored yet are uploaded
 //   --state file.txt    where finished files are remembered (default: <folder>/.ksflogs-uploaded.txt)
 //
 // Every replay is analysed here with the same engine the site uses, then sent with its summary.
@@ -18,9 +20,11 @@ const opt = (name, def) => { const i = args.indexOf('--' + name); return i >= 0 
 const folder = args.find(a => !a.startsWith('--') && !/^\d+$/.test(a) && a !== opt('state'));
 if (!folder) { console.error('usage: KSF_API=... KSF_ADMIN_TOKEN=... node tools/bulk-upload.js <folder> [--concurrency 6] [--dry-run]'); process.exit(1); }
 const API = (process.env.KSF_API || '').replace(/\/+$/, ''), TOKEN = process.env.KSF_ADMIN_TOKEN || '';
+const UPDATE = args.includes('--update');
 const DRY = args.includes('--dry-run'), CONC = Math.max(1, +opt('concurrency', 6));
 if (!API && !DRY) { console.error('Set KSF_API to the deployed API address (or use --dry-run).'); process.exit(1); }
 if (!TOKEN && !DRY) console.warn('No KSF_ADMIN_TOKEN set: uploads will be stored as unverified.');
+if (UPDATE && !TOKEN) { console.error('--update needs KSF_ADMIN_TOKEN.'); process.exit(1); }
 
 // map + player tables, loaded the same way the browser does
 global.window = {};
@@ -37,7 +41,7 @@ function* walk(dir) {
   }
 }
 
-const statePath = opt('state', path.join(folder, '.ksflogs-uploaded.txt'));
+const statePath = opt('state', path.join(folder, UPDATE ? `.ksflogs-updated-v${K.SUMMARY_VERSION}.txt` : '.ksflogs-uploaded.txt'));
 const done = new Set(fs.existsSync(statePath) ? fs.readFileSync(statePath, 'utf8').split('\n').filter(Boolean) : []);
 const stateOut = DRY ? null : fs.createWriteStream(statePath, { flags: 'a' });
 const failLog = DRY ? null : fs.createWriteStream(path.join(path.dirname(statePath), '.ksflogs-failed.txt'), { flags: 'a' });
@@ -66,6 +70,13 @@ function analyse(file) {
 async function send(job, tries = 4) {
   for (let i = 1; ; i++) {
     try {
+      if (UPDATE) {
+        const u = await fetch(`${API}/api/logs/${encodeURIComponent(job.name)}/meta`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN }, body: JSON.stringify(job.meta) });
+        if (u.status >= 500 || u.status === 429) throw new Error('HTTP ' + u.status);
+        if (u.ok) return { status: 'updated' };
+        if (u.status !== 404) { const j = await u.json().catch(() => ({})); return { error: j.error || 'HTTP ' + u.status }; }
+        // not stored yet: fall through to a normal upload
+      }
       const fd = new FormData();
       fd.append('rec', new Blob([job.bytes], { type: 'application/octet-stream' }), job.name);
       fd.append('meta', JSON.stringify(job.meta));
@@ -83,7 +94,7 @@ async function send(job, tries = 4) {
 
 function progress() {
   const secs = (Date.now() - t0) / 1000, rate = n / Math.max(1, secs), left = (todo.length - n) / Math.max(rate, 1e-9);
-  process.stdout.write(`\r${n.toLocaleString()}/${todo.length.toLocaleString()}  stored ${stats.stored} (verified ${stats.verified})  existed ${stats.exists}  skipped ${stats.skipped}  failed ${stats.failed}  ${rate.toFixed(1)}/s  ~${Math.round(left / 60)} min left   `);
+  process.stdout.write(`\r${n.toLocaleString()}/${todo.length.toLocaleString()}  stored ${stats.stored} (verified ${stats.verified})${UPDATE ? `  re-analysed ${stats.updated || 0}` : ''}  existed ${stats.exists}  skipped ${stats.skipped}  failed ${stats.failed}  ${rate.toFixed(1)}/s  ~${Math.round(left / 60)} min left   `);
 }
 
 (async () => {
@@ -98,7 +109,7 @@ function progress() {
     const p = send(job).then(j => {
       n++;
       if (j.error) { stats.failed++; failLog.write(`${job.name}\t${j.error}\n`); }
-      else { if (j.status === 'exists') stats.exists++; else stats.stored++; if (j.verified || j.status === 'verified') stats.verified++; stateOut.write(job.name + '\n'); }
+      else { if (j.status === 'exists') stats.exists++; else if (j.status === 'updated') stats.updated = (stats.updated || 0) + 1; else stats.stored++; if (j.verified || j.status === 'verified') stats.verified++; stateOut.write(job.name + '\n'); }
       if (n % 20 === 0) progress();
     }).finally(() => inflight.delete(p));
     inflight.add(p);

@@ -148,7 +148,7 @@ async def main():
         # open report from map page (hosted log)
         await pg.click('a[data-openfile]'); await pg.wait_for_timeout(1500); r=await check('open report from board'); print('OPEN ->', r['hash'], (await pg.evaluate("document.querySelector('#rtitle').innerText"))[:90])
         # library open
-        await pg.click('.hlinks a[href="#library"]'); await pg.wait_for_timeout(500); await pg.click('[data-open="0"]'); await pg.wait_for_timeout(1500); r=await check('library open'); print('LIB ->', r['hash'])
+        await pg.click('.hlinks a[href="#library"]'); await pg.wait_for_timeout(500); await pg.fill('#lgq', 'lovetunnel'); await pg.wait_for_timeout(800); await pg.click('#content a[data-openfile]'); await pg.wait_for_timeout(1500); r=await check('library open'); print('LIB ->', r['hash'])
         await pg.click('#shareLnk') if await pg.query_selector('#shareLnk') else problems.append(('no share link',''))
         # report Rankings mode link to player breakdown
         await pg.click('#modeTabs .itab[data-k="rankings"]'); await pg.wait_for_timeout(400); await pg.click('#content a.plink'); await pg.wait_for_timeout(400); print('RANK->', await pg.evaluate('location.hash'))

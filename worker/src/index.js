@@ -1,6 +1,8 @@
 // KSFlogs API: stores uploaded .rec replays in R2 and their summaries in D1.
 //   POST /api/logs/<file>   multipart: rec=<file bytes>, meta=<JSON {map,time,ticks,summary}>
 //                           Authorization: Bearer <ADMIN_TOKEN> marks the log verified.
+//   PUT  /api/logs/<file>/meta   JSON {map,time,ticks,summary}; admin only. Replaces a stored log's summary
+//                           (used to re-analyse logs after the analysis engine changes).
 //   GET  /api/logs?after=<rowid>&limit=<n>   page through every log (summaries, no bytes)
 //   GET  /api/rec/<file>    the replay bytes
 //   GET  /api/usage         stored bytes vs the cap
@@ -10,7 +12,7 @@ const NAME = /^replay_css_(\d+)_(\d+)_(\d+)_(\d+)\.rec$/;
 function cors(req, env, extra = {}) {
   const origin = req.headers.get('Origin') || '';
   const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-  const h = { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin', ...extra };
+  const h = { 'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin', ...extra };
   h['Access-Control-Allow-Origin'] = req.method === 'GET' ? '*' : (allowed.includes(origin) ? origin : 'null');
   return h;
 }
@@ -71,6 +73,18 @@ async function upload(req, env, file) {
   return json(req, env, { status: 'stored', verified: !!admin }, 201);
 }
 
+async function updateMeta(req, env, file) {
+  if (!NAME.test(file)) return json(req, env, { error: 'Bad filename' }, 400);
+  if (!(env.ADMIN_TOKEN && req.headers.get('Authorization') === 'Bearer ' + env.ADMIN_TOKEN)) return json(req, env, { error: 'Admin key required' }, 401);
+  let meta; try { meta = await req.json(); } catch (e) { return json(req, env, { error: 'Bad JSON' }, 400); }
+  const summary = meta.summary && typeof meta.summary === 'object' ? JSON.stringify(meta.summary) : null;
+  if (!summary || summary.length > 64000) return json(req, env, { error: 'Bad summary' }, 400);
+  const time = +meta.time, ticks = +meta.ticks | 0, map = typeof meta.map === 'string' ? meta.map.slice(0, 64) : null;
+  if (!(time > 0 && time < 36000)) return json(req, env, { error: 'Bad time' }, 400);
+  const r = await env.DB.prepare('UPDATE logs SET summary = ?, time = ?, ticks = ?, map = COALESCE(?, map), verified = 1 WHERE file = ?').bind(summary, time, ticks, map, file).run();
+  return json(req, env, { status: r.meta.changes ? 'updated' : 'missing' }, r.meta.changes ? 200 : 404);
+}
+
 async function list(req, env, url) {
   const after = Math.max(0, +url.searchParams.get('after') || 0), limit = Math.min(10000, Math.max(1, +url.searchParams.get('limit') || 5000));
   const { results } = await env.DB.prepare('SELECT rowid AS id, file, map, time, verified, summary FROM logs WHERE rowid > ? ORDER BY rowid LIMIT ?').bind(after, limit).all();
@@ -95,6 +109,7 @@ export default {
       if (p === '/api/logs' && req.method === 'GET') return await list(req, env, url);
       let m;
       if ((m = /^\/api\/logs\/([^/]+)$/.exec(p)) && req.method === 'POST') return await upload(req, env, decodeURIComponent(m[1]));
+      if ((m = /^\/api\/logs\/([^/]+)\/meta$/.exec(p)) && req.method === 'PUT') return await updateMeta(req, env, decodeURIComponent(m[1]));
       if ((m = /^\/api\/rec\/([^/]+)$/.exec(p)) && req.method === 'GET') return await rec(req, env, decodeURIComponent(m[1]));
       return json(req, env, { error: 'Not found' }, 404);
     } catch (e) {

@@ -46,12 +46,12 @@ button,select,input{font:inherit;color:inherit}
   <a href="#home" aria-label="KSFlogs home" style="display:flex"><svg class="logo" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#1a1a1a" stroke="#cfcfcf" stroke-width="2"/><path d="M8 28 L19 10 L23 10 L13 28Z" fill="#e8e8e8"/><path d="M17 28 L26 14 L30 14 L22 28Z" fill="#3db0ff"/></svg></a>
   <div class="srch"><input id="q" placeholder="Search a map, e.g. surf_lovetunnel" autocomplete="off" aria-label="Search maps"><button id="qbtn" aria-label="Search"><svg width="14" height="14" viewBox="0 0 16 16"><circle cx="6.5" cy="6.5" r="5" stroke="#fff" stroke-width="2" fill="none"/><path d="M10.5 10.5 15 15" stroke="#fff" stroke-width="2"/></svg></button></div>
   <div id="sugg"></div>
-  <nav class="hlinks"><a href="#library">Replays</a><a href="#players">Rankings</a><a href="#maps">Maps</a><a href="https://ksf.surf/maps">ksf.surf ↗</a></nav>
+  <nav class="hlinks"><a href="#library">Logs</a><a href="#players">Rankings</a><a href="#maps">Maps</a><a href="https://ksf.surf/maps">ksf.surf ↗</a></nav>
   <span class="sp"></span>
-  <label class="upl" for="fileA"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 1v7M3 4l3-3 3 3M1 10h10" stroke="#ffb100" stroke-width="1.6" fill="none"/></svg>Upload Log (.rec)</label>
+  <a class="upl" href="#uploads"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 1v7M3 4l3-3 3 3M1 10h10" stroke="#ffb100" stroke-width="1.6" fill="none"/></svg>Upload logs</a>
   <input type="file" id="fileA" accept=".rec,.zip" multiple hidden><input type="file" id="fileDir" webkitdirectory multiple hidden>
 </header>
-<div class="nav"><a href="#maps">MAPS</a><span class="dd navdd" id="navTiers">TIERS</span><a href="#players">RANKINGS</a><a href="#library">REPLAYS</a><a href="#uploads">UPLOAD LOGS</a><span class="sp"></span><a id="navReport" href="#tables-summary" style="color:#ffb100">CURRENT REPORT</a></div>
+<div class="nav"><a href="#maps">MAPS</a><span class="dd navdd" id="navTiers">TIERS</span><a href="#players">RANKINGS</a><a href="#library">LOGS</a><span class="sp"></span></div>
 
 <style>
 .rtitle{padding:6px 14px;color:#aaa;font-size:11px;background:#050505;border-bottom:1px solid #1a1a1a}
@@ -163,6 +163,7 @@ tr.tierhdr td{background:#1a2333!important;color:#fff;font-weight:bold}
 .mthumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.mthumb b{font:bold 11px Arial}
 .abar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-4px 0 14px}.abar .btn{display:inline-flex;align-items:center;text-decoration:none}
 .bot{display:inline-flex;align-items:center;gap:5px;border:1px solid;padding:2px 8px;border-radius:2px;font-size:11px;background:#0e0e0e}.bot i{width:8px;height:8px;border-radius:50%}.bot b{cursor:pointer;color:#888;margin-left:2px}.bot b:hover{color:#fff}
+.btn.off{opacity:.35;cursor:default}td.ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mlink{display:inline-flex;align-items:center;gap:6px}
 .chip{display:inline-block;min-width:24px;height:18px;line-height:16px;text-align:center;border:1px solid;border-radius:2px;margin-right:3px;font:bold 10px Arial;background:#111;padding:0 2px}
 .mbbar{display:flex;gap:18px;align-items:center;background:#0f0f0f;border:1px solid #2a2a2a;padding:6px 10px;margin-bottom:10px;font-size:11px}.mbbar .sp{flex:1}

@@ -17,6 +17,8 @@
     try { return decodeURIComponent(escape(s)); } catch (e) { return s; }
   }
 
+  // bump when summaries change meaning; the site re-analyses or flags older ones
+  const SUMMARY_VERSION = 2;
   function parseFilename(name) {
     const m = /replay_css_(\d+)_(\d+)_(\d+)_(\d+)/.exec(name || '');
     if (!m) return null;
@@ -282,21 +284,37 @@
 
     // ---------------- segments: stages from events ----------------
     const evs = rec.events.slice().sort((a, b) => a.tick - b.tick);
-    const startEv = evs.find(e => e.type === 3);
     const endEv = evs.find(e => e.type === 2 && e.index === 99);
-    const startI = startEv ? startEv.tick : 0, endI = endEv ? Math.min(endEv.tick, N - 1) : N - 1;
+    const endI = endEv ? Math.min(endEv.tick, N - 1) : N - 1;
+    let startI = 0;
     const stages = [];
     // staged maps log "left stage k start" (type 3, index k) and "entered stage k start" (type 2, index k);
-    // linear maps log one start and then checkpoints (type 1, index k)
+    // linear maps log leaving the start (type 3) and checkpoints (type 1, index k). Finish is type 2, index 99.
+    // Restarts add more events: re-leaving stage 1 (or the linear start) restarts the run, and re-leaving
+    // stage k's start after a stage reset restarts that stage's split. Splits use the last exit, like KSF's timer.
     const stagedLog = evs.some(e => e.type === 3 && e.index > 1);
     const lin = opt.linear === null || opt.linear === undefined ? !stagedLog : opt.linear;
     if (stagedLog) {
-      for (const e of evs.filter(e => e.type === 3 && e.tick <= endI)) {
-        const nx = evs.find(f => f.type === 2 && f.index === e.index + 1);
-        stages.push({ name: 'Stage ' + e.index, index: e.index, a: e.tick, b: nx ? Math.min(nx.tick, endI) : endI });
+      let cur = null;
+      for (const e of evs) {
+        if (e.tick > endI) break;
+        if (e.type === 3) {
+          if (e.index <= 1) { stages.length = 0; cur = { index: 1, a: e.tick }; }
+          else if (cur && e.index === cur.index) cur.a = e.tick;                       // stage reset: split restarts
+          else if (cur && e.index > cur.index) {                                       // reached a later stage without its entry event
+            stages.push({ name: 'Stage ' + cur.index, index: cur.index, a: cur.a, b: e.tick }); cur = { index: e.index, a: e.tick };
+          } else { while (stages.length && stages[stages.length - 1].index >= e.index) stages.pop(); cur = { index: e.index, a: e.tick }; } // went back
+        } else if (e.type === 2 && cur && (e.index > cur.index || e.index === 99)) {  // entered a later stage (maps can skip stages) or the end
+          stages.push({ name: 'Stage ' + cur.index, index: cur.index, a: cur.a, b: Math.min(e.tick, endI) }); cur = null;
+        }
       }
+      if (cur) stages.push({ name: 'Stage ' + cur.index, index: cur.index, a: cur.a, b: endI });
+      startI = stages.length ? stages[0].a : ((evs.find(e => e.type === 3) || {}).tick || 0);
     } else {
-      const cps = evs.filter(e => e.type === 1 && e.tick > startI && e.tick <= endI);
+      const starts = evs.filter(e => e.type === 3 && e.tick < endI);
+      startI = starts.length ? starts[starts.length - 1].tick : 0;
+      const seen = new Set(), cps = [];
+      for (const e of evs) if (e.type === 1 && e.tick > startI && e.tick <= endI && !seen.has(e.index)) { seen.add(e.index); cps.push(e); }
       let prev = startI, idx = 1;
       const zname = (k, last) => (k === 1 ? 'Start' : 'CP' + (k - 1)) + ' → ' + (last ? 'End' : 'CP' + k);
       for (const c of cps) { stages.push({ name: zname(idx, false), index: idx, a: prev, b: c.tick }); prev = c.tick; idx = c.index; }
@@ -491,7 +509,7 @@
     const boards = R.ramps.filter(r => !r.reboard && r.a >= R.startI && r.b <= R.endI); const imp = boards.map(r => r.impact).sort((x, y) => x - y);
     const strafes = R.strafes.filter(s => s.a >= R.startI && s.b <= R.endI).length;
     const r1 = v => Math.round(v * 10) / 10, r3 = v => Math.round(v * 1000) / 1000, n = Math.max(1, b - a + 1);
-    return { ticks: R.endI - R.startI, maxvel: R.maxvel, zones: R.stages.map(z => [z.b - z.a, Math.round(R.T.spd[z.a])]),
+    return { v: SUMMARY_VERSION, ticks: R.endI - R.startI, maxvel: R.maxvel, zones: R.stages.map(z => [z.b - z.a, Math.round(R.T.spd[z.a])]),
       sync: r3(syY / Math.max(1, syN)), acc: r3(wY / Math.max(1, wN)), airEff: oA > 0 ? r3(gA / oA) : null, angDev: dN ? r3(dev / dN) : null, yaw: yr.length ? r3(yr[yr.length >> 1]) : null,
       avg: Math.round(spd / n), top: Math.round(top), strafes, sps: r1(strafes / (n * R.opt.dt)), boards: boards.length, impMed: imp.length ? r1(imp[imp.length >> 1]) : null,
       slams: boards.filter(r => r.slam).length, lostE: Math.round(-(-slamE + seamE + wallE + airErr + rampErr) / 1000), dead };
@@ -514,6 +532,6 @@
     return out; // ticks B is behind (+) / ahead (-) at each tick of A
   }
 
-  const api = { SUB_NAMES, summarize, detectMaxvel, parse, analyze, segStats, alignRuns, IN, KIND, KIND_NAMES, wrap180, parseFilename };
+  const api = { SUMMARY_VERSION, SUB_NAMES, summarize, detectMaxvel, parse, analyze, segStats, alignRuns, IN, KIND, KIND_NAMES, wrap180, parseFilename };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.KSF = api;
 })(typeof window !== 'undefined' ? window : globalThis);
