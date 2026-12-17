@@ -1544,7 +1544,7 @@ function coachAnalyse(A) {
         // the biggest turn toward the diagonal (up to 6°) that still lands on the next ramp
         let delta = 0, line = null;
         for (let d = Math.floor(Math.min(6, 45 - th)); d >= 1; d--) {
-          const L = gridSim(f, sign, d, nb); if (!lands(L)) continue;
+          const L = gridSim(f, sign, d, nb); if (!lands(L)) { (A._gridDbg = A._gridDbg || []).push({ f, d, offFace: L.offFace, maxDw: Math.round(L.maxDw), flight: +L.flight.toFixed(2), cross: !!L.cross }); continue; }
           if (geo && pathBlocked(geo, L.pts, L.pts.map((_, k) => [F.x[f + k], F.y[f + k], F.z[f + k]]))) continue;   // into a wall
           delta = d; line = L; break;
         }
@@ -1585,7 +1585,7 @@ async function coachCompare(A) {
     const my = z.b - z.a; let best = null;
     for (const c of cands) { const t = c.s.zones[k][0]; if (t > 0 && (!best || t < best.t)) best = { c, t }; }
     return { k, z, my, best, loss: best ? (my - best.t) * dt : 0 };
-  }).filter(x => x.best && x.loss >= 0.04).sort((p, q) => q.loss - p.loss).slice(0, 3);
+  }).filter(x => x.best && x.loss >= 0.014).sort((p, q) => q.loss - p.loss).slice(0, 3);   // even one tick matters near the top
   const thOf = (vx, vy) => { const ax = Math.abs(vx), ay = Math.abs(vy); return Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI; };
   for (const Z of zones) {
     let B;
@@ -1603,7 +1603,7 @@ async function coachCompare(A) {
     const W = Math.min(za.b - za.a, Math.round(1.2 / dt)); let i0 = za.a, gw = -Infinity;
     for (let i = za.a; i + W <= za.b; i += 2) { const g = gap(i + W) - gap(i); if (g > gw) { gw = g; i0 = i; } }
     const i1 = i0 + W, j0 = map[i0 - za.a], j1 = map[i1 - za.a];
-    if (gw * dt < 0.03) continue;
+    if (gw < 1) continue;
     // what's different in that stretch
     const avg = (a, b, f) => { let s = 0, n = 0; for (let k = a; k <= b; k++) { const v = f(k); if (isFinite(v)) { s += v; n++; } } return n ? s / n : NaN; };
     const spdA = avg(i0, i1, k => T.spd[k]), spdB = avg(j0, j1, k => TB.spd[k]);
