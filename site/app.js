@@ -1738,7 +1738,7 @@ function coachAnalyse(A) {
   // ---- maxvel incline tech (seen in .x's surf_the_gloaming WR, 13–15 s): when a ramp keeps pushing into an axis that's
   // already at the cap, the cap deletes that push every tick. Dropping lower on the ramp and riding back up it at an angle
   // lets the slope feed the OTHER horizontal axis instead, which isn't capped, so the extra speed is kept.
-  // Detected from physics on any map: ramp contact, one horizontal axis held at the cap, almost no speed on the other,
+  // Detected from physics on any map: a maxvel downhill into a maxvel uphill, one horizontal axis held at the cap, almost no speed on the other,
   // vertical speed not capped, the cap actively removing energy, and a ramp that slopes across the other axis.
   { let s0 = -1, E = 0;
     for (let i = a0 + 1; i <= a1 + 1; i++) {
@@ -1752,7 +1752,13 @@ function coachAnalyse(A) {
         // the ramp under it, and whether it slopes across the uncapped axis
         let n = null; for (let k = s0 - 10; k <= s1 + 5 && !n; k++) if (T.kind[k] === K.RAMP) n = [T.nx[k], T.ny[k], T.nz[k]];
         const capX = Math.abs(F.vx[s0]) >= Math.abs(F.vy[s0]), nb = n ? (capX ? n[1] : n[0]) : 0, hl = n ? Math.hypot(n[0], n[1]) : 0;
-        if (n && hl > 0.1 && Math.abs(nb) / hl >= 0.35) {
+        // it needs a maxvel downhill feeding into a maxvel uphill on the same ride: the drop builds the speed the cap
+        // throws away, and the climb back up is where the incline keeps it on the other axis
+        const onR = k => T.kind[k] === K.RAMP || T.kind[k] === K.OTHER, vaOf = k => Math.max(Math.abs(F.vx[k]), Math.abs(F.vy[k]));
+        let down = false, upHill = false;
+        for (let k = Math.max(a0, s0 - 40); k <= s1 && !down; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] <= -300) down = true;
+        for (let k = s0; k <= Math.min(a1, s1 + 60) && !upHill; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] >= 100) upHill = true;
+        if (n && hl > 0.1 && Math.abs(nb) / hl >= 0.35 && down && upHill) {
           // only part of it can really be turned sideways: calibrated on surf_the_gloaming, where the same waste on t doggy's
           // run (≈650 u/s worth) is what .x turned into ≈100 u/s by using the incline
           const vSide = Math.sqrt(2 * E), raw = Math.sqrt(mv * mv + vSide * vSide) - mv, gain = Math.min(raw * 0.15, mv * 0.04), axis = capX ? 'X' : 'Y', other = capX ? 'Y' : 'X';
