@@ -311,17 +311,19 @@
         inst.push({ model: mdl, o: om ? [+om[1], +om[2], +om[3]] : [0, 0, 0], a: am ? [+am[1], +am[2], +am[3]] : [0, 0, 0] });
       }
       const cache = new Map(); let propTris = 0; propInfo.inst = inst.length;
+      // load every model first, then place the cheapest first: ramp models are low-poly, heavy decoration goes last
       for (const it of inst) {
-        const key = (it.model || '').toLowerCase().replace(/\\/g, '/'); if (!key.endsWith('.mdl')) continue;
-        let M = cache.get(key);
-        if (M === undefined) {
-          M = null;
-          const base = key.slice(0, -4), mdl = await pakBytes(key), vvd = mdl && await pakBytes(base + '.vvd');
-          let vtx = null; for (const ext of ['.dx90.vtx', '.vtx', '.dx80.vtx', '.sw.vtx']) if (!vtx && vvd) vtx = await pakBytes(base + ext);
-          if (mdl && vvd && vtx) try { M = readStudio(mdl, vvd, vtx); if (M) for (const m of M.meshes) m.mat = await findMat(m.names); } catch (e) { M = null; }
-          cache.set(key, M);
-        }
-        if (!M || propTris > 600000) continue;
+        const key = (it.model || '').toLowerCase().replace(/\\/g, '/'); it.key = key; if (!key.endsWith('.mdl') || cache.has(key)) continue;
+        let M = null;
+        const base = key.slice(0, -4), mdl = await pakBytes(key), vvd = mdl && await pakBytes(base + '.vvd');
+        let vtx = null; for (const ext of ['.dx90.vtx', '.vtx', '.dx80.vtx', '.sw.vtx']) if (!vtx && vvd) vtx = await pakBytes(base + ext);
+        if (mdl && vvd && vtx) try { M = readStudio(mdl, vvd, vtx); if (M) { M.tris = 0; for (const m of M.meshes) { m.mat = await findMat(m.names); M.tris += m.tri.length / 3; } } } catch (e) { M = null; }
+        cache.set(key, M);
+      }
+      inst.sort((p, q) => ((cache.get(p.key) || {}).tris || 1e9) - ((cache.get(q.key) || {}).tris || 1e9));
+      for (const it of inst) {
+        const M = cache.get(it.key);
+        if (!M || M.tris > 40000 || propTris + M.tris > 250000) continue;
         const R = angleMatrix(it.a), ids = new Int32Array(M.pos.length / 3).fill(-1);
         for (const m of M.meshes) {
           const gk = 'm:' + m.mat; let g = groups.get(gk); if (!g) { g = { td: -1, name: m.mat, idx: [] }; groups.set(gk, g); }
