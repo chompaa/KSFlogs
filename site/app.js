@@ -107,7 +107,12 @@ async function loadLocalStore() {
 let MAPS3D = {};
 let MAPVIEW = { geo: true, tex: true }; try { Object.assign(MAPVIEW, JSON.parse(localStorage.getItem('ksflogs.mapview') || '{}')); } catch (e) {}
 const GETTINGMAP = new Map();
-async function loadMaps3D() { if (!API) return; try { const r = await fetch(`${API}/api/maps`); if (r.ok) { MAPS3D = (await r.json()).maps || {}; if (Object.keys(MAPS3D).length && !(RV && RV.playing)) renderAll(); } } catch (e) { /* the viewer still works without */ } }
+async function loadMaps3D() { if (!API) return; try { const r = await fetch(`${API}/api/maps`); if (r.ok) { MAPS3D = (await r.json()).maps || {}; mapsArrived(); } } catch (e) { /* the viewer still works without */ } }
+// the list arrives after the first render: update badges and the open viewer in place (a full re-render would lose the route)
+function mapsArrived() {
+  document.querySelectorAll('.getrec[data-getmap]').forEach(el => { if (map3d(el.dataset.getmap)) el.outerHTML = '<span style="color:#2bdd66" title="Replays of this map show the real map">3D map ✓</span>'; });
+  if (RV && RV.mapReady) RV.mapReady();
+}
 async function loadHosted() {
   if (!API) return;
   loadMaps3D();
@@ -1575,16 +1580,19 @@ function initReplay() {
   }
   const mapName = A.map ? A.map.name.toLowerCase() : null;
   if (S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) buildMap(S.mapGeo);
-  else if (mapName && MAPS3D[mapName]) fetch(`${API}/api/map/${encodeURIComponent(mapName)}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))).then(b => KSFBSP.unpack(b)).then(M => {
+  const RV_mapReady = () => { if (!mapMesh && !mapLoading && mapName && MAPS3D[mapName]) fetchMap(); };
+  let mapLoading = false;
+  function fetchMap() { mapLoading = true; mapMsg(); fetch(`${API}/api/map/${encodeURIComponent(mapName)}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))).then(b => KSFBSP.unpack(b)).then(M => {
     if (S.A !== A || !document.body.contains(host)) return;
     S.mapGeo = M; buildMap(M); const c = $('#rv-mapctl'); if (c) c.innerHTML = mapCtl(); bindMapTog(); if (RV && !RV.playing && !RV.cine) frame();
-  }).catch(e => { const el = $('#rv-msg'); if (el) el.textContent = 'Couldn’t load the map: ' + e.message; });
+  }).catch(e => { const el = $('#rv-msg'); if (el) el.textContent = 'Couldn’t load the map: ' + e.message; }); }
+  if (!(S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) && mapName && MAPS3D[mapName]) fetchMap();
   mapMsg();
   // player hull + ghost
   const hull = new THREE.Mesh(new THREE.BoxGeometry(32, 72, 32), new THREE.MeshBasicMaterial({ color: 0xffb100, wireframe: true })); scene.add(hull);
   const vArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 120, 0x00e0b0); scene.add(vArrow);
   const wArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 90, 0xffb100); scene.add(wArrow);
-  RV = { renderer, playing: false, speed: 1, cam: 'chase', orbit: { yaw: .8, pitch: .45, dist: 900 }, acc: 0, last: 0, raf: 0 };
+  RV = { renderer, playing: false, speed: 1, cam: 'chase', orbit: { yaw: .8, pitch: .45, dist: 900 }, acc: 0, last: 0, raf: 0, mapReady: () => RV_mapReady() };
   const resize = () => { const w = host.clientWidth, h = host.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); };
   new ResizeObserver(resize).observe(host); resize();
   const IN = KSF.IN;
