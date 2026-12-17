@@ -1867,6 +1867,17 @@ const coachTag = k => `<span class="ctag" style="border-color:${COACH_KIND[k][1]
 // fastest there, line it up with yours by position, find where the gap opens and say what that run does differently.
 // Only splits where they're actually faster count, so the advice is always about time, not just speed.
 function coachCompare(A) { return A._cmpP || (A._cmpP = coachCompareRun(A)); }
+// the top runs it loads, shared between splits and between runs of the same map (often the same run is fastest in
+// several splits): one download each, the last 6 kept
+const CMPRUNS = new Map();
+function cmpRun(c) {
+  const have = S.runs.find(x => x.name === c.file) || S.ghosts.find(x => x.name === c.file); if (have) return Promise.resolve(have);
+  let p = CMPRUNS.get(c.file);
+  if (p) CMPRUNS.delete(c.file);
+  else { p = fetchRec(c.file).then(b => loadRun(b, c.file, { map: c.map, player: c.player })); p.catch(() => CMPRUNS.delete(c.file)); }
+  CMPRUNS.set(c.file, p); while (CMPRUNS.size > 6) CMPRUNS.delete(CMPRUNS.keys().next().value);
+  return p;
+}
 async function coachCompareRun(A) {
   A._cmp = [];
   const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, mv = R.maxvel, K = R.KIND;
@@ -1882,7 +1893,7 @@ async function coachCompareRun(A) {
   const thOf = (vx, vy) => { const ax = Math.abs(vx), ay = Math.abs(vy); return Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI; };
   for (const Z of zones) {
     let B;
-    try { const c = Z.best.c; B = S.runs.find(x => x.name === c.file) || S.ghosts.find(x => x.name === c.file) || loadRun(await fetchRec(c.file), c.file, { map: c.map, player: c.player }); } catch (e) { continue; }
+    try { B = await cmpRun(Z.best.c); } catch (e) { continue; }
     const zb = B.R.stages[Z.k]; if (!zb) continue;
     const RB = B.R, TB = RB.T, FB = RB.rec.frames, name = B.meta.player;
     // line the runs up by position: for each of your ticks, their nearest tick (moving forward only)
@@ -1925,10 +1936,9 @@ async function coachCompareRun(A) {
   }
   // how the fastest logged run rides the same bumpy ramps
   try {
-    const top = cands[0], C = await coachAnalyseAsync(A);
-    const W = S.runs.find(x => x.name === top.file) || S.ghosts.find(x => x.name === top.file) || loadRun(await fetchRec(top.file), top.file, { map: top.map, player: top.player });
-    const FW = W.R.rec.frames, TW = W.R.T;
-    for (const m of C.moments.filter(m => m.kind === 'rampTech' && m.ride)) {
+    const top = cands[0], C = await coachAnalyseAsync(A), rt = C.moments.filter(m => m.kind === 'rampTech' && m.ride);
+    const W = rt.length ? await cmpRun(top) : null, FW = W && W.R.rec.frames, TW = W && W.R.T;   // only downloaded when there's a ramp to compare
+    for (const m of rt) {
       const [a, b] = m.ride, near = i => { let bj = -1, bd = Infinity; for (let j = W.R.startI; j <= W.R.endI; j++) { const d = (FW.x[j] - F.x[i]) ** 2 + (FW.y[j] - F.y[i]) ** 2 + (FW.z[j] - F.z[i]) ** 2; if (d < bd) { bd = d; bj = j; } } return bd < 300 * 300 ? bj : -1; };
       const ja = near(a), jb = near(b); if (ja < 0 || jb <= ja) continue;
       if (!m.tips.some(t => t.startsWith('How ' + W.meta.player))) m.tips.push(`How ${W.meta.player} (fastest logged) rides it: ${inputPattern(FW, TW, ja, jb)}, leaving at ${f0(TW.spd3[jb])} u/s (you ${f0(T.spd3[b])})`);
