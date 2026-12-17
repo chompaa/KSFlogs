@@ -1275,22 +1275,29 @@ function coachAnalyse(A) {
     for (let i = m.focus; i <= Math.min(a1, end + 5, m.focus + Math.round(4 / dt)); i++) if (atCap(i)) return true;
     return false;
   };
+  // stage ends (the end-zone teleport), teleports and the drop out of a spawn/start cage aren't mistakes
+  const quiet = [];
+  for (let i = a0; i <= a1; i++) if (T.kind[i] === K.TELEPORT) quiet.push([i - 20, i + 30]);
+  if (R.staged) R.stages.forEach((z, k) => { quiet.push([z.b - 12, z.b + 12]); if (k > 0) quiet.push([R.stages[k - 1].b, z.a + Math.round(0.8 / dt)]); });
+  quiet.push([a0 - 5, a0 + Math.round(0.4 / dt)]);
+  const inQuiet = (a, b) => quiet.some(([q0, q1]) => a <= q1 && b >= q0);
   const push = m => {
     m.focus = m.focus ?? m.i;
+    if (/^(wall|yaw|afk|slam)$/.test(m.kind) && inQuiet(m.kind === 'wall' || m.kind === 'slam' ? m.focus : m.i, m.kind === 'wall' || m.kind === 'slam' ? m.focus : m.i2)) return;
     // a loss that leaves you on the cap anyway (a slam that keeps your height, a seam, an unused strafe) isn't a loss
     if (m.kind !== 'grid' && m.kind !== 'pre' && (capHeld(m.focus - 10, m.focus + 25) || recovered(m))) { absorbed++; return; }
     m.zone = zoneOf(m.focus); m.t = T.t[m.focus] - T.t[a0]; m.worth = worth(m.dv, m.focus); out.push(m);
   };
 
   // ---- re-ride a stretch of ramp with other inputs (CS:S CGameMovement air move, as the engine reproduces it)
-  function rideSim(A0, B0, segs) {
+  function rideSim(A0, B0, segs, isCurve) {
     const g = R.opt.gravity || 800, hg = g * dt * 0.5, aa = R.opt.aa || 150, cap = R.opt.cap || 30, maxs = R.opt.maxspeed || 250;
     const seamT = segs.slice(1).map(x => x.a);
     // which key pushes into the ramp: the one pointing against the face's level normal
     const y0 = F.yaw[A0] * Math.PI / 180, rx = Math.sin(y0), ry = -Math.cos(y0), n0 = segs[0];
     const intoRight = rx * -n0.nx + ry * -n0.ny > 0, key = intoRight ? 400 : -400;
     function run(inp) {
-      let x = F.x[A0], y = F.y[A0], z = F.z[A0], vx = F.vx[A0], vy = F.vy[A0], vz = F.vz[A0], off = 0, band = 0;
+      let x = F.x[A0], y = F.y[A0], z = F.z[A0], vx = F.vx[A0], vy = F.vy[A0], vz = F.vz[A0], off = 0, band = 0, rise = 0;
       for (let k = A0 + 1; k <= B0; k++) {
         const { yaw, fm, sm } = inp(k), yr = yaw * Math.PI / 180, fx = Math.cos(yr), fy = Math.sin(yr), sx = Math.sin(yr), sy = -Math.cos(yr);
         vz -= hg;
@@ -1312,17 +1319,24 @@ function coachAnalyse(A) {
         vz -= hg;
         vx = Math.max(-mv, Math.min(mv, vx)); vy = Math.max(-mv, Math.min(mv, vy)); vz = Math.max(-mv, Math.min(mv, vz));
         x += vx * dt; y += vy * dt; z += vz * dt;
-        if (T.kind[k] === K.RAMP) { const nx = T.nx[k], ny = T.ny[k], nz = T.nz[k], sd = nx * (x - F.x[k]) + ny * (y - F.y[k]) + nz * (z - F.z[k]); if (sd < 0) { x -= sd * nx; y -= sd * ny; z -= sd * nz; } }
+        if (T.kind[k] === K.RAMP) { const nx = T.nx[k], ny = T.ny[k], nz = T.nz[k], sd = nx * (x - F.x[k]) + ny * (y - F.y[k]) + nz * (z - F.z[k]); if (sd < 0) { x -= sd * nx; y -= sd * ny; z -= sd * nz; } if (vz > 0) rise += vz * dt; }
       }
       // it has to leave the ramp the way you did, or the next ramp is gone
       const dh = Math.abs(wrapD(Math.atan2(vy, vx) * 180 / Math.PI - hd(B0))), dp = Math.hypot(x - F.x[B0], y - F.y[B0]);
-      return { v: Math.hypot(vx, vy, vz), ok: dh <= 4 && dp <= 96 };
+      return { v: Math.hypot(vx, vy, vz), ok: dh <= 4 && dp <= 96, rise };
     }
     const mine = run(k => ({ yaw: F.yaw[k], fm: F.fm[k - 1], sm: F.sm[k - 1] }));
     if (!mine || Math.abs(mine.v - T.spd3[B0]) > Math.max(15, T.spd3[B0] * 0.02)) return null;   // the model doesn't match this ride: say nothing
-    let best = null;
-    const consider = (res, c) => { if (res && res.ok && (!best || res.v > best.v + 0.5)) best = Object.assign({ v: res.v }, c); };
-    for (let rate = -45; rate <= 45; rate += 2.5) for (const taps of ['none', 'opp', 'release']) {
+    // on a curve you don't want to climb the ramp at all: prefer inputs that stay level (≤ 8 u of climbing), then speed
+    let best = null, level = null;
+    const consider = (res, c) => {
+      if (!res || !res.ok) return;
+      const o = Object.assign({ v: res.v, rise: res.rise }, c);
+      if (!best || res.v > best.v + 0.5) best = o;
+      if (res.rise <= 8 && (!level || res.v > level.v + 0.5)) level = o;
+    };
+    const RMAX = isCurve ? 120 : 45;
+    for (let rate = -RMAX; rate <= RMAX; rate += 2.5) for (const taps of ['none', 'opp', 'release']) {
       consider(run(k => {
         let sm = key;
         if (taps === 'opp' && seamT.some(t => k >= t - 3 && k <= t + 1)) sm = -key;
@@ -1346,6 +1360,7 @@ function coachAnalyse(A) {
         }
       }
     }
+    if (isCurve && level) best = level;
     if (!best) return null;
     return { best, mine, key, keyName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
   }
@@ -1406,7 +1421,9 @@ function coachAnalyse(A) {
     // with different inputs, and keep the one that leaves fastest while staying on the ramp and leaving the same way.
     const A0 = Math.max(a0 + 1, segs[0].a + 2), B0 = Math.min(a1, segs[segs.length - 1].b);
     if (B0 - A0 < 10) continue;
-    const ride = rideSim(A0, B0, segs);
+    const curve = seams.reduce((p, x) => p + x.dRide, 0), curving = seams.filter(x => Math.abs(x.dRide) >= 0.5);
+    const isCurve = curving.length >= 2 && curving.every(x => Math.sign(x.dRide) === Math.sign(curve)) && Math.abs(curve) >= 3;
+    const ride = rideSim(A0, B0, segs, isCurve);
     if (!ride) continue;
     const { best, mine, key, keyName, sideName } = ride;
     const gain = best.v - mine.v;
@@ -1426,6 +1443,13 @@ function coachAnalyse(A) {
     if (best.taps === 'opp') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) tap ${keyName === 'A' ? 'D' : 'A'} for 5 ticks (0.075 s) and go straight back to ${keyName}: the short counter-strafe lets the new face take you without clipping`);
     if (best.taps === 'release') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) let go of ${keyName} for 3 ticks so you don’t press into the new face`);
     let turned = 0; for (let i = A0 + 1; i <= B0; i++) turned += T.dyaw[i] || 0;
+    if (isCurve) {
+      // how much you climbed the ramp, and the turn rate the curve itself asks for
+      let climbed = 0; for (let i = A0 + 1; i <= B0; i++) if (T.kind[i] === K.RAMP && F.vz[i] > 0) climbed += F.vz[i] * dt;
+      const span = Math.max(dt, (curving[curving.length - 1].r1.a - curving[0].r0.b) * dt), geom = Math.abs(curve) / span, side = curve > 0 ? 'left' : 'right';
+      tips.unshift(`This ramp curves ${Math.abs(curve).toFixed(0)}° ${side} over ${span.toFixed(2)} s, about ${f0(geom)}°/s. ${best.rise <= 8 ? `The level line is +${best.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(best.rate))} with ${keyName} held: it climbs ${f0(best.rise)} u` : `No steady turn stays fully level here; the best climbs ${f0(best.rise)} u`}, you climbed ${f0(climbed)} u up the ramp (turning ${Math.abs(turned).toFixed(0)}° in ${((B0 - A0) * dt).toFixed(2)} s, ≈${f0(Math.abs(turned) / ((B0 - A0) * dt))}°/s)`);
+      if (tech && !/rampstrafe/.test(tech)) tech = 'level yaw through the curve';
+    }
     tips.push(`You turned ${Math.abs(turned).toFixed(0)}° ${turned >= 0 ? 'left' : 'right'} over the ride${rTxt ? ` (the suggestion turns ${Math.abs(r * (B0 - A0) * dt).toFixed(0)}° ${r > 0 ? 'left' : 'right'})` : ''}: simulated on the faces you rode, your inputs leave at ${f0(mine.v)} u/s (real ${f0(T.spd3[B0])}), this leaves at ${f0(best.v)}`);
     target = rTxt ? { yaw: Math.abs(r), dir: Math.sign(r) } : { ramp: segs[1] };
     for (const x of headOn.slice(0, 1)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
@@ -1814,7 +1838,7 @@ V.replay = () => {
   #cine-title{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%) scale(.96);text-align:center;opacity:0;transition:opacity .5s,transform .8s;z-index:4;pointer-events:none;text-shadow:0 2px 12px #000}
   #cine-title.on{opacity:1;transform:translate(-50%,-50%) scale(1)}#cine-title .ct-n{color:#bbb;font:11px Verdana;letter-spacing:2px;text-transform:uppercase;margin-bottom:8px}
   .ct-h{font:bold 28px Arial;color:#fff;margin-top:8px}.ctag{display:inline-block;border:1px solid;padding:1px 7px;border-radius:2px;font:bold 10px Verdana;letter-spacing:1px;text-transform:uppercase;background:#000a}
-  #cine-card{position:absolute;right:2%;top:12%;width:min(370px,44%);max-height:74%;overflow:auto;background:linear-gradient(160deg,#0b1626ee,#05080fee);border:1px solid #1f3b5b;border-left:3px solid #ffb100;padding:12px 14px;color:#ddd;font-size:12px;line-height:1.5;opacity:0;transform:translateX(16px);transition:opacity .45s,transform .45s;z-index:4;pointer-events:none}
+  #cine-card{position:absolute;right:2%;top:12%;width:min(370px,44%);max-height:74%;overflow:auto;background:linear-gradient(160deg,#0b1626ee,#05080fee);border:1px solid #1f3b5b;border-left:3px solid #ffb100;padding:12px 14px;color:#ddd;font-size:12px;line-height:1.5;opacity:0;transform:translateX(16px);transition:opacity .45s,transform .45s;z-index:4;pointer-events:none;overscroll-behavior:contain}#cine-card.on{pointer-events:auto}
   #cine-card.on{opacity:1;transform:none}.cc-h{font:bold 16px Arial;color:#fff;margin:6px 0 4px}.cc-b{color:#c4cfdc}.cc-try{margin-top:8px;color:#ffb100;font:bold 10px Verdana;letter-spacing:1px;text-transform:uppercase}
   #cine-card ul{margin:4px 0 0;padding-left:18px}#cine-card li{margin:3px 0}.cc-v{display:flex;gap:10px;margin-top:8px;font:bold 12px Arial}.cc-v span:first-child{color:#2bdd66}.cc-v span+span{color:#9fb3c8}
   #cine-meter{position:absolute;left:3%;bottom:12%;z-index:4;min-width:200px;color:#fff;text-shadow:0 1px 3px #000;pointer-events:none}.cm-l{font:10px Verdana;color:#aaa;text-transform:uppercase;letter-spacing:1px}.cm-v{font:bold 26px Arial}
