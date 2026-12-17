@@ -221,7 +221,7 @@ async function updateMeta(file, entry) {
 const summaryStale = e => !e || !e.s || (e.s.v || 1) < KSF.SUMMARY_VERSION;
 async function uploadRun(run) {
   try { const j = await uploadBytes(run.name, run.buf, logEntry(run)); dataChanged(); return j; }
-  catch (e) { DB.put('recs', run.name, run.buf).then(() => LOCALREC.add(run.name)).catch(() => { }); flash('Upload failed: ' + e.message + ' (kept in this browser)', true); throw e; }
+  catch (e) { DB.put('recs', run.name, run.buf).then(() => LOCALREC.add(run.name)).catch(() => { }); const signIn = /^Sign in/.test(e.message); flash(signIn ? e.message : 'Upload failed: ' + e.message + ' (kept in this browser)', !signIn); throw e; }
 }
 async function fetchRec(file) {
   const have = S.runs.find(x => x.name === file); if (have) return have.buf;
@@ -629,7 +629,7 @@ function readHash() {
   if (parts[0] === 'signin' && parts[1]) { const me = acceptSignIn(parts.slice(1).join('/')); history.replaceState(null, '', location.pathname + location.search + (me ? '#player/' + enc(me.pid) : '#home')); renderAcct(); return readHash(); }
   if (parts[0] === 'signin-failed') { flash('Steam sign-in didn’t complete' + (parts[1] && parts[1] !== 'cancelled' ? ': ' + parts[1] : ''), true); history.replaceState(null, '', location.pathname + location.search + '#home'); return readHash(); }
   if (parts[0] === 'about' || parts[0] === 'privacy') { S.page = { k: parts[0] }; return; }
-  if (parts[0] === 'me') { if (ME) { history.replaceState(null, '', '#player/' + enc(ME.pid)); S.page = { k: 'player', pid: ME.pid }; } else S.page = { k: 'home' }; return; }
+  if (parts[0] === 'me') { if (ME) { history.replaceState(null, '', '#player/' + enc(ME.pid)); S.page = { k: 'player', pid: ME.pid }; } else { if (API) flash('Sign in through Steam (top right) to open your profile'); history.replaceState(null, '', location.pathname + location.search + '#home'); S.page = { k: 'home' }; } return; }
   if (parts[0] === 'map' && parts[1]) { S.page = { k: 'map', map: parts[1], pid: normPid(parts[2]) || null }; return; }
   if (parts[0] === 'player' && parts[1]) { S.page = { k: 'player', pid: normPid(parts[1]) }; return; }
   if (parts[0] === 'players') { S.page = { k: 'players', board: parts[1], type: parts[2] }; return; }
@@ -819,8 +819,8 @@ function renderAll() {
   $('#rep').style.display = S.page ? 'none' : '';
   if (S.page) {
     let html = '';
-    try { html = (PAGES[S.page.k] || PAGES.notfound)(S.page); } catch (err) { console.error(err); html = panel('Error', '', esc(err.stack || err.message)); }
-    $('#filters').innerHTML = ''; el.innerHTML = html; flushMounts(); return;
+    try { html = (PAGES[S.page.k] || PAGES.notfound)(S.page); } catch (err) { console.error(err); html = errPanel(err); }
+    $('#filters').innerHTML = ''; el.innerHTML = html; flushMounts(); setDocTitle(); return;
   }
   if (!S.A) { S.page = { k: 'home' }; history.replaceState(null, '', location.pathname + location.search + '#home'); return renderAll(); }
   renderChrome();
@@ -833,9 +833,23 @@ function renderAll() {
     else if (S.view === 'events') html = V.events();
     else if (S.view === 'queries') html = V.format();
     else html = (V[S.type] || V.summary)();
-  } catch (err) { console.error(err); html = panel('Error', '', esc(err.stack || err.message)); }
+  } catch (err) { console.error(err); html = errPanel(err); }
   $('#filters').innerHTML = filterRow();
-  el.innerHTML = html; flushMounts();
+  el.innerHTML = html; flushMounts(); setDocTitle();
+}
+const errPanel = err => panel('Error', 'something went wrong showing this page', `<div style="margin-bottom:6px">Reload to try again. If it keeps happening, please <a href="https://github.com/etuckerman/KSFlogs/issues" target="_blank" rel="noopener">report it</a> with the details below.</div><pre style="white-space:pre-wrap;color:#999;font-size:11px;margin:0">${esc(err && (err.stack || err.message) || err)}</pre>`);
+// browser tab / history title for the current page
+const BASE_TITLE = document.title;
+function setDocTitle() {
+  const pg = S.page, L = { players: 'Rankings', maps: 'Maps', library: 'Logs', uploads: 'Upload logs', about: 'About', privacy: 'Privacy', notfound: 'Page not found' };
+  let t = '';
+  try {
+    if (!pg) t = S.A ? `${S.A.meta.player} on ${S.A.map ? S.A.map.name : 'an unknown map'}` : '';
+    else if (pg.k === 'map') { const m = MAPS.get(pg.map) || MAPS.get(String(pg.map).toLowerCase()); t = m ? (pg.pid ? pidName(pg.pid) + ' on ' : '') + m.name : 'Map not found'; }
+    else if (pg.k === 'player') t = pidName(pg.pid);
+    else t = L[pg.k] || '';
+  } catch (e) { t = ''; }
+  document.title = t ? t + ' · KSFlogs' : BASE_TITLE;
 }
 let hashRead = false; function readHashOnce() { if (!hashRead) { hashRead = true; readHash(); } }
 function filterRow() {
@@ -2707,7 +2721,7 @@ PAGES.library = () => {
   const pager = pages > 1 ? `<div class="frow"><span class="btn${page ? '' : ' off'}" data-lgp="${page - 1}">‹ Newer</span><span style="color:#aaa">Page ${page + 1} of ${pages}</span><span class="btn${page < pages - 1 ? '' : ' off'}" data-lgp="${page + 1}">Older ›</span></div>` : '';
   return `<div class="chead"><div><div class="big">Logs</div><div class="sub">Every log on KSFlogs, newest first · click a name for the full report</div></div></div>` +
     panel('All logs', '', `<div class="frow" style="padding-top:0"><input id="lgq" placeholder="Filter by player or map" value="${esc(f.q)}" style="background:#111;border:1px solid #333;color:#fff;padding:5px 8px;width:240px" aria-label="Filter logs by player or map">${pills('lg', 'kind', [['all', 'All'], ['full', 'Full reports'], ['snapshot', 'ksf.surf snapshot'], ['flagged', 'Flagged']])}<span style="color:#888">${rows.length.toLocaleString()} logs</span></div>${pager}
-      <div class="scroll"><table><thead><tr><th>When</th><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">Skill</th><th class="r">Sync</th><th>Log</th></tr></thead><tbody>${shown.map(r => { const lp = logParse(r); return `<tr${rowFlagCls(r)}><td style="color:#999;white-space:nowrap">${shortDate(recDate(r.file))}</td><td>${logNameLink(r, QCOL(lp.time.p))}${flagIcon(r)}${r.unv ? ' <span style="color:#ffb100;font-size:10px">unverified</span>' : ''}</td><td>${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip, lp.time.n)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td class="r">${metricCell(r, 'sync')}</td><td>${reportCell(r)}</td></tr>`; }).join('')}</tbody></table></div>${pager}`) +
+      <div class="scroll"><table><thead><tr><th>When</th><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">Skill</th><th class="r">Sync</th><th>Log</th></tr></thead><tbody>${shown.map(r => { const lp = logParse(r); return `<tr${rowFlagCls(r)}><td style="color:#999;white-space:nowrap">${shortDate(recDate(r.file))}</td><td>${logNameLink(r, QCOL(lp.time.p))}${flagIcon(r)}${r.unv ? ' <span style="color:#ffb100;font-size:10px">unverified</span>' : ''}</td><td>${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${logFlag(r) ? '<span style="color:#666">—</span>' : parseCell(lp.time.p, lp.time.tip, lp.time.n)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td class="r">${metricCell(r, 'sync')}</td><td>${reportCell(r)}</td></tr>`; }).join('') || `<tr><td colspan=8 style="color:#888">${HOSTED_READY ? 'No logs match this filter.' : 'Loading logs…'}</td></tr>`}</tbody></table></div>${pager}`) +
     mount('m-lg', () => {
       const i = $('#lgq'); let t = 0; i.oninput = () => { clearTimeout(t); t = setTimeout(() => { S.lg.q = i.value; S.lg.page = 0; renderAll(); const j = $('#lgq'); j.focus(); j.setSelectionRange(j.value.length, j.value.length); }, 250); };
       document.querySelectorAll('[data-lgp]').forEach(b => b.onclick = () => { if (b.classList.contains('off')) return; S.lg.page = +b.dataset.lgp; renderAll(); scrollTo(0, 0); });
@@ -2762,13 +2776,13 @@ const recDate = f => { const m = /_(\d{9,11})\.rec$/.exec(f || ''); return m ? +
 const ago = t => { if (!t) return ''; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? Math.floor(d) + ' days ago' : d < 365 ? pl(Math.floor(d / 30.4), 'month') : pl(Math.floor(d / 365), 'year'); };
 const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's') + ' ago';
 const shortDate = t => t ? new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' }) : '';
-function logRow(r) { const lp = logParse(r); return `<tr><td class="ell">${logNameLink(r, QCOL(lp.time.p))}</td><td class="ell">${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${parseCell(lp.time.p, lp.time.tip, lp.time.n)}</td><td class="r" style="color:#888;white-space:nowrap" title="${esc(shortDate(recDate(r.file)))}">${agoShort(recDate(r.file))}</td></tr>`; }
+function logRow(r) { const lp = logParse(r); return `<tr${rowFlagCls(r)}><td class="ell">${logNameLink(r, QCOL(lp.time.p))}${flagIcon(r)}</td><td class="ell">${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${logFlag(r) ? '<span style="color:#666">—</span>' : parseCell(lp.time.p, lp.time.tip, lp.time.n)}</td><td class="r" style="color:#888;white-space:nowrap" title="${esc(shortDate(recDate(r.file)))}">${agoShort(recDate(r.file))}</td></tr>`; }
 const agoShort = t => { if (!t) return ''; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? 'today' : d < 30 ? Math.floor(d) + 'd ago' : d < 365 ? Math.floor(d / 30.4) + 'mo ago' : Math.floor(d / 365) + 'y ago'; };
 const logTable = rows => `<table class="ltab"><colgroup><col style="width:27%"><col style="width:35%"><col style="width:14%"><col style="width:10%"><col style="width:14%"></colgroup><thead><tr><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">When</th></tr></thead><tbody>${rows.map(logRow).join('')}</tbody></table>`;
 PAGES.home = () => {
   const runs = allRefRuns();
   const latest = runs.slice().sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);
-  const wrs = runs.filter(r => logParse(r).time.rank === 1).sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);
+  const wrs = runs.filter(r => !r.unv && !logFlag(r) && logParse(r).time.rank === 1).sort((x, y) => recDate(y.file) - recDate(x.file)).slice(0, 10);
   const zone = (type, title, icon) => { const list = playerStats(type); return `<div class="hzone"><div class="hzh"><div class="hzi" style="background:${icon}">${type === 'linear' ? 'L' : 'S'}</div><b>${title}</b><span class="sp"></span><a href="#maps" data-set2="mf.type=${type}">All Maps</a><a href="#players/perf/${type}">Rankings</a></div><div class="hgrid">${BOARDS.filter(B => B.home !== false).map(B => card(B, list, type)).join('')}</div></div>`; };
   return `<style>.hwrap{max-width:1180px;margin:14px auto 0}.ltab{table-layout:fixed;width:100%}.ltab td,.ltab th{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ltab .mlink{max-width:100%;overflow:hidden}.hzone{border:1px solid #2a2a2a;background:#0a0a0a;margin-bottom:16px}
     .hzh{display:flex;align-items:center;gap:12px;background:linear-gradient(#1a1a1a,#0f0f0f);border-bottom:1px solid #2a2a2a;padding:0 10px 0 0;height:30px;font-size:15px}.hzh .sp{flex:1}.hzh a{font-size:11px;color:#fff;font-weight:bold}
@@ -2814,7 +2828,7 @@ function acceptSignIn(tok) {
 function signOut() { ME = null; try { localStorage.removeItem(ACCT_KEY); } catch (e) { /* ignore */ } renderAcct(); renderAll(); flash('Signed out'); }
 async function checkSession() {
   if (!ME || !API) return;
-  try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + ME.tok } }); if (r.status === 401) { ME = null; localStorage.removeItem(ACCT_KEY); renderAcct(); renderAll(); } }
+  try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + ME.tok } }); if (r.status === 401) { ME = null; try { localStorage.removeItem(ACCT_KEY); } catch (e) { /* ignore */ } renderAcct(); renderAll(); flash('Your Steam sign-in expired. Sign in again to upload logs.', true); } }
   catch (e) { /* offline: keep the session */ }
 }
 const STEAM_ICON = '<svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#fff"/><circle cx="20.5" cy="11.5" r="4.2" fill="none" stroke="#171a21" stroke-width="2"/><circle cx="20.5" cy="11.5" r="1.8" fill="#171a21"/><circle cx="11" cy="21" r="3.2" fill="none" stroke="#171a21" stroke-width="2"/><path d="M2 17l8 3.4M13.5 19.5l5-5.5" stroke="#171a21" stroke-width="2.2"/></svg>';

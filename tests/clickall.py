@@ -170,6 +170,7 @@ async def main():
         # any-case map names, and #maps clears the tier filter
         await pg.goto(BASE+'index.html#map/SURF_MESA_FIXED'); await pg.wait_for_timeout(900)
         if await pg.evaluate("document.querySelectorAll('.mbt tbody tr').length")<3: problems.append(('uppercase map route',''))
+        if await pg.evaluate("document.title")!='surf_mesa_fixed · KSFlogs': problems.append(('doc title',await pg.evaluate("document.title")))
         await pg.goto(BASE+'index.html#maps/t3'); await pg.wait_for_timeout(500); await pg.goto(BASE+'index.html#maps'); await pg.wait_for_timeout(500)
         if 'Tier 3' in await pg.evaluate("document.querySelector('#content .big').innerText"): problems.append(('#maps kept tier filter',''))
         # report links are real addresses (ctrl/middle-click work)
