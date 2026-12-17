@@ -310,8 +310,21 @@ function timeParse(map, t, rank, self) {
     const cut = k0 ? lb[k0 - 1] + eps : -Infinity;
     const below = mapBests(map.name).filter(([pid, x]) => pid !== selfPid && x > cut).map(([, x]) => x);
     sample = below.length;
+    // two estimates: where the time falls among logged players below the top 20, and where the top 20's own curve
+    // (rank grows as a power of the gap to the WR) says it lands; with few logged players the curve counts for more
+    const wr = map.wr > 0 ? map.wr : lb[0];
+    let fit = NaN;
+    const pts = lb.map((x, i) => [Math.log(x - wr), Math.log(i + 1)]).filter(([gx], i) => i > 0 && isFinite(gx));
+    if (pts.length >= 4 && t - wr > 0) {
+      const mx = mean(pts.map(q => q[0])), my = mean(pts.map(q => q[1]));
+      const b = pts.reduce((a, q) => a + (q[0] - mx) * (q[1] - my), 0) / pts.reduce((a, q) => a + (q[0] - mx) ** 2, 0);
+      if (b > 0) fit = Math.exp(my + b * (Math.log(t - wr) - mx));
+    }
+    const fromLogs = sample ? k0 + 1 + below.filter(x => x < t - eps).length / sample * (N - k0 - 1) : NaN;
+    const w = Math.min(1, sample / FEW);
+    const raw = isFinite(fit) && isFinite(fromLogs) ? w * fromLogs + (1 - w) * fit : isFinite(fit) ? fit : fromLogs;
     if (N <= k0 + 1) est = k0 + 1;
-    else if (sample) est = Math.min(N, k0 + 1 + Math.round(below.filter(x => x < t - eps).length / sample * (N - k0 - 1)));
+    else if (isFinite(raw)) est = Math.min(N, Math.max(k0 + 1, Math.round(raw)));
     else { est = k0 + 1; upper = true; }
   }
   const place = rank || est, p = place === 1 ? 100 : N > 1 ? 100 * (N - place) / (N - 1) : 100;
@@ -322,7 +335,7 @@ function timeParse(map, t, rank, self) {
   const topPct = 100 * place / N, topTxt = topPct < 1 ? topPct.toFixed(2) : topPct.toFixed(1);
   const how = rank ? `Leaderboard rank <b>#${rank}</b> of ${N.toLocaleString()} players who have completed ${esc(map.name)} (top ${topTxt}%)`
     : upper ? `Outside the top ${k0} of ${N.toLocaleString()} players. No logged players below the top ${k0} yet, so this is the best it could be`
-    : `Estimated rank <b>≈#${est.toLocaleString()}</b> of ${N.toLocaleString()} players (top ${topTxt}%). Below the top ${k0} the place is estimated from the best times of ${sample} logged player${sample === 1 ? '' : 's'}`;
+    : `Estimated rank <b>≈#${est.toLocaleString()}</b> of ${N.toLocaleString()} players (top ${topTxt}%). Below the top ${k0} the place is estimated from the shape of the top ${k0} times and the best times of ${sample} logged player${sample === 1 ? '' : 's'} below them`;
   const tip = ptip('Time Performance Comparison', p, map.name + ' leaderboard', N, `${how} · WR ${tfmt(map.wr || (lb[0] ?? NaN))}` + (isFinite(logP) ? `<br>Faster than ${Math.floor(logP)}% of the ${others.length.toLocaleString()} other logged runs` : ''), 'players');
   // n: how much the parse rests on – the full leaderboard when the place is exact, the logged sample when it is estimated
   return { p, rank, est, upper, rankTxt, note, tip, comp: N, n: rank || N <= k0 + 1 ? N : sample, logP, logN: others.length };
@@ -818,7 +831,7 @@ V.summary = () => {
       { h: 'Parse', r: 1, f: r => parseCell(r.pz.p, r.pz.n !== undefined ? zoneTip(r.pz, r.z.name) : ''), v: r => r.pz.p }, { h: 'Time', r: 1, f: r => tfmt(r.time), v: r => r.time },
       { h: 'Best', r: 1, f: r => isFinite(r.pz.best) ? `<span${tipAttr(r.pz.bestBy ? 'Held by ' + esc(r.pz.bestBy.player) : '')}>${tfmt(r.pz.best * .015)}</span>` : '—', v: r => r.pz.best },
       { h: 'Entry u/s', r: 1, f: r => f0(r.v0), v: r => r.v0 }, { h: 'Exit u/s', r: 1, f: r => f0(r.v1), v: r => r.v1 },
-      { h: 'Sync', r: 1, f: r => pc(r.sync), v: r => r.sync }, { h: 'Accuracy', r: 1, f: r => pc(r.accuracy), v: r => r.accuracy }, { h: 'Losses', r: 1, f: r => r.losses.length, v: r => r.losses.length }
+      { h: 'Sync', r: 1, f: r => pc(r.sync), v: r => r.sync }, { h: 'Angle %', r: 1, f: r => pc(r.accuracy), v: r => r.accuracy }, { h: 'Losses', r: 1, f: r => r.losses.length, v: r => r.losses.length }
     ], r => { S.seg = R.segments.findIndex(x => x.a === r.z.a && x.b === r.z.b); S.range = null; renderAll(); });
     const bigLoss = s.losses.slice().sort((p, q2) => (q2.v0 - q2.v1) - (p.v0 - p.v1)).slice(0, 8);
     sortable($('#t-d'), bigLoss, [{ h: 'Name', f: r => `${ic('▼', '#5a1c1c')}<span class="ab">${esc(r.kind)}</span>`, v: () => 0 }, { h: 'Time', r: 1, f: r => mmss(relT(r.i)) + '.' + String(Math.floor((relT(r.i) % 1) * 1000)).padStart(3, '0'), v: r => r.i }, { h: 'Speed', r: 1, f: r => f0(r.v0) + ' → ' + f0(r.v1), v: r => r.v1 }, { h: 'Δ', r: 1, f: r => `<span class="${r.v1 < r.v0 ? 'neg' : 'pos'}">${sgn(r.v1 - r.v0, f0)}</span>`, v: r => r.v1 - r.v0 }], r => { S.cursor = r.i; setMode('replay'); });
@@ -866,7 +879,7 @@ V.strafes = () => {
       { h: 'Speed', r: 1, f: r => f0(r.v0) + ' → ' + f0(r.v1), v: r => r.v1 }, { h: 'Δ', r: 1, f: r => `<span class="${r.gain < 0 ? 'neg' : 'pos'}">${sgn(r.gain)}</span>`, v: r => r.gain },
       { h: 'Gain / best', r: 1, f: r => `${sgn(r.gainV, f2)} / ${f2(r.optV)}`, v: r => r.gainV },
       { h: 'Eff.', r: 1, f: r => `<span style="color:${QCOL(r.eff * 100)}">${isFinite(r.eff) && r.eff < -1 ? '&lt;−100%' : pc(r.eff)}</span>`, v: r => r.eff },
-      { h: 'Sync', r: 1, f: r => pc(r.sync), v: r => r.sync }, { h: 'Accuracy', r: 1, f: r => pc(r.accuracy), v: r => r.accuracy },
+      { h: 'Sync', r: 1, f: r => pc(r.sync), v: r => r.sync }, { h: 'Angle %', r: 1, f: r => pc(r.accuracy), v: r => r.accuracy },
       { h: 'Angle err', r: 1, f: r => f2(r.angDev) + '°', v: r => r.angDev }, { h: 'Yaw spd', r: 1, f: r => pc(r.yawRatio), v: r => r.yawRatio },
       { h: 'Turn', r: 1, f: r => f1(Math.abs(r.turn)) + '°', v: r => Math.abs(r.turn) }, { h: 'Mouse', r: 1, f: r => f0(r.mouse), v: r => r.mouse }, { h: 'On ramp', r: 1, f: r => pc(r.rampPct), v: r => r.rampPct }
     ], r => setRange(Math.max(0, r.a - 10), Math.min(R.rec.n - 1, r.b + 10))));
