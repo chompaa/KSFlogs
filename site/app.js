@@ -1530,6 +1530,15 @@ function initReplay() {
     fallback.forEach(o => scene.add(o));
   }
   let mapMesh = null, texMats = null, flatMat = null;
+  // keep cameras out of the walls: pull the camera in front of the first map surface between the player and it
+  const ray = new THREE.Raycaster(), _d = new THREE.Vector3();
+  function unblock(from, to) {
+    if (!mapMesh || !mapMesh.visible) return to;
+    _d.subVectors(to, from); const len = _d.length(); if (len < 1) return to;
+    ray.set(from, _d.multiplyScalar(1 / len)); ray.far = len;
+    const hit = ray.intersectObject(mapMesh, false)[0];
+    return hit ? from.clone().add(_d.multiplyScalar(Math.max(8, hit.distance - 24))) : to;
+  }
   const mapMsg = () => {
     const el = $('#rv-msg'); if (!el) return;
     if (mapMesh) el.textContent = `${S.mapGeo.name}: ${Math.round(S.mapGeo.tris).toLocaleString()} triangles${MAPVIEW.tex ? ` · ${S.mapGeo.tex.length ? S.mapGeo.tex.length + ' textures from the map, other surfaces in their average colour' : 'surfaces in their average texture colour (this map ships no textures of its own)'}` : ' · teal = surfable ramps'}`;
@@ -1611,8 +1620,8 @@ function initReplay() {
       $('#cine-meter').innerHTML = live && RV.cine.phase === 'play' ? cineMeter(m, i) : '';
     }
     else if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
-    else if (RV.cam === 'chase') { cam.fov = 75; const back = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)); cam.position.copy(eye).add(back.multiplyScalar(-260)).add(new THREE.Vector3(0, 90, 0)); cam.lookAt(eye.clone().add(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(300))); }
-    else if (RV.cam === 'orbit') { cam.fov = 60; const ob = RV.orbit; cam.position.set(o.x + ob.dist * Math.cos(ob.pitch) * Math.cos(ob.yaw), o.y + ob.dist * Math.sin(ob.pitch), o.z + ob.dist * Math.cos(ob.pitch) * Math.sin(ob.yaw)); cam.lookAt(o); }
+    else if (RV.cam === 'chase') { cam.fov = 75; const back = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)); cam.position.copy(unblock(eye, eye.clone().add(back.multiplyScalar(-260)).add(new THREE.Vector3(0, 90, 0)))); cam.lookAt(eye.clone().add(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(300))); }
+    else if (RV.cam === 'orbit') { cam.fov = 60; const ob = RV.orbit; cam.position.copy(unblock(eye, new THREE.Vector3(o.x + ob.dist * Math.cos(ob.pitch) * Math.cos(ob.yaw), o.y + ob.dist * Math.sin(ob.pitch), o.z + ob.dist * Math.cos(ob.pitch) * Math.sin(ob.yaw)))); cam.lookAt(o); }
     else { cam.fov = 60; cam.position.set(o.x, o.y + RV.orbit.dist * 4, o.z + 1); cam.lookAt(o); }
     cam.updateProjectionMatrix(); renderer.render(scene, cam);
     for (const G of GH) { const sp = G.mesh.position.clone().add(new THREE.Vector3(0, 50, 0)).project(cam), w = renderer.domElement.clientWidth, hgt = renderer.domElement.clientHeight; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
@@ -1674,7 +1683,7 @@ function initReplay() {
     else if (m.kind === 'grid') { a = v + Math.PI + 0.3 * Math.sin(cine.clock * 0.2); dist = 260; h = 520 - 80 * slow; }   // high and behind: shows the heading against the grid
     else { a = v + Math.PI * 0.82 + 0.5 * Math.sin(cine.clock * 0.2); dist = 390 - 120 * slow; h = 130 + 40 * slow; }
     const fr = cine.t - i, px = lerpA(F.x, i, fr), py = lerpA(F.y, i, fr), pz = lerpA(F.z, i, fr);
-    const target = V3(px + Math.cos(a) * dist, py + Math.sin(a) * dist, pz + h);
+    const target = unblock(V3(px, py, pz + 48), V3(px + Math.cos(a) * dist, py + Math.sin(a) * dist, pz + h));
     if (!camPos || cine.cut) { camPos = target.clone(); cine.cut = false; } else camPos.lerp(target, 1 - Math.exp(-(cine.ms || 16) / 220));
     cam.fov = 62; cam.position.copy(camPos);
     cam.lookAt(V3(px + lerpA(F.vx, i, fr) * 0.06, py + lerpA(F.vy, i, fr) * 0.06, pz + 40));
