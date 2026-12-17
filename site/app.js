@@ -1756,8 +1756,34 @@ const openLink = (r, to, label, cls) => `<a href="#" class="${cls || ''}" data-o
 function reportCell(r) {
   if (hasRec(r)) return openLink(r, 'tables', 'Report') + ' · ' + openLink(r, 'replay', '▶ Replay');
   if (r.local) return `<span style="color:#777"${tipAttr('Upload this .rec again to reopen its full report')}>uploaded</span>`;
-  return `<a href="${ksfReplay(r)}" target="_blank" rel="noopener" style="color:#888"${tipAttr('This run comes from the ksf.surf records snapshot. Its replay isn’t on KSFlogs yet, so it opens on ksf.surf.')}>on ksf.surf ↗</a>`;
+  return (API ? `<span class="getrec" data-getrec="${esc(r.file)}"${tipAttr('Fetch this run’s replay from ksf.surf and add it to KSFlogs, with its full report and 3D replay. Needs a Steam sign-in.')}>▶ Get replay</span> · ` : '') +
+    `<a href="${ksfReplay(r)}" target="_blank" rel="noopener" style="color:#888"${tipAttr('This run comes from the ksf.surf records snapshot. Opens its replay on ksf.surf.')}>on ksf.surf ↗</a>`;
 }
+// Fetch a top time's replay from ksf.surf (through our API, which caches it), analyse it here, then have the API store it.
+// The API downloads the bytes from ksf.surf itself, so the stored replay is the genuine one.
+const GETTING = new Set();
+async function requestLog(file) {
+  if (GETTING.has(file)) return;
+  if (!ME && !adminToken()) { flash('Sign in through Steam (top right) to add ksf.surf replays to KSFlogs', true); return; }
+  const r0 = allRefRuns().find(r => r.file === file) || {};
+  GETTING.add(file); flash('Fetching the replay from ksf.surf…');
+  try {
+    const res = await fetch(`${API}/api/ksf/${encodeURIComponent(file)}`);
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+    const buf = await res.arrayBuffer(), run = loadRun(buf, file, { map: r0.map, player: r0.player });
+    if (!run.map) throw new Error('Unknown map for this replay');
+    const e = logEntry(run), tok = adminToken() || ME.tok;
+    const up = await fetch(`${API}/api/import/${encodeURIComponent(file)}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ map: e.map, time: e.time, ticks: e.s.ticks, summary: e.s }) });
+    const j = await up.json().catch(() => ({}));
+    if (!up.ok) throw new Error(j.error || 'HTTP ' + up.status);
+    HOSTED.set(file, Object.assign({}, e, { hosted: 1, local: 0, unv: false }));
+    if (!S.runs.some(x => x.name === file)) S.runs.push(run);
+    dataChanged(); flash(`Added ${r0.player || 'the run'} on ${e.map} to KSFlogs`);
+    renderAll();
+  } catch (err) { flash('Couldn’t get that replay: ' + err.message, true); }
+  finally { GETTING.delete(file); }
+}
+document.addEventListener('click', e => { const g = e.target.closest('[data-getrec]'); if (g) { e.preventDefault(); e.stopPropagation(); requestLog(g.dataset.getrec); } }, true);
 function playerRank(r) {
   const arr = mapBests(r.map);
   const others = arr.filter(([pid]) => pid !== r.pid);

@@ -14,6 +14,9 @@
 //                           /api/auth/steam/callback, which checks the answer with Steam and returns to the site with
 //                           #signin/<token>. The token is signed here and holds only the public Steam ID, name and avatar.
 //   GET  /api/me            Authorization: Bearer <token> → the signed-in player
+//   GET  /api/ksf/<file>    the replay from ksf.surf's API (relay, cached for a day so ksf.surf sees one request per file)
+//   POST /api/import/<file> JSON {map,time,ticks,summary}; admin or Steam session. Stores a ksf.surf replay as a log: the
+//                           bytes are fetched from ksf.surf here (so they're genuine), the summary comes from the site's engine
 const NAME = /^replay_css_(\d+)_(\d+)_(\d+)_(\d+)\.rec$/;
 const SNAP = 'index/logs-v1.json', CHECK_MS = 60_000, REBUILD_MS = 5 * 60_000, UPLOADS_PER_DAY = 300;
 const isAdmin = (req, env) => !!env.ADMIN_TOKEN && req.headers.get('Authorization') === 'Bearer ' + env.ADMIN_TOKEN;
@@ -228,6 +231,47 @@ async function me(req, env) {
   return p ? json(req, env, { sid: p.sid, name: p.name, avatar: p.avatar, exp: p.exp }) : json(req, env, { error: 'Not signed in' }, 401);
 }
 
+// ---------------------------------------------------------------- replays straight from ksf.surf
+const KSF_REPLAY = file => `https://ksf.surf/api/replays/${encodeURIComponent(file)}?game=66t`;
+async function ksfBytes(file) {
+  const r = await fetch(KSF_REPLAY(file), { headers: { 'User-Agent': 'KSFlogs (https://etuckerman.github.io/KSFlogs/)' }, cf: { cacheTtl: 86400, cacheEverything: true } });
+  if (!r.ok) return { error: r.status === 404 ? 'ksf.surf has no replay for this run' : `ksf.surf answered HTTP ${r.status}`, status: r.status === 404 ? 404 : 502 };
+  const u8 = new Uint8Array(await r.arrayBuffer()), chk = checkRec(u8);
+  if (typeof chk === 'string') return { error: 'ksf.surf sent something that isn’t a replay (' + chk + ')', status: 502 };
+  return { u8, chk };
+}
+async function ksfRelay(req, env, file) {
+  if (!NAME.test(file)) return json(req, env, { error: 'Bad filename' }, 400);
+  const got = await ksfBytes(file); if (got.error) return json(req, env, { error: got.error }, got.status);
+  return new Response(got.u8, { headers: cors(req, env, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=86400' }) });
+}
+async function importKsf(req, env, file) {
+  const m = NAME.exec(file); if (!m) return json(req, env, { error: 'Bad filename' }, 400);
+  const admin = isAdmin(req, env);
+  const user = admin ? null : await readToken(env, (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')).catch(() => null);
+  if (!admin && !user) return json(req, env, { error: 'Sign in through Steam to add replays to KSFlogs' }, 401);
+  let meta; try { meta = await req.json(); } catch (e) { return json(req, env, { error: 'Bad JSON' }, 400); }
+  const summary = meta.summary && typeof meta.summary === 'object' ? JSON.stringify(meta.summary) : null;
+  if (!summary || summary.length > 64000) return json(req, env, { error: 'Bad summary' }, 400);
+  const time = +meta.time, ticks = +meta.ticks | 0, map = typeof meta.map === 'string' ? meta.map.slice(0, 64) : null;
+  if (!(time > 0 && time < 36000)) return json(req, env, { error: 'Bad time' }, 400);
+  if (await env.DB.prepare('SELECT 1 AS x FROM logs WHERE file = ?').bind(file).first()) return json(req, env, { status: 'exists' });
+  await ensureKv(env);
+  if (user) {
+    const r = await env.DB.prepare('INSERT INTO kv (k, v) VALUES (?, 1) ON CONFLICT(k) DO UPDATE SET v = v + 1 RETURNING v').bind('up:' + user.sid + ':' + new Date().toISOString().slice(0, 10)).first();
+    if (r && r.v > UPLOADS_PER_DAY) return json(req, env, { error: `Daily limit reached (${UPLOADS_PER_DAY} logs per account per day). Try again tomorrow.` }, 429);
+  }
+  const got = await ksfBytes(file); if (got.error) return json(req, env, { error: got.error }, got.status);
+  const cap = +env.STORAGE_CAP_BYTES || 9.5e9, used = await kvGet(env, 'bytes');
+  if (used + got.u8.length > cap) return json(req, env, { error: 'Storage is full' }, 507);
+  await env.RECS.put('recs/' + file, got.u8, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO logs (file, map_id, zone, player_id, recorded_at, map, time, ticks, version, size, summary, verified, uploaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)')
+      .bind(file, +m[1], +m[2], +m[3], +m[4], map, time, ticks, got.chk.version, got.u8.length, summary, Date.now()),
+    env.DB.prepare("UPDATE kv SET v = v + ? WHERE k = 'bytes'").bind(got.u8.length)]);
+  return json(req, env, { status: 'stored', verified: true }, 201);
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), p = url.pathname;
@@ -237,12 +281,15 @@ export default {
       const ip = req.headers.get('CF-Connecting-IP') || 'unknown', lim = req.method === 'GET' ? env.RL : env.RL_UP;
       if (lim) { const { success } = await lim.limit({ key: ip }); if (!success) return json(req, env, { error: 'Too many requests, slow down a little' }, 429, { 'Retry-After': '30' }); }
     }
+    let m0;
     try {
       if (p === '/api/health') return json(req, env, { ok: true });
       if (p === '/api/usage') { const h = await env.RECS.head(SNAP); return json(req, env, { logs: h ? +h.customMetadata.n || null : null, bytes: await kvGet(env, 'bytes'), cap: +env.STORAGE_CAP_BYTES || 9.5e9 }, 200, { 'Cache-Control': 'public, max-age=60' }); }
       if (p === '/api/auth/steam') return steamLogin(req, env, url);
       if (p === '/api/auth/steam/callback') return await steamCallback(req, env, url);
       if (p === '/api/me') return await me(req, env);
+      if ((m0 = /^\/api\/ksf\/([^/]+)$/.exec(p)) && req.method === 'GET') return await ksfRelay(req, env, decodeURIComponent(m0[1]));
+      if ((m0 = /^\/api\/import\/([^/]+)$/.exec(p)) && req.method === 'POST') return await importKsf(req, env, decodeURIComponent(m0[1]));
       if (p === '/api/logs' && req.method === 'GET') return await list(req, env, url);
       let m;
       if ((m = /^\/api\/logs\/([^/]+)$/.exec(p)) && req.method === 'POST') return await upload(req, env, decodeURIComponent(m[1]));
