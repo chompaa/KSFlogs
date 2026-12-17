@@ -112,6 +112,59 @@
     return { shader: shader.toLowerCase(), k: out };
   }
 
+  // ---------------------------------------------------------------- studio models (.mdl + .vvd + .vtx), LOD 0, rigid
+  function cstr(u8, o) { let s = ''; for (let k = 0; k < 256 && o + k < u8.length; k++) { const c = u8[o + k]; if (!c) break; s += String.fromCharCode(c); } return s; }
+  function readStudio(mdl, vvd, vtx) {
+    const md = new DataView(mdl.buffer, mdl.byteOffset, mdl.byteLength), vd = new DataView(vvd.buffer, vvd.byteOffset, vvd.byteLength), xd = new DataView(vtx.buffer, vtx.byteOffset, vtx.byteLength);
+    if (md.getUint32(0, true) !== 0x54534449 || vd.getUint32(0, true) !== 0x56534449) return null;   // IDST, IDSV
+    const I = (d, o) => d.getInt32(o, true);
+    // vertices of LOD 0 (fixups reorder them when the model has LODs)
+    const nV0 = I(vd, 16), nFix = I(vd, 48), fixAt = I(vd, 52), vAt = I(vd, 56), order = [];
+    if (nFix > 0) { for (let f = 0; f < nFix; f++) { const fo = fixAt + f * 12, src = I(vd, fo + 4), n = I(vd, fo + 8); if (I(vd, fo) >= 0) for (let k = 0; k < n; k++) order.push(src + k); } }
+    else for (let k = 0; k < nV0; k++) order.push(k);
+    const nV = order.length, pos = new Float32Array(nV * 3), nrm = new Float32Array(nV * 3), uv = new Float32Array(nV * 2);
+    order.forEach((src, k) => { const o = vAt + src * 48; for (let c = 0; c < 3; c++) { pos[k * 3 + c] = vd.getFloat32(o + 16 + c * 4, true); nrm[k * 3 + c] = vd.getFloat32(o + 28 + c * 4, true); } uv[k * 2] = vd.getFloat32(o + 40, true); uv[k * 2 + 1] = vd.getFloat32(o + 44, true); });
+    // materials: texture names, the folders to look in, and skin family 0
+    const nTex = I(md, 204), texAt = I(md, 208), nCd = I(md, 212), cdAt = I(md, 216), nRef = I(md, 220), skinAt = I(md, 228);
+    const texNames = []; for (let t = 0; t < nTex; t++) { const o = texAt + t * 64; texNames.push(cstr(mdl, o + I(md, o)).toLowerCase().replace(/\\/g, '/')); }
+    const dirs = []; for (let c = 0; c < nCd; c++) dirs.push(cstr(mdl, I(md, cdAt + c * 4)).toLowerCase().replace(/\\/g, '/'));
+    const skin = r => r < nRef ? md.getInt16(skinAt + r * 2, true) : r;
+    const meshes = [];
+    const nBP = I(md, 232), bpAt = I(md, 236), xBP = I(xd, 32);
+    for (let b = 0; b < Math.min(nBP, I(xd, 28)); b++) {
+      const mbp = bpAt + b * 16, xbp = xBP + b * 8, nM = I(md, mbp + 4);
+      for (let m = 0; m < Math.min(nM, I(xd, xbp)); m++) {
+        const mm = mbp + I(md, mbp + 12) + m * 148, xm = xbp + I(xd, xbp + 4) + m * 8;
+        if (I(xd, xm) < 1) continue;
+        const vStart = I(md, mm + 84) / 48, nMesh = I(md, mm + 72), meshAt = mm + I(md, mm + 76);
+        const lod = xm + I(xd, xm + 4);
+        for (let k = 0; k < Math.min(nMesh, I(xd, lod)); k++) {
+          const me = meshAt + k * 116, xme = lod + I(xd, lod + 4) + k * 9, matRef = I(md, me), vOff = I(md, me + 12);
+          const tri = [];
+          for (let g = 0; g < I(xd, xme); g++) {
+            const sg = xme + I(xd, xme + 4) + g * 25, vtA = sg + I(xd, sg + 4), ixA = sg + I(xd, sg + 12), nS = I(xd, sg + 16), stA = sg + I(xd, sg + 20);
+            const vid = j => vStart + vOff + xd.getUint16(vtA + xd.getUint16(ixA + j * 2, true) * 9 + 4, true);
+            for (let s = 0; s < nS; s++) {
+              const st = stA + s * 27, ni = I(xd, st), io = I(xd, st + 4), fl = vtx[st + 18];
+              if (fl & 2) for (let j = 0; j + 2 < ni; j++) { const a = vid(io + j), b2 = vid(io + j + 1), c = vid(io + j + 2); if (a !== b2 && b2 !== c && a !== c) tri.push(a, b2, c); }
+              else for (let j = 0; j + 2 < ni; j += 3) tri.push(vid(io + j), vid(io + j + 1), vid(io + j + 2));
+            }
+          }
+          const tn = texNames[skin(matRef)] || 'model';
+          if (tri.length && tri.every(v => v < nV)) meshes.push({ tri, names: (dirs.length ? dirs : ['']).map(d => (d + tn).replace(/^\/+/, '')) });
+        }
+      }
+    }
+    return meshes.length ? { pos, nrm, uv, meshes } : null;
+  }
+  // Source QAngle (pitch, yaw, roll) → row-major rotation, model space → world
+  function angleMatrix(a) {
+    const r = Math.PI / 180, sp = Math.sin(a[0] * r), cp = Math.cos(a[0] * r), sy = Math.sin(a[1] * r), cy = Math.cos(a[1] * r), sr = Math.sin(a[2] * r), cr = Math.cos(a[2] * r);
+    return [cp * cy, sr * sp * cy - cr * sy, cr * sp * cy + sr * sy,
+      cp * sy, sr * sp * sy + cr * cy, cr * sp * sy - sr * cy,
+      -sp, sr * cp, cr * cp];
+  }
+
   // ---------------------------------------------------------------- compressed lumps (bspzip -repack): unpack into a plain BSP
   function unpackLumps(u8) {
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), lumps = [];
@@ -135,7 +188,8 @@
 
   // ---------------------------------------------------------------- BSP → model
   async function buildModel(buf, name, onStep) {
-    buf = unpackLumps(new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength));
+    const orig = new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+    buf = unpackLumps(orig);
     const dv = new DataView(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength), u8 = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
     const ident = String.fromCharCode(u8[0], u8[1], u8[2], u8[3]);
     if (ident !== 'VBSP') throw new Error('Not a Source BSP file (missing VBSP header)');
@@ -223,15 +277,78 @@
       }
     }
     if (!faceCount) throw new Error('No visible faces in this BSP');
-    onStep && onStep('textures');
-    // textures shipped in the map's pakfile
+    // the map's own files (custom textures and models)
     let pak = null; try { if (L.pak.len > 22) { const z = zipEntries(u8.subarray(L.pak.ofs, L.pak.ofs + L.pak.len)); pak = { z, by: new Map(z.list.map(e => [e.name.toLowerCase().replace(/\\/g, '/'), e])) }; } } catch (e) { pak = null; }
     const pakText = async p => { const e = pak && pak.by.get(p); return e ? new TextDecoder().decode(await pak.z.data(e)) : null; };
+    const pakBytes = async p => { const e = pak && pak.by.get(p); return e ? await pak.z.data(e) : null; };
+    // ---- models (prop_static and prop_dynamic/physics): many maps build ramps as models to avoid ramp bugs.
+    // Only models shipped inside the map can be drawn; stock CS:S models live in the game's own files.
+    onStep && onStep('models'); const propInfo = { inst: 0, drawn: 0, models: 0, missing: 0 };
+    try {
+      const inst = [];
+      const gl = lump(35);
+      if (gl.len > 4) {
+        const gn = i32(gl.ofs);
+        for (let k = 0; k < gn; k++) {
+          const e = gl.ofs + 4 + k * 16, id = dv.getUint32(e, true), flags = dv.getUint16(e + 4, true), gofs = i32(e + 8), glen = i32(e + 12);
+          if (id !== 0x73707270 || gofs <= 0 || gofs >= orig.length) continue;   // 'sprp'
+          const od = new DataView(orig.buffer, orig.byteOffset, orig.byteLength);
+          let sp = orig.subarray(gofs, gofs + Math.max(glen, 0));
+          if ((flags & 1 || od.getUint32(gofs, true) === 0x414D5A4C) && od.getUint32(gofs, true) === 0x414D5A4C && root.KSFLZMA) sp = root.KSFLZMA.lzmaDecode(orig, gofs + 17, orig.subarray(gofs + 12, gofs + 17), od.getUint32(gofs + 4, true));
+          const sd = new DataView(sp.buffer, sp.byteOffset, sp.byteLength); let o = 0;
+          const nd = sd.getInt32(o, true); o += 4; const names = [];
+          for (let j = 0; j < nd; j++) { let t = ''; for (let c = 0; c < 128; c++) { const ch = sp[o + j * 128 + c]; if (!ch) break; t += String.fromCharCode(ch); } names.push(t); }
+          o += nd * 128; const nl = sd.getInt32(o, true); o += 4 + nl * 2;
+          const np = sd.getInt32(o, true); o += 4; if (np <= 0) continue;
+          const es = Math.floor((sp.length - o) / np); if (es < 56) continue;
+          for (let j = 0; j < np; j++) { const b = o + j * es; inst.push({ model: names[sd.getUint16(b + 24, true)], o: [sd.getFloat32(b, true), sd.getFloat32(b + 4, true), sd.getFloat32(b + 8, true)], a: [sd.getFloat32(b + 12, true), sd.getFloat32(b + 16, true), sd.getFloat32(b + 20, true)] }); }
+        }
+      }
+      for (const blk of entTxt.split('}')) {
+        const cls = (/"classname"\s+"([^"]+)"/.exec(blk) || [])[1] || '', mdl = (/"model"\s+"([^"*][^"]*\.mdl)"/i.exec(blk) || [])[1];
+        if (!mdl || !/^prop_(dynamic|physics)/i.test(cls)) continue;
+        const om = /"origin"\s+"([-\d.e]+)\s+([-\d.e]+)\s+([-\d.e]+)"/.exec(blk), am = /"angles"\s+"([-\d.e]+)\s+([-\d.e]+)\s+([-\d.e]+)"/.exec(blk);
+        inst.push({ model: mdl, o: om ? [+om[1], +om[2], +om[3]] : [0, 0, 0], a: am ? [+am[1], +am[2], +am[3]] : [0, 0, 0] });
+      }
+      const cache = new Map(); let propTris = 0; propInfo.inst = inst.length;
+      for (const it of inst) {
+        const key = (it.model || '').toLowerCase().replace(/\\/g, '/'); if (!key.endsWith('.mdl')) continue;
+        let M = cache.get(key);
+        if (M === undefined) {
+          M = null;
+          const base = key.slice(0, -4), mdl = await pakBytes(key), vvd = mdl && await pakBytes(base + '.vvd');
+          let vtx = null; for (const ext of ['.dx90.vtx', '.vtx', '.dx80.vtx', '.sw.vtx']) if (!vtx && vvd) vtx = await pakBytes(base + ext);
+          if (mdl && vvd && vtx) try { M = readStudio(mdl, vvd, vtx); if (M) for (const m of M.meshes) m.mat = await findMat(m.names); } catch (e) { M = null; }
+          cache.set(key, M);
+        }
+        if (!M || propTris > 600000) continue;
+        const R = angleMatrix(it.a), ids = new Int32Array(M.pos.length / 3).fill(-1);
+        for (const m of M.meshes) {
+          const gk = 'm:' + m.mat; let g = groups.get(gk); if (!g) { g = { td: -1, name: m.mat, idx: [] }; groups.set(gk, g); }
+          for (const v of m.tri) {
+            if (ids[v] < 0) {
+              const x = M.pos[v * 3], y = M.pos[v * 3 + 1], z = M.pos[v * 3 + 2], nx = M.nrm[v * 3], ny = M.nrm[v * 3 + 1], nz = M.nrm[v * 3 + 2];
+              ids[v] = addV([R[0] * x + R[1] * y + R[2] * z + it.o[0], R[3] * x + R[4] * y + R[5] * z + it.o[1], R[6] * x + R[7] * y + R[8] * z + it.o[2]], [M.uv[v * 2], M.uv[v * 2 + 1]],
+                [R[0] * nx + R[1] * ny + R[2] * nz, R[3] * nx + R[4] * ny + R[5] * nz, R[6] * nx + R[7] * ny + R[8] * nz]);
+            }
+            g.idx.push(ids[v]);
+          }
+          propTris += m.tri.length / 3;
+        }
+        faceCount++; propInfo.drawn++;
+      }
+      propInfo.models = [...cache.values()].filter(Boolean).length; propInfo.missing = [...cache.values()].filter(v => !v).length;
+    } catch (e) { propInfo.err = e.message; /* models are a bonus: a map without readable ones still shows its brushes */ }
+    async function findMat(names) {   // first "dir + texture" that the map ships, else the first candidate
+      for (const n of names) if (pak && pak.by.has('materials/' + n + '.vmt')) return n;
+      return names[0] || 'model';
+    }
+    onStep && onStep('textures');
     const textures = [], texByPath = new Map(); let texBytes = 0;
     const out = [];
     for (const g of groups.values()) {
-      const nm = texName(g.td), to = L.texdata.ofs + g.td * 32, refl = [f32(to), f32(to + 4), f32(to + 8)];
-      const grp = { name: nm, c: refl.map(v => Math.round(Math.min(1, Math.sqrt(Math.max(0, v))) * 255)), t: -1, a: 0, idx: g.idx };
+      const nm = g.td >= 0 ? texName(g.td) : g.name, to = L.texdata.ofs + g.td * 32, refl = g.td >= 0 ? [f32(to), f32(to + 4), f32(to + 8)] : [.36, .36, .38];
+      const grp = { name: nm, c: refl.map(v => Math.round(Math.min(1, Math.sqrt(Math.max(0, v))) * 255)), t: -1, a: 0, idx: g.idx, prop: g.td < 0 ? 1 : 0 };
       if (pak) try {
         let vmt = await pakText('materials/' + nm.toLowerCase().replace(/\\/g, '/') + '.vmt'), base = null, alpha = 0;
         for (let hop = 0; vmt && hop < 3 && !base; hop++) {
@@ -252,14 +369,14 @@
       } catch (e) { /* a broken material just keeps its average colour */ }
       out.push(grp);
     }
-    return { name, version, pos: new Float32Array(P), uv: new Float32Array(UV), nrm: Int8Array.from(NR, v => Math.round(v * 127)), groups: out, textures, bounds: [minX, minY, minZ, maxX, maxY, maxZ], faces: faceCount };
+    return { name, version, pos: new Float32Array(P), uv: new Float32Array(UV), nrm: Int8Array.from(NR, v => Math.round(v * 127)), groups: out, textures, bounds: [minX, minY, minZ, maxX, maxY, maxZ], faces: faceCount, props: propInfo };
   }
 
   // ---------------------------------------------------------------- package
   const pad4 = n => (n + 3) & ~3;
   async function pack(M) {
     let nIdx = 0; for (const g of M.groups) nIdx += g.idx.length;
-    const head = { v: 1, name: M.name, bsp: M.version, faces: M.faces, nV: M.pos.length / 3, nI: nIdx, bounds: M.bounds,
+    const head = { v: 1, name: M.name, bsp: M.version, faces: M.faces, props: M.props, nV: M.pos.length / 3, nI: nIdx, bounds: M.bounds,
       groups: M.groups.map(g => ({ name: g.name, c: g.c, t: g.t, a: g.a, n: g.idx.length })), tex: M.textures.map(t => ({ w: t.w, h: t.h, type: t.type, len: t.u8.length })) };
     const hj = new TextEncoder().encode(JSON.stringify(head)), nV = head.nV;
     let size = 12 + pad4(hj.length) + nV * 12 + nV * 8 + pad4(nV * 3) + nIdx * 4; for (const t of M.textures) size += pad4(t.u8.length);
@@ -284,7 +401,7 @@
     const idx = new Uint32Array(u8.buffer, o, head.nI); o += head.nI * 4;
     const tex = head.tex.map(t => { const b = new Blob([u8.subarray(o, o + t.len)], { type: t.type }); o += pad4(t.len); return Object.assign({ blob: b }, t); });
     let s = 0; const groups = head.groups.map(g => { const r = Object.assign({ start: s }, g); s += g.n; return r; });
-    return { name: head.name, pos, uv, nrm, idx, groups, tex, bounds: head.bounds, faces: head.faces, tris: head.nI / 3, bytes: gz.byteLength };
+    return { name: head.name, pos, uv, nrm, idx, groups, tex, bounds: head.bounds, faces: head.faces, props: head.props, tris: head.nI / 3, bytes: gz.byteLength };
   }
 
   // ---------------------------------------------------------------- whole pipeline: map zip (or .bsp) → package

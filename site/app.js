@@ -1180,8 +1180,74 @@ function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.ra
 const COACH_KIND = { ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
 // turn rates are given as cl_yawspeed (degrees per second while holding +left/+right), rounded to 5
 const yawspd = degPerSec => Math.max(5, Math.round(degPerSec / 5) * 5);
+// ---------- map geometry queries (Source coordinates): a uniform grid over the model's triangles
+// distance from a point (already in the triangle's plane) to the triangle
+function triDist(q, A, B, C) {
+  const sub = (u, v) => [u[0] - v[0], u[1] - v[1], u[2] - v[2]], dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const v0 = sub(B, A), v1 = sub(C, A), v2 = sub(q, A), d00 = dot(v0, v0), d01 = dot(v0, v1), d11 = dot(v1, v1), d20 = dot(v2, v0), d21 = dot(v2, v1), den = d00 * d11 - d01 * d01;
+  if (Math.abs(den) < 1e-9) return Infinity;
+  const v = (d11 * d20 - d01 * d21) / den, w = (d00 * d21 - d01 * d20) / den;
+  if (v >= 0 && w >= 0 && v + w <= 1) return 0;
+  const segD = (P0, P1) => { const e = sub(P1, P0), t = Math.max(0, Math.min(1, dot(sub(q, P0), e) / (dot(e, e) || 1))); return Math.hypot(q[0] - P0[0] - e[0] * t, q[1] - P0[1] - e[1] * t, q[2] - P0[2] - e[2] * t); };
+  return Math.min(segD(A, B), segD(B, C), segD(C, A));
+}
+function mapIndex(M) {
+  if (M._ix) return M._ix;
+  const C = 192, P = M.pos, I = M.idx, nT = I.length / 3, Nn = new Float32Array(nT * 3), cells = new Map(), big = [];
+  const key = (x, y, z) => ((x + 2048) * 4096 + (y + 2048)) * 4096 + (z + 2048);
+  for (let t = 0; t < nT; t++) {
+    const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; Nn[t * 3] = nx / l; Nn[t * 3 + 1] = ny / l; Nn[t * 3 + 2] = nz / l;
+    const lo = [0, 1, 2].map(k => Math.floor(Math.min(P[a + k], P[b + k], P[c + k]) / C)), hi = [0, 1, 2].map(k => Math.floor(Math.max(P[a + k], P[b + k], P[c + k]) / C));
+    if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > 512) { big.push(t); continue; }
+    for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) { const k = key(x, y, z); let L = cells.get(k); if (!L) cells.set(k, L = []); L.push(t); }
+  }
+  const stamp = new Uint32Array(nT); let gen = 0;
+  // triangles near a point (its cell and the neighbours)
+  function near(p, r, fn) {
+    gen++; const x0 = Math.floor((p[0] - r) / C), x1 = Math.floor((p[0] + r) / C), y0 = Math.floor((p[1] - r) / C), y1 = Math.floor((p[1] + r) / C), z0 = Math.floor((p[2] - r) / C), z1 = Math.floor((p[2] + r) / C);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) { const L = cells.get(key(x, y, z)); if (L) for (const t of L) if (stamp[t] !== gen) { stamp[t] = gen; fn(t); } }
+    for (const t of big) if (stamp[t] !== gen) { stamp[t] = gen; fn(t); }
+  }
+  // first surface a segment crosses: { t, d (0..1), nz } or null (Möller–Trumbore)
+  function seg(p, q) {
+    const dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2], len = Math.hypot(dx, dy, dz); if (len < 1e-3) return null;
+    let best = null; const steps = Math.max(1, Math.ceil(len / (C / 2)));
+    const test = t => {
+      const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+      const e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2], e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
+      const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x, det = e1x * px + e1y * py + e1z * pz; if (Math.abs(det) < 1e-9) return;
+      const inv = 1 / det, tx = p[0] - P[a], ty = p[1] - P[a + 1], tz = p[2] - P[a + 2], u = (tx * px + ty * py + tz * pz) * inv; if (u < 0 || u > 1) return;
+      const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x, v = (dx * qx + dy * qy + dz * qz) * inv; if (v < 0 || u + v > 1) return;
+      const d = (e2x * qx + e2y * qy + e2z * qz) * inv; if (d < 0 || d > 1) return;
+      if (!best || d < best.d) best = { t, d, nz: Nn[t * 3 + 2] };
+    };
+    gen++; const seen = new Set();
+    for (let k = 0; k <= steps; k++) {
+      const f = k / steps, x = Math.floor((p[0] + dx * f) / C), y = Math.floor((p[1] + dy * f) / C), z = Math.floor((p[2] + dz * f) / C), kk = key(x, y, z);
+      if (seen.has(kk)) continue; seen.add(kk); const L = cells.get(kk); if (L) for (const t of L) if (stamp[t] !== gen) { stamp[t] = gen; test(t); }
+    }
+    for (const t of big) if (stamp[t] !== gen) { stamp[t] = gen; test(t); }
+    return best;
+  }
+  return (M._ix = { Nn, near, seg, nT });
+}
+// would this path (origins, tick by tick) put the hull into a wall, ceiling or floor where the real path didn't?
+function pathBlocked(ix, pts, ref) {
+  const hits = (a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, sx = -dy / l * 16, sy = dx / l * 16;
+    for (const o of [[0, 0], [sx, sy], [-sx, -sy]]) { const h = ix.seg([a[0] + o[0], a[1] + o[1], a[2] + 36], [b[0] + o[0], b[1] + o[1], b[2] + 36]); if (h && (h.nz <= 0.05 || h.nz >= 0.7)) return true; }
+    return false;
+  };
+  for (let k = 1; k < pts.length; k++) if (hits(pts[k - 1], pts[k]) && !(ref && ref[k] && ref[k - 1] && hits(ref[k - 1], ref[k]))) return true;
+  return false;
+}
 function coachAnalyse(A) {
   if (A._coach) return A._coach;
+  // the map's geometry, when it's on KSFlogs and loaded: lets the coach check that advice fits between the walls
+  const geo = S.mapGeo && A.map && S.mapGeo.name.toLowerCase() === A.map.name.toLowerCase() ? mapIndex(S.mapGeo) : null;
+  A._coachGeo = !!geo;
   const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, a0 = R.startI, a1 = R.endI, K = R.KIND, N = R.rec.n;
   const out = [];
   const zoneOf = i => { const z = R.stages.find(z => i >= z.a && i <= z.b); return z ? z.name : ''; };
@@ -1279,6 +1345,25 @@ function coachAnalyse(A) {
     }
   }
 
+  // ---- alternative air paths, for checking advice against the map: same speed and height, a different turn
+  function airPath(a, h0, sign, rate, total, end) {
+    const pts = [[F.x[a], F.y[a], F.z[a]]], ref = [[F.x[a], F.y[a], F.z[a]]];
+    let x = F.x[a], y = F.y[a], h = h0, turned = 0;
+    for (let k = a + 1; k <= Math.min(end, a1, a + 250); k++) {
+      if (T.kind[k] !== K.AIR) break;
+      const tr = Math.min(rate * dt, total - turned); if (tr > 0) { h += sign * tr; turned += tr; }
+      const v = T.spd[k], hr = h * Math.PI / 180; x += Math.cos(hr) * v * dt; y += Math.sin(hr) * v * dt;
+      pts.push([x, y, F.z[k]]); ref.push([F.x[k], F.y[k], F.z[k]]);
+    }
+    return { pts, ref };
+  }
+  function yawBlocked(s, rate, fast) {
+    const tot = wrapD(hd(s.b) - hd(s.a)), sign = Math.sign(tot) || (s.dir < 0 ? 1 : -1);
+    // faster: keep turning at the new rate for the whole strafe; slower: the same total turn, spread over longer
+    const total = fast ? Math.abs(tot) : Infinity, end = fast ? s.a + Math.ceil(Math.abs(tot) / Math.max(1, rate) / dt) + 10 : s.b + 20;
+    const P = airPath(s.a, hd(s.a), sign, rate, total, end);
+    return pathBlocked(geo, P.pts, P.ref);
+  }
   // ---- strafe yaw speed: in free air the best turn rate is atan(30 / speed) per tick
   for (const s of R.strafes) {
     if (s.a <= a0 || s.b > a1 || s.ticks < 10 || s.air < s.ticks * 0.8) continue;
@@ -1288,12 +1373,22 @@ function coachAnalyse(A) {
     if (!n) continue;
     const ideal = id / n / dt, actual = Math.abs(s.turn) / (s.ticks * dt), slow = yr < 0.75, fast = yr > 1.45;
     if (!slow && !fast) continue;
-    const key = s.dir < 0 ? 'A' : 'D';
-    push({ kind: 'yaw', i: s.a, i2: s.b, dv: missed, target: { yaw: ideal, dir: s.dir < 0 ? 1 : -1 },
+    // with the map loaded: does the suggested turn rate fit between the walls? If not, the nearest rate that does
+    let rate = ideal, dvKeep = missed, walled = false;
+    if (geo) {
+      const fits = r => !yawBlocked(s, r, fast);
+      if (!fits(ideal)) {
+        walled = true; rate = null;
+        for (const f of [0.25, 0.5, 0.75]) { const r = ideal + (actual - ideal) * f; if (fits(r)) { rate = r; dvKeep = missed * (1 - f); break; } }
+        if (rate == null || dvKeep < 12) continue;   // the walls need the turn you made
+      }
+    }
+    const key = s.dir < 0 ? 'A' : 'D', room = walled ? ' (the most the walls here leave room for)' : '';
+    push({ kind: 'yaw', i: s.a, i2: s.b, dv: dvKeep, target: { yaw: rate, dir: s.dir < 0 ? 1 : -1 },
       title: slow ? `${key} strafe turned too slowly` : `${key} strafe turned too fast`,
-      body: `At ${f0(T.spd[s.a])} u/s the most gain comes from turning at about cl_yawspeed ${yawspd(ideal)}. Through this strafe you turned at about cl_yawspeed ${yawspd(actual)} and missed ${f0(missed)} u/s.`,
-      tips: slow ? [`Turn faster while holding ${key}: about cl_yawspeed ${yawspd(ideal)}`, `If the line can’t take that much turn, hold ${key} for less time instead of turning slower`]
-        : [`Turn slower, about cl_yawspeed ${yawspd(ideal)}: past that, ${key} stops adding speed and only steers`, `Spread the turn over a longer strafe, or split it into two`] });
+      body: `At ${f0(T.spd[s.a])} u/s the most gain comes from turning at about cl_yawspeed ${yawspd(ideal)}. Through this strafe you turned at about cl_yawspeed ${yawspd(actual)} and missed ${f0(missed)} u/s.` + (walled ? ` The walls here don’t leave room for the full change; cl_yawspeed ${yawspd(rate)} fits and keeps ≈${f0(dvKeep)} u/s.` : geo ? ' The map leaves room for it.' : ''),
+      tips: slow ? [`Turn faster while holding ${key}: about cl_yawspeed ${yawspd(rate)}${room}`, `If the line can’t take that much turn, hold ${key} for less time instead of turning slower`]
+        : [`Turn slower, about cl_yawspeed ${yawspd(rate)}${room}: past the ideal rate, ${key} stops adding speed and only steers`, `Spread the turn over a longer strafe, or split it into two`] });
   }
 
   // ---- unused air: no strafe key and a still mouse while gain was possible (slow line-holding turns don't count)
@@ -1307,6 +1402,8 @@ function coachAnalyse(A) {
         const per = Math.sqrt(v * v + 900) - v, idealDeg = Math.atan2(30, v) * 180 / Math.PI;
         const usable = Math.max(0, Math.min(len - 4, Math.floor(8 / idealDeg)));      // at most ~8° of extra turn keeps the line
         const dv = Math.min(usable * per, R.maxvel - v);
+        // with the map loaded, the extra turn has to fit: try both directions
+        if (geo && dv >= 10 && [1, -1].every(sg => { const P = airPath(s0, hd(s0), sg, idealDeg / dt, usable * idealDeg, i - 1); return pathBlocked(geo, P.pts, P.ref); })) { s0 = -1; continue; }
         if (dv >= 10) push({ kind: 'afk', i: s0, i2: i - 1, dv, target: { yaw: idealDeg / dt, dir: 0 },
           title: `${(len * dt).toFixed(2)} s in the air without strafing`,
           body: `You flew ${(len * dt).toFixed(2)} s at ${f0(v)} u/s with no strafe key and almost no mouse movement. Free air is free speed when you aren’t lining up a board.`,
@@ -1428,7 +1525,11 @@ function coachAnalyse(A) {
         const sign = dir === 'left' ? 1 : -1, nb = nextBoard(f);
         // the biggest turn toward the diagonal (up to 6°) that still lands on the next ramp
         let delta = 0, line = null;
-        for (let d = Math.floor(Math.min(6, 45 - th)); d >= 1; d--) { const L = gridSim(f, sign, d, nb); if (lands(L)) { delta = d; line = L; break; } }
+        for (let d = Math.floor(Math.min(6, 45 - th)); d >= 1; d--) {
+          const L = gridSim(f, sign, d, nb); if (!lands(L)) continue;
+          if (geo && pathBlocked(geo, L.pts, L.pts.map((_, k) => [F.x[f + k], F.y[f + k], F.z[f + k]]))) continue;   // into a wall
+          delta = d; line = L; break;
+        }
         const now = mv / Math.cos(th * Math.PI / 180), better = mv / Math.cos((th + delta) * Math.PI / 180), dv = better - now;
         if (line && dv >= 25) push({ kind: 'grid', i: s0, i2: Math.min(i - 1, s0 + 60), focus: f, dv, target: { grid: th + delta, diag, line },
           title: `Off-grid maxvel: ${f0(now)} → ${f0(better)} u/s`,
@@ -1567,8 +1668,8 @@ function initReplay() {
     for (const r of R.ramps) {
       const segs = [];
       for (let i = r.a; i <= r.b; i++) segs.push([[F.x[i], F.y[i], F.z[i]], T.kind[i] === R.KIND.RAMP ? [T.nx[i], T.ny[i], T.nz[i]] : [r.nx, r.ny, r.nz]]);
-      strip(segs, 16, 0.6, tc, k => r.slam && k < 6 ? [.95, .3, .3] : [.1, .85, .75]);
-      tp.push(...strip(segs, 16, 0.6));
+      strip(segs, 48, 0.6, tc, k => r.slam && k < 6 ? [.95, .3, .3] : [.1, .85, .75]);
+      tp.push(...strip(segs, 48, 0.6));
     }
     const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3)); tg.setAttribute('color', new THREE.Float32BufferAttribute(tc, 3));
     touched.push(new THREE.Mesh(tg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .55, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })));
@@ -1576,7 +1677,7 @@ function initReplay() {
     const grid = new THREE.GridHelper(40000, 80, 0x1a2a40, 0x101826); let minZ = Infinity; for (let i = 0; i < N; i++) minZ = Math.min(minZ, F.z[i]); grid.position.y = minZ - 200; fallback.push(grid);
     fallback.forEach(o => scene.add(o));
   }
-  let mapMesh = null, texMats = null, flatMat = null;
+  let mapMesh = null, texMats = null, flatMat = null, faceHi = null;
   // keep cameras out of the walls: pull the camera in front of the first map surface between the player and it
   const ray = new THREE.Raycaster(), _d = new THREE.Vector3();
   function unblock(from, to) {
@@ -1593,9 +1694,50 @@ function initReplay() {
   };
   function applyMapView() {
     for (const o of fallback) o.visible = !mapMesh || !MAPVIEW.geo;
-    for (const o of touched) o.visible = MAPVIEW.touch;
+    for (const o of touched) o.visible = MAPVIEW.touch && !(faceHi && MAPVIEW.geo);
+    if (faceHi) faceHi.visible = MAPVIEW.touch && MAPVIEW.geo;
     if (mapMesh) { mapMesh.visible = MAPVIEW.geo; mapMesh.material = MAPVIEW.tex ? texMats : flatMat; }
     mapMsg();
+  }
+  // the map faces the player rode: found from the hull's contact points, then spread over each whole flat face
+  // (faces split by the compiler and model ramps included), red where the board was too steep
+  function touchedFaces(M) {
+    const ix = mapIndex(M), P = M.pos, I = M.idx, Nn = ix.Nn, seeds = new Map();
+    for (const r of R.ramps) for (let i = r.a; i <= r.b; i += 2) {
+      const n = T.kind[i] === R.KIND.RAMP ? [T.nx[i], T.ny[i], T.nz[i]] : [r.nx, r.ny, r.nz];
+      const c = [F.x[i] - 16 * Math.sign(n[0]), F.y[i] - 16 * Math.sign(n[1]), F.z[i]], slam = r.slam && i - r.a < 6;
+      ix.near(c, 40, t => {
+        if (Nn[t * 3] * n[0] + Nn[t * 3 + 1] * n[1] + Nn[t * 3 + 2] * n[2] < 0.985) return;
+        const a = I[t * 3] * 3, d = (c[0] - P[a]) * Nn[t * 3] + (c[1] - P[a + 1]) * Nn[t * 3 + 1] + (c[2] - P[a + 2]) * Nn[t * 3 + 2]; if (Math.abs(d) > 8) return;
+        // on the triangle, with ~24 u of slack for the hull's footprint?
+        const b = I[t * 3 + 1] * 3, cc = I[t * 3 + 2] * 3, q = [c[0] - d * Nn[t * 3], c[1] - d * Nn[t * 3 + 1], c[2] - d * Nn[t * 3 + 2]];
+        if (triDist(q, [P[a], P[a + 1], P[a + 2]], [P[b], P[b + 1], P[b + 2]], [P[cc], P[cc + 1], P[cc + 2]]) > 24) return;
+        seeds.set(t, (seeds.get(t) || 0) | (slam ? 2 : 1));
+      });
+    }
+    if (!seeds.size) return null;
+    // spread over each flat face: neighbours share a vertex position and the same plane
+    const vk = v => Math.round(P[v * 3] * 2) + ',' + Math.round(P[v * 3 + 1] * 2) + ',' + Math.round(P[v * 3 + 2] * 2), byPos = new Map();
+    const nT = I.length / 3, keyOf = new Array(I.length);
+    for (let k = 0; k < I.length; k++) { const kk = vk(I[k]); keyOf[k] = kk; let L = byPos.get(kk); if (!L) byPos.set(kk, L = []); L.push(k / 3 | 0); }
+    const mark = new Map(), stack = [];
+    for (const [t, f] of seeds) { if (!mark.has(t)) { mark.set(t, f); stack.push(t); } else mark.set(t, mark.get(t) | f); }
+    let guard = 0;
+    while (stack.length && guard++ < 400000) {
+      const t = stack.pop(), f = mark.get(t), a = I[t * 3] * 3, pd = Nn[t * 3] * P[a] + Nn[t * 3 + 1] * P[a + 1] + Nn[t * 3 + 2] * P[a + 2];
+      for (let j = 0; j < 3; j++) for (const u of byPos.get(keyOf[t * 3 + j])) {
+        if (mark.has(u) || Nn[u * 3] * Nn[t * 3] + Nn[u * 3 + 1] * Nn[t * 3 + 1] + Nn[u * 3 + 2] * Nn[t * 3 + 2] < 0.9995) continue;
+        const b = I[u * 3] * 3; if (Math.abs(Nn[t * 3] * P[b] + Nn[t * 3 + 1] * P[b + 1] + Nn[t * 3 + 2] * P[b + 2] - pd) > 1) continue;
+        mark.set(u, f & 1 ? 1 : f); stack.push(u);
+      }
+    }
+    const pos = [], col = [];
+    for (const [t, f] of mark) {
+      const c = f & 2 && !(f & 1) ? [.95, .3, .3] : [.1, .85, .75];
+      for (let j = 0; j < 3; j++) { const v = I[t * 3 + j] * 3, w = V3(P[v] + Nn[t * 3] * 0.8, P[v + 1] + Nn[t * 3 + 1] * 0.8, P[v + 2] + Nn[t * 3 + 2] * 0.8); pos.push(w.x, w.y, w.z); col.push(...c); }
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .4, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
   }
   function buildMap(M) {
     const nV = M.pos.length / 3, pos = new Float32Array(nV * 3), nr = new Float32Array(nV * 3), cl = new Float32Array(nV * 3);
@@ -1619,6 +1761,7 @@ function initReplay() {
       if (RV && !RV.playing && !RV.cine) frame();
     }).catch(() => {}));
     mapMesh = new THREE.Mesh(g, texMats); scene.add(mapMesh);
+    try { faceHi = touchedFaces(M); if (faceHi) scene.add(faceHi); } catch (e) { console.warn('touched faces', e); }
     applyMapView();
   }
   const mapName = A.map ? A.map.name.toLowerCase() : null;
@@ -1627,7 +1770,9 @@ function initReplay() {
   let mapLoading = false;
   function fetchMap() { mapLoading = true; mapMsg(); fetch(`${API}/api/map/${encodeURIComponent(mapName)}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))).then(b => KSFBSP.unpack(b)).then(M => {
     if (S.A !== A || !document.body.contains(host)) return;
-    S.mapGeo = M; buildMap(M); const c = $('#rv-mapctl'); if (c) c.innerHTML = mapCtl(); bindMapTog(); if (RV && !RV.playing && !RV.cine) frame();
+    S.mapGeo = M;
+    if (!A._coachGeo) { A._coach = null; renderAll(); return; }   // redo the coach with the walls known (rebuilds the viewer from the cached map)
+    buildMap(M); const c = $('#rv-mapctl'); if (c) c.innerHTML = mapCtl(); bindMapTog(); if (RV && !RV.playing && !RV.cine) frame();
   }).catch(e => { const el = $('#rv-msg'); if (el) el.textContent = 'Couldn’t load the map: ' + e.message; }); }
   if (!(S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) && mapName && MAPS3D[mapName]) fetchMap();
   mapMsg();
