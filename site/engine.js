@@ -25,8 +25,46 @@
     return { mapId: +m[1], zone: +m[2], recordId: +m[3], timestamp: +m[4], date: new Date(+m[4] * 1000) };
   }
 
+  // a clear, catchable error for anything that isn't a readable replay
+  function badReplay(filename, msg) { return new Error('Invalid replay' + (filename ? ' "' + filename + '"' : '') + ': ' + msg); }
+
+  // frames with non-finite or absurd values would poison every derived number (NaN summaries)
+  const MAX_COORD = 1e6, MAX_VEL = 1e6;
+  function validateFrames(F, N, filename) {
+    if (N < 2) throw badReplay(filename, 'it holds ' + N + ' frame' + (N === 1 ? '' : 's') + ', at least 2 are needed');
+    for (let i = 0; i < N; i++) {
+      const x = F.x[i], y = F.y[i], z = F.z[i], vx = F.vx[i], vy = F.vy[i], vz = F.vz[i];
+      if (!(Math.abs(x) <= MAX_COORD && Math.abs(y) <= MAX_COORD && Math.abs(z) <= MAX_COORD))
+        throw badReplay(filename, 'frame ' + i + ' has an invalid position (' + x + ', ' + y + ', ' + z + ')');
+      if (!(Math.abs(vx) <= MAX_VEL && Math.abs(vy) <= MAX_VEL && Math.abs(vz) <= MAX_VEL))
+        throw badReplay(filename, 'frame ' + i + ' has an invalid velocity (' + vx + ', ' + vy + ', ' + vz + ')');
+      if (!(Number.isFinite(F.yaw[i]) && Number.isFinite(F.pitch[i]) && Number.isFinite(F.fm[i]) && Number.isFinite(F.sm[i])))
+        throw badReplay(filename, 'frame ' + i + ' has non-finite view angles or movement');
+    }
+  }
+
+  function newFrames(N) {
+    return {
+      buttons: new Uint32Array(N), x: new Float32Array(N), y: new Float32Array(N), z: new Float32Array(N),
+      pitch: new Float32Array(N), yaw: new Float32Array(N), roll: new Float32Array(N),
+      vx: new Float32Array(N), vy: new Float32Array(N), vz: new Float32Array(N),
+      flags: new Uint32Array(N), tick: new Uint32Array(N), tick2: new Uint32Array(N),
+      fm: new Float32Array(N), sm: new Float32Array(N), seq: new Int32Array(N), f16: new Int32Array(N), f17: new Int32Array(N)
+    };
+  }
+
+  function readEvent(dv, u8, o) {
+    return { tick: dv.getInt32(o, true), type: dv.getInt32(o + 4, true), index: dv.getInt32(o + 8, true), name: readCString(u8, o + 268, 256) };
+  }
+
+  // buf: ArrayBuffer (a typed array / node Buffer is accepted too). Throws an Error with a readable message
+  // for truncated, empty or non-replay files.
   function parse(buf, filename) {
-    const dv = new DataView(buf), u8 = new Uint8Array(buf), len = buf.byteLength;
+    if (buf && !(buf instanceof ArrayBuffer) && ArrayBuffer.isView(buf)) buf = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    if (!buf || typeof buf.byteLength !== 'number') throw badReplay(filename, 'no data');
+    const len = buf.byteLength;
+    if (len < 36) throw badReplay(filename, 'the file is only ' + len + ' bytes (empty or truncated)');
+    const dv = new DataView(buf), u8 = new Uint8Array(buf);
     const h = {
       version: dv.getInt32(0, true), field4: dv.getInt32(4, true),
       frameCount: dv.getInt32(8, true), eventCount: dv.getInt32(12, true),
@@ -39,35 +77,34 @@
       if (i !== 0) h.raw.push({ off: o, int: i, float: dv.getFloat32(o, true) });
     }
     // format v2 (older KSF replays): 16-byte header, same 524-byte events, 40-byte frames without flags/ticks/moves
-    const v2 = h.version === 2 && 16 + h.eventCount * EVENT_SIZE + h.frameCount * 40 === len;
+    const v2 = h.version === 2 && h.eventCount >= 0 && h.frameCount >= 0 && 16 + h.eventCount * EVENT_SIZE + h.frameCount * 40 === len;
     if (v2) return parseV2(dv, u8, h, len, filename);
     let frameOff = HEADER_SIZE + h.eventCount * EVENT_SIZE;
     let nFrames = h.frameCount;
-    let layoutOk = h.eventCount >= 0 && h.eventCount < 1000 && frameOff + nFrames * FRAME_SIZE === len;
+    let layoutOk = h.eventCount >= 0 && h.eventCount < 1000 && h.frameCount >= 0 && frameOff + nFrames * FRAME_SIZE === len;
     if (!layoutOk) {
       // fallback: walk back from file end following consecutive server ticks
       let off = len - FRAME_SIZE, k = 1;
-      while (off - FRAME_SIZE >= 0) {
+      if (off < 0) k = 0;
+      else while (off - FRAME_SIZE >= 0) {
         const t = dv.getUint32(off + 44, true), t2 = dv.getUint32(off - FRAME_SIZE + 44, true);
         if (t2 !== t - 1) break; off -= FRAME_SIZE; k++;
+      }
+      if (k < 2) {
+        if (h.version !== 2 && h.version !== 3) throw badReplay(filename, 'not a KSF replay (unknown format version ' + h.version + ')');
+        if (h.frameCount < 0 || h.eventCount < 0) throw badReplay(filename, 'corrupt header (' + h.frameCount + ' frames, ' + h.eventCount + ' events)');
+        const expect = h.version === 2 ? 16 + h.eventCount * EVENT_SIZE + h.frameCount * 40 : HEADER_SIZE + h.eventCount * EVENT_SIZE + h.frameCount * FRAME_SIZE;
+        throw badReplay(filename, 'the header promises ' + h.frameCount + ' frames and ' + h.eventCount + ' events (' + expect +
+          ' bytes) but the file has ' + len + ' bytes; it is probably truncated');
       }
       frameOff = off; nFrames = k;
     }
     const events = [];
     if (layoutOk || (h.eventCount > 0 && HEADER_SIZE + h.eventCount * EVENT_SIZE <= frameOff)) {
-      for (let e = 0; e < h.eventCount; e++) {
-        const o = HEADER_SIZE + e * EVENT_SIZE;
-        events.push({ tick: dv.getInt32(o, true), type: dv.getInt32(o + 4, true), index: dv.getInt32(o + 8, true), name: readCString(u8, o + 268, 256) });
-      }
+      for (let e = 0; e < h.eventCount; e++) events.push(readEvent(dv, u8, HEADER_SIZE + e * EVENT_SIZE));
     }
     const N = nFrames;
-    const F = {
-      buttons: new Uint32Array(N), x: new Float32Array(N), y: new Float32Array(N), z: new Float32Array(N),
-      pitch: new Float32Array(N), yaw: new Float32Array(N), roll: new Float32Array(N),
-      vx: new Float32Array(N), vy: new Float32Array(N), vz: new Float32Array(N),
-      flags: new Uint32Array(N), tick: new Uint32Array(N), tick2: new Uint32Array(N),
-      fm: new Float32Array(N), sm: new Float32Array(N), seq: new Int32Array(N), f16: new Int32Array(N), f17: new Int32Array(N)
-    };
+    const F = newFrames(N);
     for (let i = 0; i < N; i++) {
       const o = frameOff + i * FRAME_SIZE;
       F.buttons[i] = dv.getUint32(o, true);
@@ -78,15 +115,16 @@
       F.fm[i] = dv.getFloat32(o + 52, true); F.sm[i] = dv.getFloat32(o + 56, true);
       F.seq[i] = dv.getInt32(o + 60, true); F.f16[i] = dv.getInt32(o + 64, true); F.f17[i] = dv.getInt32(o + 68, true);
     }
+    validateFrames(F, N, filename);
     return { filename: filename || 'replay.rec', fileInfo: parseFilename(filename), header: h, events, frames: F, n: N, frameOff, layoutOk, bytes: len };
   }
 
   function parseV2(dv, u8, h, len, filename) {
     h.m_yaw = 0; h.m_pitch = 0; h.sensitivity = 0; h.raw = [];
     const events = [];
-    for (let e = 0; e < h.eventCount; e++) { const o = 16 + e * EVENT_SIZE; events.push({ tick: dv.getInt32(o, true), type: dv.getInt32(o + 4, true), index: dv.getInt32(o + 8, true), name: readCString(u8, o + 268, 256) }); }
+    for (let e = 0; e < h.eventCount; e++) events.push(readEvent(dv, u8, 16 + e * EVENT_SIZE));
     const N = h.frameCount, frameOff = 16 + h.eventCount * EVENT_SIZE;
-    const F = { buttons: new Uint32Array(N), x: new Float32Array(N), y: new Float32Array(N), z: new Float32Array(N), pitch: new Float32Array(N), yaw: new Float32Array(N), roll: new Float32Array(N), vx: new Float32Array(N), vy: new Float32Array(N), vz: new Float32Array(N), flags: new Uint32Array(N), tick: new Uint32Array(N), tick2: new Uint32Array(N), fm: new Float32Array(N), sm: new Float32Array(N), seq: new Int32Array(N), f16: new Int32Array(N), f17: new Int32Array(N) };
+    const F = newFrames(N);
     for (let i = 0; i < N; i++) {
       const o = frameOff + i * 40, b = dv.getUint32(o, true);
       F.buttons[i] = b; F.x[i] = dv.getFloat32(o + 4, true); F.y[i] = dv.getFloat32(o + 8, true); F.z[i] = dv.getFloat32(o + 12, true);
@@ -98,37 +136,83 @@
       F.sm[i] = ((b & IN.MOVERIGHT) ? 400 : 0) - ((b & IN.MOVELEFT) ? 400 : 0);
       F.flags[i] = (F.vz[i] === 0 ? 1 : 0) | ((b & IN.DUCK) ? 2 : 0);
     }
+    validateFrames(F, N, filename);
     return { filename: filename || 'replay.rec', fileInfo: parseFilename(filename), header: h, events, frames: F, n: N, frameOff, layoutOk: true, bytes: len, v2: true };
   }
 
   // ---------------- physics helpers ----------------
+  // These run hundreds of times per tick (the optimum search), so they write into scratch buffers
+  // instead of returning arrays/objects: analyze() allocates nothing per tick.
+  const W = new Float64Array(3);   // wish: x, y, speed
+  const S = new Float64Array(5);   // airAccel: vx, vy, vz, added speed, projection
+  const C = new Float64Array(3);   // clip: vx, vy, vz
+
   function clip(vx, vy, vz, nx, ny, nz) {
     let b = vx * nx + vy * ny + vz * nz;
     if (b > 0) b = 0; // only remove motion into the plane (ClipVelocity clamps backoff >= 0)
-    return [vx - nx * b, vy - ny * b, vz - nz * b];
+    C[0] = vx - nx * b; C[1] = vy - ny * b; C[2] = vz - nz * b;
   }
 
+  // wish direction from view yaw and move values; false when there is no movement input
   function wishOf(yawDeg, fm, sm, maxspeed) {
     const yr = yawDeg * Math.PI / 180, c = Math.cos(yr), s = Math.sin(yr);
     // forward = (c, s), right = (s, -c)
     const wx = c * fm + s * sm, wy = s * fm - c * sm, l = Math.hypot(wx, wy);
-    if (l < 1e-6) return null;
-    return { x: wx / l, y: wy / l, speed: Math.min(l, maxspeed) };
+    if (l < 1e-6) return false;
+    W[0] = wx / l; W[1] = wy / l; W[2] = Math.min(l, maxspeed);
+    return true;
   }
 
-  function airAccel(vx, vy, vz, w, aa, dt, cap, sf) {
-    const d = vx * w.x + vy * w.y;
-    const add = Math.min(w.speed, cap) - d;
-    if (add <= 0) return [vx, vy, vz, 0, d];
-    const a = Math.min(aa * w.speed * dt * sf, add);
-    return [vx + a * w.x, vy + a * w.y, vz, a, d];
+  // CGameMovement::AirAccelerate with the 30 u/s wish cap (sv_airaccelerate aa)
+  function airAccel(vx, vy, vz, wx, wy, ws, aa, dt, cap) {
+    const d = vx * wx + vy * wy;
+    const add = Math.min(ws, cap) - d;
+    S[3] = 0; S[4] = d;
+    if (add <= 0) { S[0] = vx; S[1] = vy; S[2] = vz; return; }
+    const a = Math.min(aa * ws * dt, add);
+    S[0] = vx + a * wx; S[1] = vy + a * wy; S[2] = vz; S[3] = a;
+  }
+
+  // kinetic energy after strafing thetaDeg off the velocity heading (then clipping onto the surface, if any)
+  function evalTheta(thetaDeg, vdir, side, ws, vx, vy, vz, surf, nx, ny, nz, opt) {
+    const th = (vdir + side * thetaDeg) * Math.PI / 180;
+    airAccel(vx, vy, vz, Math.cos(th), Math.sin(th), ws, opt.aa, opt.dt, opt.cap);
+    let ox = S[0], oy = S[1], oz = S[2];
+    if (surf) { clip(ox, oy, oz, nx, ny, nz); ox = C[0]; oy = C[1]; oz = C[2]; }
+    return 0.5 * (ox * ox + oy * oy + oz * oz);
+  }
+
+  // Multi-plane (OTHER) tick with one horizontal axis sitting exactly at sv_maxvelocity: CheckVelocity
+  // clamped what the collision produced, so the clamp's energy is hidden in the residual. Recover the
+  // unclamped axis value assuming one clip plane n: the known axes give u = n*b (b = a·n, |n| = 1), which
+  // leaves m² − a_k·m + (|u|² − Σ a_j·u_j) = 0 for m = n_k·b, and the unclamped value is a_k − m (= the
+  // other root). Accepted only past the cap, on the recorded side, and no faster than the pre-clip speed
+  // (a clip never adds speed). Returns the (negative) energy the clamp removed, or 0 when unknown.
+  function otherCapE(ax, ay, az, cx, cy, cz, k, mv) {
+    const a0 = ax, a1 = ay, a2 = az, c0 = cx, c1 = cy, c2 = cz;
+    const ak = k === 0 ? a0 : a1, ck = k === 0 ? c0 : c1;
+    const aj = k === 0 ? a1 : a0, cj = k === 0 ? c1 : c0;
+    const uj = aj - cj, uz = a2 - c2;
+    const Q = uj * uj + uz * uz, Sx = aj * uj + a2 * uz;
+    const disc = ak * ak - 4 * (Q - Sx);
+    if (!(disc >= 0)) return 0;
+    const sq = Math.sqrt(disc), r1 = (ak + sq) / 2, r2 = (ak - sq) / 2;
+    const room = a0 * a0 + a1 * a1 + a2 * a2 - cj * cj - c2 * c2 + 1;   // |unclamped|² ≤ |pre-clip|²
+    let best = NaN;
+    for (let n = 0; n < 2; n++) {
+      const v = n ? r2 : r1;
+      if (Math.sign(v) !== Math.sign(ck) || Math.abs(v) <= mv + 1e-3 || v * v > room) continue;
+      if (best !== best || Math.abs(v - ak) < Math.abs(best - ak)) best = v;
+    }
+    return best === best ? 0.5 * (mv * mv - best * best) : 0;
   }
 
   const wrap180 = a => { a = (a + 180) % 360; if (a < 0) a += 360; return a - 180; };
 
   function analyze(rec, opt) {
     opt = Object.assign({ dt: 0.015, aa: 150, gravity: 800, maxspeed: 250, cap: 30, maxvel: 0, slamDeg: 8, linear: null }, opt || {});
-    if (!opt.maxvel) opt.maxvel = detectMaxvel(rec) || 3500;
+    if (!rec || !rec.frames || !(rec.n >= 2)) throw new Error('analyze: the replay needs at least 2 frames (got ' + (rec ? rec.n : rec) + ')');
+    if (!(opt.maxvel > 0)) opt.maxvel = detectMaxvel(rec) || 3500;
     const F = rec.frames, N = rec.n, dt = opt.dt, g = opt.gravity, hg = g * dt * 0.5;
     const yawUnit = (rec.header.m_yaw > 0 && rec.header.m_yaw < 1 && rec.header.sensitivity > 0 && rec.header.sensitivity < 50) ? rec.header.m_yaw * rec.header.sensitivity : 0;
     const T = {
@@ -141,6 +225,7 @@
       dist: new Float32Array(N), overlap: new Uint8Array(N), wasted: new Float32Array(N),
       ax: new Float32Array(N), ay: new Float32Array(N), az: new Float32Array(N), board: new Uint8Array(N), boardE: new Float32Array(N), slamE: new Float32Array(N), act: new Float32Array(N), capE: new Float32Array(N), capped: new Uint8Array(N), gainV: new Float32Array(N), optV: new Float32Array(N), wastedV: new Float32Array(N), inWin: new Int8Array(N), steer: new Uint8Array(N), yawRatio: new Float32Array(N), sub: new Uint8Array(N)
     };
+    const mv = opt.maxvel, clampMv = v => v > mv ? mv : v < -mv ? -mv : v;
     const baseTick = F.tick[0];
     let distAcc = 0;
     for (let i = 0; i < N; i++) {
@@ -173,11 +258,12 @@
       if ((F.flags[i - 1] & 1) && (F.flags[i] & 1)) { T.kind[i] = KIND.GROUND; continue; }
 
       let vx = F.vx[i - 1], vy = F.vy[i - 1], vz = F.vz[i - 1] - hg;
-      const w = wishOf(F.yaw[i], fm, sm, opt.maxspeed);
+      const hasWish = wishOf(F.yaw[i], fm, sm, opt.maxspeed);
+      const wx = W[0], wy = W[1], ws = W[2];
       let a = 0, d = 0, ax = vx, ay = vy, az = vz;
-      if (w) {
-        const r = airAccel(vx, vy, vz, w, opt.aa, dt, opt.cap, 1);
-        ax = r[0]; ay = r[1]; az = r[2]; a = r[3]; d = r[4];
+      if (hasWish) {
+        airAccel(vx, vy, vz, wx, wy, ws, opt.aa, dt, opt.cap);
+        ax = S[0]; ay = S[1]; az = S[2]; a = S[3]; d = S[4];
         T.dproj[i] = d;
       }
       T.accelA[i] = a; T.ax[i] = ax; T.ay[i] = ay; T.az[i] = az;
@@ -186,18 +272,22 @@
       // what the move/clip produced (undo 2nd gravity half)
       const cx = F.vx[i], cy = F.vy[i], cz = F.vz[i] + hg;
       // sv_maxvelocity per-axis clamp (CheckVelocity) — test the pure-air prediction with the clamp applied
-      const mv = opt.maxvel, cl = v => v > mv ? mv : v < -mv ? -mv : v;
-      const px = cl(ax), py = cl(ay), pz = cl(az - hg);
+      const px = clampMv(ax), py = clampMv(ay), pz = clampMv(az - hg);
       const capped = px !== ax || py !== ay || pz !== az - hg;
       const airErr = Math.hypot(px - F.vx[i], py - F.vy[i], pz - F.vz[i]);
       let rx = ax - cx, ry = ay - cy, rz = az - cz, rl = Math.hypot(rx, ry, rz);
       if (capped && airErr < 0.05) { rl = 0; T.capE[i] = 0.5 * (px * px + py * py + pz * pz) - 0.5 * (ax * ax + ay * ay + (az - hg) ** 2); T.capped[i] = 1; }
       else {
         // clamp hit while also touching something: remove the clamped axes from the residual and book their energy to the cap
-        const rec3 = [F.vx[i], F.vy[i], F.vz[i]], pre3 = [ax, ay, az - hg], res3 = [rx, ry, rz];
         let ce = 0, hit = false;
-        for (let k = 0; k < 3; k++) if (Math.abs(Math.abs(rec3[k]) - mv) < 0.01 && Math.abs(pre3[k]) > mv - 0.01) { hit = true; ce += 0.5 * (mv * mv - pre3[k] * pre3[k]); res3[k] = 0; }
-        if (hit) { T.capE[i] = ce; T.capped[i] = 1; rx = res3[0]; ry = res3[1]; rz = res3[2]; rl = Math.hypot(rx, ry, rz); if (rl > 0.05) { T.kind[i] = KIND.RAMP; } }
+        for (let k = 0; k < 3; k++) {
+          const recK = k === 0 ? F.vx[i] : k === 1 ? F.vy[i] : F.vz[i], preK = k === 0 ? ax : k === 1 ? ay : az - hg;
+          if (Math.abs(Math.abs(recK) - mv) < 0.01 && Math.abs(preK) > mv - 0.01) {
+            hit = true; ce += 0.5 * (mv * mv - preK * preK);
+            if (k === 0) rx = 0; else if (k === 1) ry = 0; else rz = 0;
+          }
+        }
+        if (hit) { T.capE[i] = ce; T.capped[i] = 1; rl = Math.hypot(rx, ry, rz); }
       }
       T.resid[i] = rl;
       let kind = KIND.AIR, nx = 0, ny = 0, nz = 0;
@@ -214,38 +304,40 @@
         if (F.flags[i] & 1) kind = KIND.GROUND;
       }
       T.kind[i] = kind; T.nx[i] = nx; T.ny[i] = ny; T.nz[i] = nz;
+      // multi-plane tick clamped on one horizontal axis (riding a ramp at the cap, where the clip itself pushed that
+      // axis past sv_maxvelocity): book the clamp's energy to the cap. Kind and residual stay as they are.
+      if (kind === KIND.OTHER && !T.capped[i] && T.dEtot[i] <= 2000) {
+        const atX = Math.abs(Math.abs(F.vx[i]) - mv) < 0.01, atY = Math.abs(Math.abs(F.vy[i]) - mv) < 0.01;
+        if ((atX !== atY) && Math.abs(Math.abs(F.vz[i]) - mv) >= 0.01) {
+          const ce = otherCapE(ax, ay, az, cx, cy, cz, atX ? 0 : 1, mv);
+          if (ce < 0) { T.capE[i] = ce; T.capped[i] = 1; }
+        }
+      }
       const ec = 0.5 * (cx * cx + cy * cy + cz * cz);
       T.dEclip[i] = (kind === KIND.AIR) ? 0 : ec - e1;
-      if (!w || kind === KIND.GROUND || kind === KIND.OTHER || (T.capped[i] && kind !== KIND.AIR)) continue;
+      if (!hasWish || kind === KIND.GROUND || kind === KIND.OTHER || (T.capped[i] && kind !== KIND.AIR)) continue;
 
       // ---- optimality ----
       const vh = Math.hypot(vx, vy);
       if (vh < 1) continue;
       const vdir = Math.atan2(vy, vx) * 180 / Math.PI;
-      const wdir = Math.atan2(w.y, w.x) * 180 / Math.PI;
+      const wdir = Math.atan2(wy, wx) * 180 / Math.PI;
       const rel = wrap180(wdir - vdir); // +: wishdir left of velocity
       const side = rel >= 0 ? 1 : -1;
       T.ang[i] = Math.abs(rel);
-      const evalTheta = (thetaDeg) => {
-        const th = (vdir + side * thetaDeg) * Math.PI / 180;
-        const ww = { x: Math.cos(th), y: Math.sin(th), speed: w.speed };
-        let r = airAccel(vx, vy, vz, ww, opt.aa, dt, opt.cap, 1);
-        let ox = r[0], oy = r[1], oz = r[2];
-        if (kind !== KIND.AIR) { const c2 = clip(ox, oy, oz, nx, ny, nz); ox = c2[0]; oy = c2[1]; oz = c2[2]; }
-        return 0.5 * (ox * ox + oy * oy + oz * oz);
-      };
+      const surf = kind !== KIND.AIR;
       let baseE;
-      if (kind === KIND.AIR) baseE = e0; else { const c0 = clip(vx, vy, vz, nx, ny, nz); baseE = 0.5 * (c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]); }
+      if (!surf) baseE = e0; else { clip(vx, vy, vz, nx, ny, nz); baseE = 0.5 * (C[0] * C[0] + C[1] * C[1] + C[2] * C[2]); }
       let bestT = 90, bestE = -Infinity;
-      if (kind === KIND.AIR) { bestT = Math.acos(Math.max(-1, Math.min(1, 0 / vh))) * 180 / Math.PI; bestE = evalTheta(bestT); }
+      if (!surf) { bestT = Math.acos(Math.max(-1, Math.min(1, 0 / vh))) * 180 / Math.PI; bestE = evalTheta(bestT, vdir, side, ws, vx, vy, vz, false, nx, ny, nz, opt); }
       else {
-        for (let th = 0; th <= 180; th += 2) { const e = evalTheta(th); if (e > bestE) { bestE = e; bestT = th; } }
+        for (let th = 0; th <= 180; th += 2) { const e = evalTheta(th, vdir, side, ws, vx, vy, vz, true, nx, ny, nz, opt); if (e > bestE) { bestE = e; bestT = th; } }
         let lo = Math.max(0, bestT - 2), hi = Math.min(180, bestT + 2);
         for (let k = 0; k < 40; k++) {
           const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
-          if (evalTheta(m1) < evalTheta(m2)) lo = m1; else hi = m2;
+          if (evalTheta(m1, vdir, side, ws, vx, vy, vz, true, nx, ny, nz, opt) < evalTheta(m2, vdir, side, ws, vx, vy, vz, true, nx, ny, nz, opt)) lo = m1; else hi = m2;
         }
-        bestT = (lo + hi) / 2; bestE = evalTheta(bestT);
+        bestT = (lo + hi) / 2; bestE = evalTheta(bestT, vdir, side, ws, vx, vy, vz, true, nx, ny, nz, opt);
       }
       const actualE = (kind === KIND.AIR) ? e1 : ec;
       const optGain = bestE - baseE, actGain = actualE - baseE;
@@ -277,13 +369,14 @@
       if (T.kind[i] !== KIND.OTHER) continue;
       let near = 0;
       for (let k = Math.max(1, i - 3); k <= Math.min(N - 1, i + 3); k++) if (T.kind[k] === KIND.RAMP) near++;
-      const gravOnly = 0.5 * (F.vx[i - 1] ** 2 + F.vy[i - 1] ** 2) ; // unused, kept for clarity
       const pushed = T.dEtot[i] > 2000; // energy appeared from nowhere => trigger/booster/base velocity
       T.sub[i] = pushed ? 2 : (near >= 2 ? 1 : 3); // 1 seam, 2 push, 3 other collision
     }
 
     // ---------------- segments: stages from events ----------------
-    const evs = rec.events.slice().sort((a, b) => a.tick - b.tick);
+    // event ticks index frames: keep out-of-range ones (corrupt or cut files) inside the replay
+    const clampTick = t => (t >= 0 ? (t <= N - 1 ? t : N - 1) : 0);
+    const evs = (rec.events || []).map(e => (e.tick >= 0 && e.tick <= N - 1) ? e : Object.assign({}, e, { tick: clampTick(e.tick) })).sort((a, b) => a.tick - b.tick);
     const endEv = evs.find(e => e.type === 2 && e.index === 99);
     const endI = endEv ? Math.min(endEv.tick, N - 1) : N - 1;
     let startI = 0;
@@ -310,6 +403,7 @@
       }
       if (cur) stages.push({ name: 'Stage ' + cur.index, index: cur.index, a: cur.a, b: endI });
       startI = stages.length ? stages[0].a : ((evs.find(e => e.type === 3) || {}).tick || 0);
+      if (startI > endI) startI = 0;
     } else {
       const starts = evs.filter(e => e.type === 3 && e.tick < endI);
       startI = starts.length ? starts[starts.length - 1].tick : 0;
@@ -484,7 +578,8 @@
   // a map's sv_maxvelocity shows up as an axis value repeated exactly at a round-ish number
   function detectMaxvel(rec) {
     const F = rec.frames, cnt = new Map();
-    for (let i = 0; i < rec.n; i++) for (const v of [F.vx[i], F.vy[i], F.vz[i]]) { const a = Math.abs(v); if (a >= 2000 && Number.isInteger(a)) cnt.set(a, (cnt.get(a) || 0) + 1); }
+    const add = v => { const a = Math.abs(v); if (a >= 2000 && Number.isInteger(a)) cnt.set(a, (cnt.get(a) || 0) + 1); };
+    for (let i = 0; i < rec.n; i++) { add(F.vx[i]); add(F.vy[i]); add(F.vz[i]); }
     let best = 0, bc = 2; for (const [v, c] of cnt) if (c > bc) { best = v; bc = c; }
     return best;
   }
