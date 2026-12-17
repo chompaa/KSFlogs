@@ -47,7 +47,7 @@ button,select,input{font:inherit;color:inherit}
 .nav .sp{flex:1}
 #sugg{position:fixed;top:70px;left:60px;width:min(470px,40vw);background:#161616;border:1px solid #3a3a3a;z-index:40;display:none;max-height:320px;overflow:auto}
 #sugg div{padding:6px 10px;cursor:pointer;display:flex;justify-content:space-between}
-#sugg div:hover{background:#22344d}
+#sugg div:hover,#sugg div.on{background:#22344d}
 </style>
 <header class="head">
   <a href="#home" aria-label="KSFlogs home" class="brand"><svg class="logo" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#1a1a1a" stroke="#cfcfcf" stroke-width="2"/><path d="M8 28 L19 10 L23 10 L13 28Z" fill="#e8e8e8"/><path d="M17 28 L26 14 L30 14 L22 28Z" fill="#3db0ff"/></svg><span class="wm">KSF<b>logs</b></span></a>
@@ -141,7 +141,7 @@ button,select,input{font:inherit;color:inherit}
   <div class="itabs" id="modeTabs"></div>
 </div>
 <div class="prow">
-  <div class="pl"><div class="pn"><a id="pName" href="#">—</a><a id="pX" href="#" title="Back to the map rankings" aria-label="Back to the map rankings">✖</a></div><div class="sub" id="segRow"></div></div>
+  <div class="pl"><div class="pn"><a id="pName" href="#players">—</a><a id="pX" href="#maps" title="Back to the map rankings" aria-label="Back to the map rankings">✖</a></div><div class="sub" id="segRow"></div></div>
   <span style="flex:1"></span>
   <div class="itabs" id="viewTabs"></div>
 </div>

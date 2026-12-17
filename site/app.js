@@ -44,6 +44,8 @@ const pidOf = f => { const fp = fileParts(f); if (!fp) return null; const p = PL
 const nameOf = f => { const fp = fileParts(f); if (!fp) return null; const p = PLAYER_BY_ID.get(fp.playerId); return p && p.name ? p.name : 'Player #' + fp.playerId; };
 // accepts a Steam ID, an id:<n> key or a bare KSF player ID (old links)
 const normPid = x => { if (!x) return x; if (/^\d+$/.test(x)) { const p = PLAYER_BY_ID.get(+x); return p && p.steam ? p.steam : 'id:' + x; } return x; };
+// a replay whose file name doesn't identify the player is shown under its file name, never as "unknown"
+const fileStem = f => String(f || '').replace(/^.*\//, '').replace(/\.rec$/i, '') || 'Uploaded run';
 const steam64 = st => { const m = /^STEAM_\d:([01]):(\d+)$/.exec(st || ''); return m ? (76561197960265728n + BigInt(m[2]) * 2n + BigInt(m[1])).toString() : null; };
 const LOCAL_KEY = 'ksflogs:uploads';
 let LOCAL = []; try { LOCAL = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'); } catch (e) { LOCAL = []; }
@@ -121,7 +123,7 @@ async function loadHosted() {
     for (;;) {
       const r = await fetch(`${API}/api/logs?after=${after}&limit=5000`); if (!r.ok) throw new Error('HTTP ' + r.status);
       const j = await r.json();
-      for (const e of j.logs) if (e.s) HOSTED.set(e.file, { file: e.file, map: e.map, time: e.time, rank: null, player: nameOf(e.file) || 'Unknown surfer', s: e.s, hosted: 1, unv: !e.v });
+      for (const e of j.logs) if (e.s) HOSTED.set(e.file, { file: e.file, map: e.map, time: e.time, rank: null, player: nameOf(e.file) || fileStem(e.file), s: e.s, hosted: 1, unv: !e.v });
       if (!j.next) break; after = j.next;
     }
   } catch (e) { console.warn('Could not load hosted logs', e); flash('Could not reach the KSFlogs server, showing bundled logs only', true); }
@@ -181,7 +183,7 @@ function loadRun(buf, name, meta) {
   const fi = rec.fileInfo || {};
   const ref = REF.runs.find(r => r.file === name.replace(/^.*\//, '')) || null;
   let store = {}; try { store = JSON.parse(localStorage.getItem('ksflogs:file:' + name) || '{}'); } catch (e) { }
-  const run = { buf, rec, R, sum, name, map, ref, meta: Object.assign({ player: nameOf(name) || (ref && ref.player) || store.player || 'Unknown surfer' }, meta || {}) };
+  const run = { buf, rec, R, sum, name, map, ref, meta: Object.assign({ player: nameOf(name) || (ref && ref.player) || store.player || fileStem(name) }, meta || {}) };
   run.zone = fi.zone || 0;
   run.parses = computeParses(run);
   return run;
@@ -246,10 +248,11 @@ function idx() {
   if (IDX) return IDX;
   const players = new Map(), byMap = new Map(), flaggedByMap = new Map();
   for (const r of allRefRuns()) {
+    if (!r.player || r.player === 'Unknown surfer') r.player = fileStem(r.file); // older uploads stored this placeholder
     r.pid = pidOf(r.file) || 'n:' + r.player;
     const known = nameOf(r.file); if (known && !/^Player #/.test(known)) r.player = known;
     let P = players.get(r.pid); if (!P) { P = { pid: r.pid, name: r.player, runs: [] }; players.set(r.pid, P); }
-    P.runs.push(r); if (r.player && r.player !== 'Unknown surfer') P.name = r.player;
+    P.runs.push(r); if (r.player) P.name = r.player;
     if (!r.unv && logFlag(r)) { if (!flaggedByMap.has(r.map)) flaggedByMap.set(r.map, []); flaggedByMap.get(r.map).push(r); }
     if (r.unv || logFlag(r)) continue; // unverified and flagged logs stay out of rankings and parse pools
     if (!byMap.has(r.map)) byMap.set(r.map, []); byMap.get(r.map).push(r);
@@ -339,7 +342,8 @@ function lbCurve() {
   return (CURVE = { a: med(as), b: med(bs), nRef: med(ns), n: bs.length });
 }
 function timeParse(map, t, rank, self) {
-  const lb = (REF.recs[map.name] || []).slice().sort((x, y) => x - y), N = Math.max(map.completions || 0, lb.length, 1), k0 = lb.length, eps = 0.0015;
+  const lb = (REF.recs[map.name] || []).slice().sort((x, y) => x - y), k0 = lb.length, eps = 0.0015;
+  let N = Math.max(map.completions || 0, lb.length, 1);
   const selfPid = pidOf(self);
   if (!rank && map.wr && t <= map.wr + eps) rank = 1;
   if (!rank && k0 && t <= lb[k0 - 1] + eps) rank = 1 + lb.filter(x => x < t - eps).length;
@@ -368,7 +372,9 @@ function timeParse(map, t, rank, self) {
     else if (isFinite(raw)) est = Math.min(N, Math.max(floor, Math.round(raw)));
     else { est = floor; upper = true; }
   }
-  const place = rank || est, p = place === 1 ? 100 : N > 1 ? 100 * (N - place) / (N - 1) : 100;
+  const place = rank || est;
+  N = Math.max(N, place || 1); // a time slower than a complete snapshot leaderboard adds a place (never a negative parse)
+  const p = place === 1 ? 100 : N > 1 ? 100 * (N - place) / (N - 1) : 100;
   const others = (idx().byMap.get(map.name) || []).filter(r => r.file !== self).map(r => r.time);
   const logP = others.length ? pctl(t, others, false) : NaN;
   const rankTxt = rank ? '#' + rank : upper ? 'outside the top ' + k0 : '≈#' + est.toLocaleString();
@@ -565,11 +571,31 @@ function pickSuggestion(d) {
   go('#map/' + encodeURIComponent(m));
 }
 sugg.addEventListener('click', e => { const d = e.target.closest('[data-m],[data-p]'); if (d) pickSuggestion(d); });
-q.addEventListener('keydown', e => { if (e.key === 'Enter') { q.dispatchEvent(new Event('input')); const d = sugg.querySelector('[data-m],[data-p]'); if (d) pickSuggestion(d); } if (e.key === 'Escape') { sugg.style.display = 'none'; S.pickMapFor = null; q.placeholder = 'Search a map or player'; } });
+// arrow keys move through the suggestions; Enter opens the highlighted one (or the first)
+function suggNav(e) {
+  if (sugg.style.display !== 'block' || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return false;
+  const items = [...sugg.querySelectorAll('[data-m],[data-p]')]; if (!items.length) return false;
+  const k = items.findIndex(x => x.classList.contains('on')), n = e.key === 'ArrowDown' ? (k + 1) % items.length : k <= 0 ? items.length - 1 : k - 1;
+  items.forEach((x, i) => x.classList.toggle('on', i === n)); items[n].scrollIntoView({ block: 'nearest' }); e.preventDefault(); return true;
+}
+const suggPicked = () => sugg.style.display === 'block' ? sugg.querySelector('.on[data-m],.on[data-p]') : null;
+q.addEventListener('keydown', e => { if (suggNav(e)) return; if (e.key === 'Enter') { const on = suggPicked(); if (on) return pickSuggestion(on); q.dispatchEvent(new Event('input')); const d = sugg.querySelector('[data-m],[data-p]'); if (d) pickSuggestion(d); } if (e.key === 'Escape') { sugg.style.display = 'none'; S.pickMapFor = null; q.placeholder = 'Search a map or player'; } });
 $('#qbtn').onclick = () => { q.dispatchEvent(new Event('input')); const d = sugg.querySelector('[data-m],[data-p]'); if (d) pickSuggestion(d); else q.focus(); };
 addEventListener('click', e => { if (!e.target.closest('.srch') && !e.target.closest('#sugg') && e.target.id !== 'hq') sugg.style.display = 'none'; });
 addEventListener('scroll', () => { sugg.style.display = 'none'; });
 q.placeholder = 'Search a map or player';
+q.title = 'Search a map or player (press / to focus)'; q.setAttribute('aria-label', 'Search maps and players');
+// keyboard: "/" or Ctrl/⌘+K focuses search (the big one on the home page), Escape closes menus, suggestions and tooltips
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closeMenu(); sugg.style.display = 'none'; gtip.style.display = 'none'; return; }
+  const slash = e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey, ck = (e.key === 'k' || e.key === 'K') && (e.ctrlKey || e.metaKey) && !e.altKey;
+  if (!slash && !ck) return;
+  const a = document.activeElement;
+  if (slash && a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) return;
+  const hq = $('#hq'), t = hq && hq.offsetParent ? hq : q;
+  if (!t.offsetParent) return; // search box hidden (small screens)
+  e.preventDefault(); t.focus(); t.select();
+});
 
 // ------------------------------------------------------------------ chrome: title, fight bar, tabs
 const ICONS = {
@@ -597,6 +623,9 @@ function readHash() {
   const h = location.hash.slice(1), parts = h.split('/').map(x => { try { return decodeURIComponent(x); } catch (e) { return x; } });
   S.page = null;
   if (h === '' || h === 'home') { S.page = { k: 'home' }; return; }
+  // friendly aliases for guessable addresses; #rankings is the report's Rankings tab only while a log is open
+  const alias = ROUTE_ALIAS[parts[0].toLowerCase()] || (parts[0] === 'rankings' && (parts.length > 1 || !S.A) ? 'players' : null);
+  if (alias) { history.replaceState(null, '', location.pathname + location.search + '#' + [alias].concat(h.split('/').slice(1)).join('/')); return readHash(); }
   if (parts[0] === 'signin' && parts[1]) { const me = acceptSignIn(parts.slice(1).join('/')); history.replaceState(null, '', location.pathname + location.search + (me ? '#player/' + enc(me.pid) : '#home')); renderAcct(); return readHash(); }
   if (parts[0] === 'signin-failed') { flash('Steam sign-in didn’t complete' + (parts[1] && parts[1] !== 'cancelled' ? ': ' + parts[1] : ''), true); history.replaceState(null, '', location.pathname + location.search + '#home'); return readHash(); }
   if (parts[0] === 'about' || parts[0] === 'privacy') { S.page = { k: parts[0] }; return; }
@@ -604,20 +633,21 @@ function readHash() {
   if (parts[0] === 'map' && parts[1]) { S.page = { k: 'map', map: parts[1], pid: normPid(parts[2]) || null }; return; }
   if (parts[0] === 'player' && parts[1]) { S.page = { k: 'player', pid: normPid(parts[1]) }; return; }
   if (parts[0] === 'players') { S.page = { k: 'players', board: parts[1], type: parts[2] }; return; }
-  if (parts[0] === 'maps') { S.page = { k: 'maps' }; if (parts[1]) S.mf.tier = +parts[1].replace(/\D/g, '') || 0; return; }
+  if (parts[0] === 'maps') { S.page = { k: 'maps' }; S.mf.tier = Math.min(8, +(parts[1] || '').replace(/\D/g, '') || 0); return; }
   if (parts[0] === 'uploads') { S.page = { k: 'uploads' }; return; }
   if (parts[0] === 'library') { S.page = { k: 'library' }; loadLibrary().then(() => { if (S.page && S.page.k === 'library') renderAll(); }); return; }
   if (MODES.some(m => m[0] === h)) { S.mode = h; return; }
   const [v, t] = h.split('-'); if (VIEWS.some(x => x[0] === v)) { S.mode = 'analyze'; S.view = v; if (TYPES.some(x => x[0] === t)) S.type = t; return; }
-  if (h && !/^(rankings|compare|replay)/.test(h)) S.page = { k: 'notfound' };
+  if (h) S.page = { k: 'notfound' };
 }
+const ROUTE_ALIAS = { logs: 'library', log: 'library', upload: 'uploads', leaderboard: 'players', leaderboards: 'players', ranking: 'players', tiers: 'maps', profile: 'me' };
 addEventListener('hashchange', () => { readHash(); renderAll(); scrollTo(0, 0); });
 
 function renderTitle() {
   const A = S.A; if (!A) return;
   const fi = A.rec.fileInfo;
   $('#rtitle').innerHTML = `Report: <b>${esc(A.map ? A.map.name : 'Unknown map')}</b> — ${esc(A.meta.player)} · ${esc(A.name)}${fi ? ' · recorded ' + esc(fi.date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })) : ''} · ${A.rec.n.toLocaleString()} ticks` +
-    (LIB && LIB.some(e => e.file === A.name) ? ` · <span class="dd" id="shareLnk" style="color:#3db0ff">Copy report link</span>` : '') +
+    (canShare(A) ? ` · <span class="dd" id="shareLnk" style="color:#3db0ff">Copy report link</span>` : '') +
     (S.runs.length > 1 ? ` · <span class="dd" id="runPick" style="color:#3db0ff">Switch log</span>` : '');
   const sl = $('#shareLnk'); if (sl) sl.onclick = async () => { const l = shareLink(A); try { await navigator.clipboard.writeText(l); flash('Report link copied'); } catch (e) { flash(l); } };
   const rp = $('#runPick'); if (rp) rp.onclick = e => openMenu(e.currentTarget, S.runs.map(r => ({ label: `${esc(r.meta.player)} · ${esc(r.map ? r.map.name : '?')} · ${tfmt(r.sum.ticks * .015)}`, on: r === S.A, act: () => { S.A = r; S.seg = 0; S.range = null; S.cursor = r.R.startI; renderAll(); } })));
@@ -659,7 +689,7 @@ class TimeChart {
     this.el = el; this.cfg = cfg; el.classList.add('chart');
     el.innerHTML = `<canvas></canvas><canvas style="position:absolute;inset:0"></canvas><div class="tip"></div>`;
     [this.cv, this.ov] = el.querySelectorAll('canvas'); this.tip = el.querySelector('.tip');
-    this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(el);
+    this.ro = new ResizeObserver(() => { if (!el.isConnected) return this.ro.disconnect(); this.draw(); }); this.ro.observe(el); // let go once the chart leaves the page
     const ov = this.ov; ov.style.touchAction = 'pan-y';
     ov.addEventListener('pointerdown', e => { this.drag = { x0: e.offsetX, x1: e.offsetX }; ov.setPointerCapture(e.pointerId); });
     ov.addEventListener('pointermove', e => { if (this.drag) this.drag.x1 = e.offsetX; this.hover(e.offsetX, e.offsetY); });
@@ -1102,7 +1132,7 @@ function mountTimeline(el, opts) {
   });
   cv.addEventListener('pointerleave', () => tip.style.display = 'none');
   cv.addEventListener('click', e => { const t = timeOf(e.offsetX); S.cursor = Math.max(a, Math.min(b, a + Math.round(t / R.opt.dt))); draw(); if (opts.onSeek) opts.onSeek(S.cursor); });
-  new ResizeObserver(() => draw()).observe(sc);
+  const ro = new ResizeObserver(() => { if (!sc.isConnected) return ro.disconnect(); draw(); }); ro.observe(sc);
   const api = { draw, follow() { const px = xOf(tickT(S.cursor)); if (px < 40 || px > sc.clientWidth - 40) sc.scrollLeft = tickT(S.cursor) * pps - sc.clientWidth * .3; draw(); } };
   draw();
   return api;
@@ -1166,7 +1196,7 @@ V.compare = () => {
     panel('Speed overlay', '', mount('c-c2', el => new TimeChart(el, { a: RA.startI, b: RA.endI, height: 210, markers: zoneMarkers(), series: [{ name: A.meta.player, color: C.acc, get: i => RA.T.spd[i] }, { name: B.meta.player, color: '#eee', get: i => { const j = RB.startI + (i - RA.startI); return j <= RB.endI ? RB.T.spd[j] : NaN; }, width: 1.1 }] })) + legend([[A.meta.player, C.acc], [B.meta.player, '#eee']])) + mount('m-b', bindB);
 };
 function bindB() {
-  const i = $('#fileB'); if (i) i.onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const r = loadRun(await f.arrayBuffer(), f.name); S.runs.push(r); remember(r); S.B = r; renderAll(); } catch (err) { flash(err.message, true); } e.target.value = ''; };
+  const i = $('#fileB'); if (i) i.onchange = async e => { const f = e.target.files[0]; if (!f) return; try { e.target.value = ''; if (f.name === S.A.name) { flash('That is the log you are viewing. Pick a different one to compare.', true); return; } const r = loadRun(await f.arrayBuffer(), f.name), k = S.runs.findIndex(x => x.name === r.name); if (k >= 0) S.runs[k] = r; else S.runs.push(r); remember(r); S.B = r; renderAll(); } catch (err) { flash(err.message, true); } e.target.value = ''; };
   const pb = $('#pickB'); if (pb) pb.onclick = e => openMenu(e.currentTarget, S.runs.filter(r => r !== S.A).map(r => ({ label: `${esc(r.meta.player)} · ${esc(r.map ? r.map.name : '?')} · ${tfmt(r.sum.ticks * .015)}`, on: r === S.B, act: () => { S.B = r; renderAll(); } })));
 }
 
@@ -2359,10 +2389,12 @@ async function openLibraryReplay(file, meta) {
   presetMine(run);
   const u = new URL(location.href); u.searchParams.set('rec', f); history.replaceState(null, '', u.pathname + u.search + location.hash); renderTitle();
 }
-function shareLink(run) { const u = new URL(location.href); u.hash = 'tables-summary'; u.search = ''; u.searchParams.set('rec', run.name); return u.href; }
+function shareLink(run) { const u = new URL(location.href); u.hash = S.page ? 'tables-summary' : reportHash(); u.search = ''; u.searchParams.set('rec', run.name); if (run.map) u.searchParams.set('map', run.map.name); return u.href; }
+// a report can be shared when anyone can fetch its replay: hosted on this site or stored on the KSFlogs API
+const canShare = run => !!run && ((LIB && LIB.some(e => e.file === run.name)) || (API && HOSTED.has(run.name)));
 V.library = () => {
   const rows = (LIB || []);
-  return panel('Replay library', 'replays hosted on this site · open one to get a report you can share as a link', rows.length ? `<table id="libtbl"><thead><tr><th>Map</th><th>Player</th><th class="r">Time</th><th class="r">Rank</th><th></th><th></th></tr></thead><tbody>${rows.map((e, k) => `<tr><td>${mapLink(e.map)}</td><td>${e.file && pidOf(e.file) ? `<a href="#player/${pidOf(e.file)}">${esc(e.player)}</a>` : esc(e.player)}</td><td class="r num">${tfmt(e.time)}</td><td class="r">${e.rank ? '#' + esc(e.rank) : ''}</td><td><span class="dd" data-open="${k}" style="color:#3db0ff">Open report</span></td><td>${e.source ? `<a href="${esc(e.source)}">source ↗</a>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div style="color:#888">No hosted replays found. On a local copy or in the Claude preview the library is unavailable — upload a .rec instead.</div>') +
+  return panel('Replay library', 'replays hosted on this site · open one to get a report you can share as a link', rows.length ? `<table id="libtbl"><thead><tr><th>Map</th><th>Player</th><th class="r">Time</th><th class="r">Rank</th><th></th><th></th></tr></thead><tbody>${rows.map((e, k) => `<tr><td>${mapLink(e.map)}</td><td>${e.file && pidOf(e.file) ? `<a href="#player/${enc(pidOf(e.file))}">${esc(e.player)}</a>` : esc(e.player)}</td><td class="r num">${tfmt(e.time)}</td><td class="r">${e.rank ? '#' + esc(e.rank) : ''}</td><td><span class="dd" data-open="${k}" style="color:#3db0ff">Open report</span></td><td>${e.source ? `<a href="${esc(e.source)}">source ↗</a>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div style="color:#888">No replays are hosted with this copy of the site. <a href="#uploads">Upload a .rec</a> to get a report.</div>') +
     mount('m-lib', () => { const t = $('#libtbl'); if (t) t.onclick = async e => { const d = e.target.closest('[data-open]'); if (!d) return; const en = LIB[+d.dataset.open]; try { S.page = null; await openLibraryReplay(en.file, { map: en.map, player: en.player }); S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary'; history.pushState(null, '', location.pathname + location.search + '#tables-summary'); renderAll(); } catch (err) { flash(err.message, true); } }; });
 };
 
@@ -2383,7 +2415,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('click', e => { const d = e.target.closest('[data-showall]'); if (!d) return; document.querySelectorAll(`#${d.dataset.showall} tr[hidden]`).forEach(t => t.hidden = false); d.remove(); });
 document.addEventListener('click', async e => {
-  const d = e.target.closest('[data-openfile]'); if (!d) return; e.preventDefault();
+  const d = e.target.closest('[data-openfile]'); if (!d || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return; e.preventDefault();
   const file = d.dataset.openfile, have = S.runs.find(x => x.name === file);
   const to = d.dataset.to || 'tables';
   S.page = null; S.type = 'summary'; if (to === 'replay') { S.mode = 'replay'; } else { S.mode = 'analyze'; S.view = to; }
@@ -2394,7 +2426,7 @@ document.addEventListener('click', async e => {
 });
 const ksfReplay = r => `https://ksf.surf/replays/${enc(r.map)}/${enc(r.file)}`;
 // a log's name opens its full report when the replay is stored, otherwise the player's breakdown on that map
-const logNameLink = (r, color, cls) => hasRec(r) ? `<a href="#" class="${cls || 'plink'}" data-openfile="${esc(r.file)}" data-to="tables" data-map="${esc(r.map)}" data-player="${esc(r.player)}" style="color:${color}" title="Open the full report">${esc(r.player)}</a>` : `<a class="${cls || 'plink'}" href="#map/${enc(r.map)}/${enc(r.pid)}" style="color:${color}">${esc(r.player)}</a>`;
+const logNameLink = (r, color, cls) => hasRec(r) ? `<a href="${recHref(r, 'tables')}" class="${cls || 'plink'}" data-openfile="${esc(r.file)}" data-to="tables" data-map="${esc(r.map)}" data-player="${esc(r.player)}" style="color:${color}" title="Open the full report">${esc(r.player)}</a>` : `<a class="${cls || 'plink'}" href="#map/${enc(r.map)}/${enc(r.pid)}" style="color:${color}">${esc(r.player)}</a>`;
 // a metric value coloured by its parse, with the comparison on hover
 function metricCell(r, k) {
   const sk = logParse(r).skill, x = sk.metrics[k], m = METRICS.find(q => q.k === k);
@@ -2403,11 +2435,13 @@ function metricCell(r, k) {
 }
 const isSnapshot = r => !!r.rank && !r.hosted && !r.local && !HOSTED.has(r.file);
 const hasRec = r => S.runs.some(x => x.name === r.file) || HOSTED.has(r.file) || LOCALREC.has(r.file) || (LIB && LIB.some(e => e.file === r.file));
-const openLink = (r, to, label, cls) => `<a href="#" class="${cls || ''}" data-openfile="${esc(r.file)}" data-to="${to}" data-map="${esc(r.map)}" data-player="${esc(r.player)}">${label}</a>`;
+// a real address for every "open report" link, so ctrl/middle-click and "copy link" work; a plain click stays in the page
+const recHref = (r, to) => esc(`?rec=${encodeURIComponent(r.file)}${r.map ? '&map=' + encodeURIComponent(r.map) : ''}#${to === 'replay' ? 'replay' : (to || 'tables') + '-summary'}`);
+const openLink = (r, to, label, cls) => `<a href="${recHref(r, to)}" class="${cls || ''}" data-openfile="${esc(r.file)}" data-to="${to}" data-map="${esc(r.map)}" data-player="${esc(r.player)}">${label}</a>`;
 function reportCell(r) {
   if (hasRec(r)) return openLink(r, 'tables', 'Report') + ' · ' + openLink(r, 'replay', '▶ Replay');
   if (r.local) return `<span style="color:#777"${tipAttr('Upload this .rec again to reopen its full report')}>uploaded</span>`;
-  return (API ? `<span class="getrec" data-getrec="${esc(r.file)}"${tipAttr('Fetch this run’s replay from ksf.surf and add it to KSFlogs, with its full report and 3D replay. Needs a Steam sign-in.')}>▶ Get replay</span> · ` : '') +
+  return (API ? `<span class="getrec" data-getrec="${esc(r.file)}"${tipAttr('Fetch this run’s replay from ksf.surf and add it to KSFlogs, with its full report and 3D replay. Needs a Steam sign-in.')}>${GETTING.has(r.file) ? 'Fetching…' : '▶ Get replay'}</span> · ` : '') +
     `<a href="${ksfReplay(r)}" target="_blank" rel="noopener" style="color:#888"${tipAttr('This run comes from the ksf.surf records snapshot. Opens its replay on ksf.surf.')}>on ksf.surf ↗</a>`;
 }
 // Fetch a top time's replay from ksf.surf (through our API, which caches it), analyse it here, then have the API store it.
@@ -2417,7 +2451,8 @@ async function requestLog(file) {
   if (GETTING.has(file)) return;
   if (!ME && !adminToken()) { flash('Sign in through Steam (top right) to add ksf.surf replays to KSFlogs', true); return; }
   const r0 = allRefRuns().find(r => r.file === file) || {};
-  GETTING.add(file); flash('Fetching the replay from ksf.surf…');
+  const label = t => document.querySelectorAll(`[data-getrec="${CSS.escape(file)}"]`).forEach(el => el.textContent = t);
+  GETTING.add(file); label('Fetching…'); flash('Fetching the replay from ksf.surf…');
   try {
     const res = await fetch(`${API}/api/ksf/${encodeURIComponent(file)}`);
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
@@ -2431,7 +2466,7 @@ async function requestLog(file) {
     if (!S.runs.some(x => x.name === file)) S.runs.push(run);
     dataChanged(); flash(`Added ${r0.player || 'the run'} on ${e.map} to KSFlogs`);
     renderAll();
-  } catch (err) { flash('Couldn’t get that replay: ' + err.message, true); }
+  } catch (err) { flash('Couldn’t get that replay: ' + err.message, true); label('▶ Get replay'); }
   finally { GETTING.delete(file); }
 }
 // ---------- maps: download from ksf.surf once, keep the compact 3D model on KSFlogs for everyone
@@ -2489,7 +2524,7 @@ function flaggedRows(map) {
 function mapBoard(map, limit, A, sortBy) {
   const I = idx(), all = I.byMap.get(map.name) || [];
   let runs = S.mbAll ? all.slice() : bestPerPlayer(all);
-  if (!runs.length && !(I.flaggedByMap.get(map.name) || []).length) return `<div style="color:#888;padding:10px 0">No logs for this map yet. Upload a replay of it and it gets ranked here (uploads are kept in this browser).</div>`;
+  if (!runs.length && !(I.flaggedByMap.get(map.name) || []).length) return `<div style="color:#888;padding:10px 0">No logs for this map yet. <a href="#uploads">Upload a replay</a> of it and it gets ranked here${API ? '' : ' (uploads are kept in this browser)'}.</div>`;
   const key = sortBy || 'time', M = METRICS.find(m => m.k === key);
   const val = r => key === 'time' ? r.time : key === 'skill' ? logParse(r).skill.skill : dv(r.s)[key];
   const asc = key === 'time' || (M && !M.hi);
@@ -2503,7 +2538,7 @@ function mapBoard(map, limit, A, sortBy) {
   }).join('')}${flaggedRows(map)}</tbody></table></div>${runs.length > limit ? `<div style="padding:6px 0"><span class="dd" data-showall="${id}" style="color:#3db0ff">Show all ${S.mbAll ? 'logs' : 'players'}</span></div>` : ''}`;
 }
 PAGES.map = pg => {
-  const map = MAPS.get(pg.map);
+  const map = MAPS.get(pg.map) || MAPS.get(String(pg.map).toLowerCase().trim());
   if (!map) return panel('Map not found', '', `There is no KSF map called ${esc(pg.map)}. <a href="#maps">Browse maps</a>`);
   if (pg.pid) return playerOnMap(map, pg.pid);
   const runs = idx().byMap.get(map.name) || [];
@@ -2519,15 +2554,20 @@ PAGES.map = pg => {
     mount('m-mbdd', () => document.querySelectorAll('.mbdd').forEach(el => el.onclick = e => openMenu(el, JSON.parse(el.dataset.items).map(([k, v, l]) => ({ label: esc(l), on: k === 'mb.sort' ? S.mb.sort === v : String(S.mbAll) === v, act: () => { if (k === 'mb.sort') S.mb.sort = v; else S.mbAll = v === 'true'; renderAll(); } })))));
 };
 function playerOnMap(map, pid) {
-  const all = idx().byMap.get(map.name) || [], runs = all.filter(r => r.pid === pid).sort((x, y) => x.time - y.time), P = idx().players.get(pid);
+  const all = idx().byMap.get(map.name) || [], P = idx().players.get(pid);
+  // ranked logs first; a player whose only logs here are flagged or unverified still gets their breakdown
+  let runs = all.filter(r => r.pid === pid).sort((x, y) => x.time - y.time);
+  if (!runs.length && P) runs = P.runs.filter(r => r.map === map.name).sort((x, y) => x.time - y.time);
   const back = `<a href="#map/${enc(map.name)}" title="Back to the map rankings" style="font-size:14px;color:#888;margin-left:8px">✖</a>`;
-  if (!runs.length) return mapHeader(map, `${P ? `<a href="#player/${enc(pid)}">${esc(P.name)}</a>` : 'Unknown player'}${back}`) + panel('No logs', '', `${esc(P ? P.name : 'This player')} has no logs on ${esc(map.name)} yet.`);
+  if (!runs.length) return mapHeader(map, `<a href="#player/${enc(pid)}">${esc(pidName(pid))}</a>${back}`) + panel('No logs', '', `${esc(pidName(pid))} has no logs on ${esc(map.name)} yet. <a href="#map/${enc(map.name)}">See the map rankings</a>`);
   const r = runs[Math.min(runs.length - 1, S.pom && S.pom.pid === pid && S.pom.map === map.name ? S.pom.i : 0)], lp = logParse(r), sk = lp.skill, M = sk.metrics;
   const names = zoneNames(map, r.s.zones.length);
   const med = k => median(all.filter(x => x !== r).map(x => dv(x.s)[k]));
   const tile = (l, v, d, p, tip) => `<div${tipAttr(tip)}><div class="l">${l}</div><div class="v num" style="color:${isFinite(p) ? QCOL(p) : '#fff'}">${v}</div><div class="d">${d}</div></div>`;
   const mt = k => metricTip(METRICS.find(m => m.k === k), M[k]);
-  return mapHeader(map, `<a href="#player/${enc(pid)}" style="color:${QCOL(lp.time.p)}" title="Open ${esc(r.player)}’s profile">${esc(r.player)}</a> <span style="font-size:16px;color:#aaa;font-weight:normal">on</span> <a href="#map/${enc(map.name)}" style="font-size:18px">${esc(map.name)}</a>${back}`) +
+  const fl = logFlag(r), offBoard = fl ? `<div class="flagban ${fl.level}"><b>${fl.level === 'red' ? '⚑ Suspected cheat' : '! Bad or outdated log'}</b> · ${fl.why.map(esc).join(' · ')}. This log doesn’t count towards parses or rankings.</div>`
+    : r.unv ? `<div class="flagban yellow"><b>Unverified</b> · uploaded by a player and not yet verified against KSF’s replays, so it doesn’t count towards rankings.</div>` : '';
+  return mapHeader(map, `<a href="#player/${enc(pid)}" style="color:${QCOL(lp.time.p)}" title="Open ${esc(r.player)}’s profile">${esc(r.player)}</a> <span style="font-size:16px;color:#aaa;font-weight:normal">on</span> <a href="#map/${enc(map.name)}" style="font-size:18px">${esc(map.name)}</a>${back}`) + offBoard +
     (runs.length > 1 ? `<div class="frow"><span style="color:#888">Logs on this map:</span>${runs.map((x, i) => `<span class="lnk ${x === r ? 'on' : ''}" data-pom="${i}">${tfmt(x.time)}</span>`).join('')}</div>` : '') +
     `<div class="kp">${tile('Time', tfmt(r.time), lp.time.note || '', lp.time.p, lp.time.tip)}${tile('Skill', isFinite(sk.skill) ? Math.floor(sk.skill) : '—', 'median parse', sk.skill, skillTip(sk))}
       ${tile('Avg speed', f0(r.s.avg), 'u/s', M.avg.p, ptip('Average Speed Performance Comparison', M.avg.p, M.avg.scope, M.avg.n))}${tile('Sync', pc(r.s.sync), 'mouse with key', M.sync.p, mt('sync'))}${tile('Strafe angle %', pc(r.s.acc), 'gaining ticks', M.acc.p, mt('acc'))}
@@ -2538,6 +2578,12 @@ function playerOnMap(map, pid) {
     ${panel('Parses', 'hover a parse for the comparison', `<table><thead><tr><th>Metric</th><th class="r">Parse</th><th class="r">Value</th><th class="r">Map median</th></tr></thead><tbody>${METRICS.map(m => `<tr><td${tipAttr(esc(m.d))}>${m.n}</td><td class="r">${parseCell(M[m.k].p, metricTip(m, M[m.k]))}</td><td class="r num">${m.f(M[m.k].v)}</td><td class="r num" style="color:#999">${isFinite(med(m.k)) ? m.f(med(m.k)) : '—'}</td></tr>`).join('')}</tbody></table>`)}</div>` +
     mount('m-pom', () => document.querySelectorAll('[data-pom]').forEach(x => x.onclick = () => { S.pom = { pid, map: map.name, i: +x.dataset.pom }; renderAll(); }));
 }
+// display name for a profile key: never "unknown", falls back to the KSF player number or the uploaded file's name
+const pidName = pid => {
+  const P = idx().players.get(pid); if (P && P.name) return P.name;
+  const kp = /^STEAM_/.test(pid || '') ? PLAYER_BY_STEAM.get(pid) : /^id:\d+$/.test(pid || '') ? PLAYER_BY_ID.get(+pid.slice(3)) : null;
+  return kp && kp.name ? kp.name : /^id:\d+$/.test(pid || '') ? 'Player #' + pid.slice(3) : String(pid || 'Player').replace(/^n:/, '');
+};
 function playerRows(P, f, withUnverified) {
   const byMap = new Map(); for (const r of P.runs) { if ((r.unv || logFlag(r)) && !withUnverified) continue; if (!byMap.has(r.map)) byMap.set(r.map, []); byMap.get(r.map).push(r); }
   return [...byMap].map(([mn, rs]) => { const map = MAPS.get(mn); rs.sort((x, y) => (logFlag(x) ? 1 : 0) - (logFlag(y) ? 1 : 0) || x.time - y.time); const best = rs[0], lp = logParse(best); return { map, mn, best, lp, n: rs.length, sk: median(rs.map(r => logParse(r).skill.skill)), skObj: lp.skill }; })
@@ -2621,7 +2667,7 @@ function rankedPlayers(type) {
   return I.ranked[type] || (I.ranked[type] = playerStats(type).filter(x => x.n).sort((a, b) => b.perf - a.perf));
 }
 PAGES.players = pg => {
-  const B = BOARDS.find(x => x.k === (pg.board === 'pts' ? 'perf' : pg.board || 'perf')) || BOARDS[1], type = pg.type || 'all';
+  const B = BOARDS.find(x => x.k === (pg.board === 'pts' ? 'perf' : pg.board || 'perf')) || BOARDS[1], type = ['linear', 'staged'].includes(pg.type) ? pg.type : 'all';
   const list = rankBoard(playerStats(type), B); list.forEach((x, k) => x.rank = k + 1);
   const opt = (k, t) => `#players/${k}/${t}`;
   const mine = ME ? list.find(x => isMe(x.P.pid)) : null;
@@ -2673,7 +2719,7 @@ PAGES.uploads = () => {
     <div class="abar"><label class="btn on" for="fileA">Choose .rec / .zip files</label><label class="btn" for="fileDir">Choose a folder</label>${API ? `<span class="btn" id="tokBtn"${tipAttr('Uploads made with the admin key count as verified and enter the rankings. Others are stored as unverified.')}>${adminToken() ? 'Admin key set ✓' : 'Admin key…'}</span>` : ''}</div>
     ${API && !ME && !adminToken() ? `<div class="mestrip off">${STEAM_ICON}<span><a href="${esc(signInUrl())}">Sign in through Steam</a> to store your logs on KSFlogs. Signed out, replays are analysed in your browser and kept only there.</span></div>` : ''}
     ${UP.total ? panel('Progress', '', `<div id="upstat">${upStatHtml()}</div>`) : ''}
-    ${rows.length ? panel('Results', 'newest first', `<div class="scroll" style="max-height:60vh"><table><thead><tr><th>File</th><th>Status</th><th>Player</th><th>Map</th><th class="r">Time</th></tr></thead><tbody>${rows.map(x => `<tr><td style="color:#999">${esc(x.name)}</td><td style="color:${x.status === 'added' ? '#2bdd66' : x.status === 're-analysed' ? '#3db0ff' : x.status === 'already logged' ? '#aaa' : '#ff5a5a'}">${esc(x.status)}${x.err ? ' · ' + esc(x.err) : ''}</td><td>${x.r ? `<a href="#player/${enc(pidOf(x.r.file) || '')}">${esc(x.r.player)}</a>` : ''}</td><td>${x.r ? mapLink(x.r.map) : ''}</td><td class="r num">${x.r ? tfmt(x.r.time) : ''}</td></tr>`).join('')}</tbody></table></div>`) : ''}` +
+    ${rows.length ? panel('Results', 'newest first', `<div class="scroll" style="max-height:60vh"><table><thead><tr><th>File</th><th>Status</th><th>Player</th><th>Map</th><th class="r">Time</th></tr></thead><tbody>${rows.map(x => `<tr><td style="color:#999">${esc(x.name)}</td><td style="color:${x.status === 'added' ? '#2bdd66' : x.status === 're-analysed' ? '#3db0ff' : x.status === 'already logged' ? '#aaa' : '#ff5a5a'}">${esc(x.status)}${x.err ? ' · ' + esc(x.err) : ''}</td><td>${x.r ? (pidOf(x.r.file) ? `<a href="#player/${enc(pidOf(x.r.file))}">${esc(x.r.player)}</a>` : esc(x.r.player)) : ''}</td><td>${x.r ? mapLink(x.r.map) : ''}</td><td class="r num">${x.r ? tfmt(x.r.time) : ''}</td></tr>`).join('')}</tbody></table></div>`) : ''}` +
     mount('m-up', () => { const b = $('#tokBtn'); if (b) b.onclick = () => { const v = prompt('Admin key for verified uploads (leave empty to clear). It is stored in this browser only.', ''); if (v === null) return; try { v ? localStorage.setItem('ksflogs:adminToken', v.trim()) : localStorage.removeItem('ksflogs:adminToken'); } catch (e) { } renderAll(); }; });
 };
 
@@ -2736,10 +2782,10 @@ PAGES.home = () => {
   <div class="hsearch"><input id="hq" placeholder="Search a map or player, e.g. surf_lovetunnel" aria-label="Search a map or player" autocomplete="off"><button id="hqb">Search</button></div>
   <div class="hcta"><a class="pri" href="#uploads">Upload logs</a><a href="#library">All logs</a><a href="#maps">Browse maps</a><a href="#players">Player rankings</a></div>
   <div class="hwrap">${zone('linear', 'Linear Maps', 'linear-gradient(135deg,#1d5a8a,#0b1626)')}${zone('staged', 'Staged Maps', 'linear-gradient(135deg,#7a4a1d,#1a0f05)')}
-  <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,500px),1fr))">${panel('Latest logs', '<a href="#library">all logs</a>', logTable(latest))}${panel('Recent world records', '', logTable(wrs))}</div></div>` +
+  <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,500px),1fr))">${panel('Latest logs', '<a href="#library">all logs</a>', latest.length ? logTable(latest) : `<div style="color:#888">${HOSTED_READY ? 'No logs yet. <a href="#uploads">Upload the first one</a>.' : 'Loading logs…'}</div>`)}${panel('Recent world records', '', wrs.length ? logTable(wrs) : `<div style="color:#888">${HOSTED_READY ? 'No world-record logs yet.' : 'Loading logs…'}</div>`)}</div></div>` +
   mount('m-home', () => {
-    const hq = $('#hq'), run = () => { suggAnchor = hq; q.value = hq.value; q.dispatchEvent(new Event('input')); const d = sugg.querySelector('[data-m],[data-p]'); if (d) pickSuggestion(d); else flash('Nothing found for “' + hq.value + '”', true); };
-    hq.onkeydown = e => { if (e.key === 'Enter') run(); }; $('#hqb').onclick = run;
+    const hq = $('#hq'), run = () => { if (hq.value.trim().length < 2) { hq.focus(); return; } suggAnchor = hq; q.value = hq.value; q.dispatchEvent(new Event('input')); const d = sugg.querySelector('[data-m],[data-p]'); if (d) pickSuggestion(d); else flash('Nothing found for “' + hq.value + '”', true); };
+    hq.onkeydown = e => { if (suggNav(e)) return; if (e.key === 'Enter') { const on = suggPicked(); if (on) pickSuggestion(on); else run(); } }; $('#hqb').onclick = run;
     hq.oninput = () => { suggAnchor = hq; q.value = hq.value; q.dispatchEvent(new Event('input')); };
     document.querySelectorAll('[data-set2]').forEach(a => a.onclick = () => { const [k, v] = a.dataset.set2.split('='); S.mf.type = v; S.mf.tier = 0; });
   });
@@ -2807,7 +2853,7 @@ function meStrip(map, vsTime) {
   const lb = (REF.recs[map.name] || []).slice().sort((x, y) => x - y), above = lb.filter(x => x < b.time - 0.0005);
   const gap = T.rank === 1 ? ' · <b style="color:#e5cc80">World record</b>' : (isFinite(map.wr) ? ` · <span class="neg">+${(b.time - map.wr).toFixed(3)}</span> to WR` : '') + (above.length && above.length < lb.length + 1 && T.rank > 2 ? ` · <span class="neg">+${(b.time - above[above.length - 1]).toFixed(3)}</span> to #${above.length}` : '');
   const vs = isFinite(vsTime) && Math.abs(vsTime - b.time) > 0.0005 ? ` · this run is <b class="${vsTime < b.time ? 'pos' : 'neg'}">${vsTime < b.time ? (b.time - vsTime).toFixed(3) + 's faster' : (vsTime - b.time).toFixed(3) + 's slower'}</b> than your best` : '';
-  return `<div class="mestrip">${avatarHtml(22)}<span>Your best: <a href="#map/${enc(map.name)}/${enc(ME.pid)}"><b>${tfmt(b.time)}</b></a> · parse <b style="color:${QCOL(T.p)}"${tipAttr(T.tip)}>${isFinite(T.p) ? Math.floor(T.p) : '—'}</b> · leaderboard <b>${T.rankTxt}</b> of ${T.comp.toLocaleString()}${gap} · <b>#${pr.rank}</b> of ${pr.of} on KSFlogs${vs}</span><span class="sp"></span>${hasRec(b) && b.file !== (S.A && S.A.name) ? `<a href="?rec=${enc(b.file)}#tables-summary">Open your log</a>` : ''}</div>`;
+  return `<div class="mestrip">${avatarHtml(22)}<span>Your best: <a href="#map/${enc(map.name)}/${enc(ME.pid)}"><b>${tfmt(b.time)}</b></a> · parse <b style="color:${QCOL(T.p)}"${tipAttr(T.tip)}>${isFinite(T.p) ? Math.floor(T.p) : '—'}</b> · leaderboard <b>${T.rankTxt}</b> of ${T.comp.toLocaleString()}${gap} · <b>#${pr.rank}</b> of ${pr.of} on KSFlogs${vs}</span><span class="sp"></span>${hasRec(b) && b.file !== (S.A && S.A.name) ? openLink(b, 'tables', 'Open your log') : ''}</div>`;
 }
 // when you open someone else's report, put your own best run next to it as a replay bot and the comparison run
 async function presetMine(run) {
