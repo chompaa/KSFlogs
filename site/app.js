@@ -1528,6 +1528,35 @@ function coachAnalyse(A) {
     const du = D[0] * u[0] + D[1] * u[1], dw = D[0] * w[0] + D[1] * w[1] + D[2] * w[2];
     return Math.abs(dw) <= 128 && Math.abs(du) <= 1200;
   }
+  function perturbed(f, L0, Ld, nb) {
+    const n = Math.min(L0.pts.length, Ld.pts.length), pts = [], face = [], spd = [];
+    for (let k = 0; k < n && f + k <= a1; k++) {
+      const q = f + k, o = [Ld.pts[k][0] - L0.pts[k][0], Ld.pts[k][1] - L0.pts[k][1], Ld.pts[k][2] - L0.pts[k][2]];
+      pts.push([F.x[q] + o[0], F.y[q] + o[1], F.z[q] + o[2]]); face.push(T.kind[q] === K.RAMP ? [T.nx[q], T.ny[q], T.nz[q]] : null); spd.push(T.spd[q] + Ld.spd[k] - L0.spd[k]);
+    }
+    const L = { f, pts, face, spd, cross: null, nN: null, ok: true };
+    // stays on the faces you rode: the real face when the map is loaded, otherwise within ~128 u up/down of your line
+    for (let k = 0; k < pts.length; k += 3) {
+      const nn = face[k]; if (!nn) continue;
+      if (geo) { if (!onRealFace([pts[k][0] - 16 * Math.sign(nn[0]), pts[k][1] - 16 * Math.sign(nn[1]), pts[k][2]], nn)) return { ok: false, why: 'off face' }; }
+      else {
+        const hl = Math.hypot(nn[0], nn[1]) || 1, ux = -nn[1] / hl, uy = nn[0] / hl, wx = -nn[2] * uy, wy = nn[2] * ux, wz = nn[0] * uy - nn[1] * ux, q = f + k;
+        if (Math.abs((pts[k][0] - F.x[q]) * wx + (pts[k][1] - F.y[q]) * wy + (pts[k][2] - F.z[q]) * wz) > 128) return { ok: false, why: 'drift' };
+      }
+    }
+    // a short hop has to land on the next ramp where you boarded it; a long flight can be lined up again in the air
+    if (nb) {
+      const flight = (nb.a - (T.kind[f] === K.RAMP ? (rideEnd(f) ?? f) : f)) * dt, k = nb.a - f;
+      if (flight <= 0.5 && k < pts.length) {
+        const nN = [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]], D = [pts[k][0] - F.x[nb.a], pts[k][1] - F.y[nb.a], pts[k][2] - F.z[nb.a]];
+        const hl = Math.hypot(nN[0], nN[1]) || 1, u = [-nN[1] / hl, nN[0] / hl, 0], w = [nN[1] * u[2] - nN[2] * u[1], nN[2] * u[0] - nN[0] * u[2], nN[0] * u[1] - nN[1] * u[0]];
+        if (Math.abs(D[0] * w[0] + D[1] * w[1] + D[2] * w[2]) > 128 || Math.abs(D[0] * u[0] + D[1] * u[1]) > 1200) return { ok: false, why: 'misses next ramp' };
+        L.cross = { k, p: pts[k] }; L.nN = nN; pts.length = Math.min(pts.length, k + 1);
+      }
+    }
+    if (geo && pathBlocked(geo, pts, pts.map((_, k) => [F.x[f + k], F.y[f + k], F.z[f + k]]))) return { ok: false, why: 'wall' };
+    return L;
+  }
   // ---- maxvel: the cap is per axis, so riding further off the grid (toward a diagonal) carries more speed at the cap
   { let s0 = -1;
     for (let i = a0 + 1; i <= a1 + 1; i++) {
@@ -1542,10 +1571,11 @@ function coachAnalyse(A) {
         const dir = wrapD(diag - h) > 0 ? 'left' : 'right', axis = Math.abs(F.vx[mid]) >= Math.abs(F.vy[mid]) ? 'X' : 'Y', other = axis === 'X' ? 'Y' : 'X';
         const sign = dir === 'left' ? 1 : -1, nb = nextBoard(f);
         // the biggest turn toward the diagonal (up to 6°) that still lands on the next ramp
-        let delta = 0, line = null;
+        // the suggested turn as a change to YOUR ride: simulate with and without it, add the difference to your real path
+        let delta = 0, line = null; const L0 = gridSim(f, sign, 0, nb);
         for (let d = Math.floor(Math.min(6, 45 - th)); d >= 1; d--) {
-          const L = gridSim(f, sign, d, nb); if (!lands(L)) { (A._gridDbg = A._gridDbg || []).push({ f, d, offFace: L.offFace, maxDw: Math.round(L.maxDw), flight: +L.flight.toFixed(2), cross: !!L.cross }); continue; }
-          if (geo && pathBlocked(geo, L.pts, L.pts.map((_, k) => [F.x[f + k], F.y[f + k], F.z[f + k]]))) continue;   // into a wall
+          const L = perturbed(f, L0, gridSim(f, sign, d, nb), nb);
+          if (!L.ok) { (A._gridDbg = A._gridDbg || []).push({ f, d, why: L.why }); continue; }
           delta = d; line = L; break;
         }
         const now = mv / Math.cos(th * Math.PI / 180), better = mv / Math.cos((th + delta) * Math.PI / 180), dv = better - now;
@@ -1573,8 +1603,8 @@ const coachTag = k => `<span class="ctag" style="border-color:${COACH_KIND[k][1]
 // ---------- learning from the best: for each split where you lose time to the logged top runs, load the run that's
 // fastest there, line it up with yours by position, find where the gap opens and say what that run does differently.
 // Only splits where they're actually faster count, so the advice is always about time, not just speed.
-async function coachCompare(A) {
-  if (A._cmp) return A._cmp;
+function coachCompare(A) { return A._cmpP || (A._cmpP = coachCompareRun(A)); }
+async function coachCompareRun(A) {
   A._cmp = [];
   const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, mv = R.maxvel, K = R.KIND;
   if (!A.map || !R.stages.length) return A._cmp;
