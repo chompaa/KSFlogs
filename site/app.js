@@ -1271,10 +1271,38 @@ function pathBlocked(ix, pts, ref) {
   for (let k = 1; k < pts.length; k++) if (hits(pts[k - 1], pts[k]) && !(ref && ref[k] && ref[k - 1] && hits(ref[k - 1], ref[k]))) return true;
   return false;
 }
+// The coach's physics search takes 0.1–0.5 s on a long run: coachAnalyseAsync runs it in ~10 ms slices so the page stays
+// responsive (the viewer shows straight away and the coach panel fills in); coachAnalyse runs it at once. Cached per run.
 function coachAnalyse(A) {
   if (A._coach) return A._coach;
+  const g = coachSteps(A); let r; do r = g.next(); while (!r.done);
+  return (A._coach = r.value);
+}
+function coachAnalyseAsync(A) {
+  if (A._coach) return Promise.resolve(A._coach);
+  if (A._coachP) return A._coachP;
+  const g = coachSteps(A), p = new Promise((res, rej) => {
+    const slice = () => {
+      if (A._coachP !== p) return res(coachAnalyseAsync(A));   // superseded (the map arrived): hand over to the new one
+      try {
+        const t0 = performance.now(); let r;
+        do r = g.next(); while (!r.done && performance.now() - t0 < 10);
+        if (!r.done) return void setTimeout(slice, 0);
+        A._coachP = null; res(A._coach || (A._coach = r.value));
+      } catch (e) { A._coachP = null; rej(e); }
+    };
+    setTimeout(slice, 0);
+  });
+  return (A._coachP = p);
+}
+// forget the analysis (e.g. the map's walls became known): the next call starts over
+function coachReset(A) { A._coach = null; A._coachP = null; }
+function* coachSteps(A) {
   // the map's geometry, when it's on KSFlogs and loaded: lets the coach check that advice fits between the walls
-  const geo = S.mapGeo && A.map && S.mapGeo.name.toLowerCase() === A.map.name.toLowerCase() ? mapIndex(S.mapGeo) : null;
+  const geoM = S.mapGeo && A.map && S.mapGeo.name.toLowerCase() === A.map.name.toLowerCase() ? S.mapGeo : null;
+  if (geoM) { const b = mapIndexBuild(geoM); while (!b.step(8)) yield; }
+  const geo = geoM ? geoM._ix : null;
+  const faceMemo = new Map();
   A._coachGeo = !!geo;
   const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, a0 = R.startI, a1 = R.endI, K = R.KIND, N = R.rec.n;
   const out = [];
@@ -1318,7 +1346,8 @@ function coachAnalyse(A) {
   };
 
   // ---- re-ride a stretch of ramp with other inputs (CS:S CGameMovement air move, as the engine reproduces it)
-  function rideSim(A0, B0, segs, isCurve, curveSign) {
+  // (a generator: it yields every few dozen re-rides so the search runs in slices)
+  function* rideSim(A0, B0, segs, isCurve, curveSign) {
     const g = R.opt.gravity || 800, hg = g * dt * 0.5, aa = R.opt.aa || 150, cap = R.opt.cap || 30, maxs = R.opt.maxspeed || 250;
     const seamT = segs.slice(1).map(x => x.a);
     // which key pushes into the ramp: the one pointing against the face's level normal
@@ -1355,7 +1384,8 @@ function coachAnalyse(A) {
     }
     const mine = run(k => ({ yaw: F.yaw[k], fm: F.fm[k - 1], sm: F.sm[k - 1] }));
     if (!mine || Math.abs(mine.v - T.spd3[B0]) > Math.max(15, T.spd3[B0] * 0.02)) return null;   // the model doesn't match this ride: say nothing
-    const searchKey = key => {
+    let nRun = 0;
+    function* searchKey(key) {
       // on a curve you don't want to climb the ramp at all: prefer inputs that stay level (≤ 8 u of climbing), then speed
       let best = null, level = null;
       const consider = (res, c) => {
@@ -1372,6 +1402,7 @@ function coachAnalyse(A) {
           if (taps === 'release' && seamT.some(t => k >= t - 2 && k <= t)) sm = 0;
           return { yaw: F.yaw[A0] + rate * (k - A0) * dt, fm: 0, sm };
         }), { rate, taps });
+        if (!(++nRun & 31)) yield;
       }
       // rampstrafing: a short yaw burst timed to the face changes (every one, every 2nd or every 3rd), with your key,
       // the opposite key or no key during the burst, on top of a still view or the best steady turn
@@ -1386,15 +1417,16 @@ function coachAnalyse(A) {
               for (const st of starts) { if (k >= st) yaw += sg * th * Math.min(1, (k - st) / L); if (k >= st && k < st + L) sm = tk; }
               return { yaw, fm: 0, sm };
             }), { rate: base, taps: 'strafe', m, ph, th, sg, L, o, tk, n: pick.length });
+            if (!(++nRun & 31)) yield;
           }
         }
       }
       if (isCurve && level) best = level;
       return best;
-    };
+    }
     // on a curve, strafing into the turn (like air strafing) can beat holding into the ramp: try both keys
     const turnKey = isCurve && curveSign ? (curveSign > 0 ? -400 : 400) : null;
-    const bInto = searchKey(key), bTurn = turnKey !== null && turnKey !== key ? searchKey(turnKey) : null;
+    const bInto = yield* searchKey(key), bTurn = turnKey !== null && turnKey !== key ? yield* searchKey(turnKey) : null;
     let best = bInto, useKey = key, alt = null;
     // a tie goes to strafing into the turn, the usual curve technique
     if (bTurn && (!best || bTurn.v >= best.v - 2)) { alt = best ? { v: best.v, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
@@ -1407,6 +1439,7 @@ function coachAnalyse(A) {
   const chains = []; let ch = null;
   for (const r of ramps) { if (ch && r.a - ch[ch.length - 1].b <= 6) ch.push(r); else { ch = [r]; chains.push(ch); } }
   for (const c of chains) {
+    yield;
     // the faces of this ride, tick by tick (one ramp contact can cross several faces of a curved ramp)
     const segs = [];
     for (const r of c) for (let i = r.a; i <= r.b; i++) {
@@ -1461,7 +1494,7 @@ function coachAnalyse(A) {
     if (B0 - A0 < 10) continue;
     const curve = seams.reduce((p, x) => p + x.dRide, 0), curving = seams.filter(x => Math.abs(x.dRide) >= 0.5);
     const isCurve = curving.length >= 2 && curving.every(x => Math.sign(x.dRide) === Math.sign(curve)) && Math.abs(curve) >= 3;
-    const ride = rideSim(A0, B0, segs, isCurve, Math.sign(curve));
+    const ride = yield* rideSim(A0, B0, segs, isCurve, Math.sign(curve));
     if (!ride) continue;
     const { best, mine, key, keyName, sideName, intoName, alt } = ride;
     const gain = best.v - mine.v;
@@ -1500,6 +1533,7 @@ function coachAnalyse(A) {
       tips });
   }
 
+  yield;
   // ---- alternative air paths, for checking advice against the map: same speed and height, a different turn
   function airPath(a, h0, sign, rate, total, end) {
     const pts = [[F.x[a], F.y[a], F.z[a]]], ref = [[F.x[a], F.y[a], F.z[a]]];
@@ -1546,6 +1580,7 @@ function coachAnalyse(A) {
         : [`Turn slower, about cl_yawspeed ${yawspd(rate)}${room}: past the ideal rate, ${key} stops adding speed and only steers`, `Spread the turn over a longer strafe, or split it into two`] });
   }
 
+  yield;
   // ---- unused air: no strafe key and a still mouse while gain was possible (slow line-holding turns don't count)
   { let s0 = -1;
     for (let i = a0 + 1; i <= a1 + 1; i++) {
@@ -1626,8 +1661,14 @@ function coachAnalyse(A) {
   // keep a change that still lands on the next ramp where you boarded it.
   // The hull touches a ramp with its lowest corner, which sits 16·(|nx|+|ny|) below the origin along the normal.
   const contact = (p, n) => [p[0] - 16 * Math.sign(n[0]), p[1] - 16 * Math.sign(n[1]), p[2]];
+  // memoised on a 2 u grid (faceMemo): the physics search asks about the same spots of a face thousands of times
   function onRealFace(c, n) {
-    const P = S.mapGeo.pos, I = S.mapGeo.idx, Nn = geo.Nn; let ok = false;
+    const mk = Math.round(c[0] / 2) + ',' + Math.round(c[1] / 2) + ',' + Math.round(c[2] / 2) + ',' + Math.round(n[0] * 500) + ',' + Math.round(n[1] * 500) + ',' + Math.round(n[2] * 500);
+    let ok = faceMemo.get(mk); if (ok === undefined) faceMemo.set(mk, ok = onRealFace0(c, n));
+    return ok;
+  }
+  function onRealFace0(c, n) {
+    const P = geoM.pos, I = geoM.idx, Nn = geo.Nn; let ok = false;
     geo.near(c, 32, t => {
       if (ok || Math.abs(Nn[t * 3] * n[0] + Nn[t * 3 + 1] * n[1] + Nn[t * 3 + 2] * n[2]) < 0.985) return;
       const a = I[t * 3] * 3, d = (c[0] - P[a]) * Nn[t * 3] + (c[1] - P[a + 1]) * Nn[t * 3 + 1] + (c[2] - P[a + 2]) * Nn[t * 3 + 2]; if (Math.abs(d) > 12) return;
@@ -1732,6 +1773,7 @@ function coachAnalyse(A) {
     if (nb) { L.nN = [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]]; L.cross = { k: endK, p: pts[endK] }; }
     return L;
   }
+  yield;
   // ---- maxvel: the cap is per axis, so riding further off the grid (toward a diagonal) carries more speed at the cap
   { let s0 = -1;
     for (let i = a0 + 1; i <= a1 + 1; i++) {
@@ -1747,6 +1789,7 @@ function coachAnalyse(A) {
         const sign = dir === 'left' ? 1 : -1, nb = nextBoard(f);
         // the biggest turn toward the diagonal (up to 6°) that still lands on the next ramp
         // the suggested turn as a change to YOUR ride: simulate with and without it, add the difference to your real path
+        yield;
         let delta = 0, line = null; const L0 = gridSim(f, sign, 0, nb);
         for (let d = Math.floor(Math.min(6, 45 - th)); d >= 1; d--) {
           const L = perturbed(f, L0, gridSim(f, sign, d, nb), nb);
@@ -1763,6 +1806,7 @@ function coachAnalyse(A) {
     }
   }
 
+  yield;
   // ---- maxvel incline tech (seen in .x's surf_the_gloaming WR, 13–15 s): when a ramp keeps pushing into an axis that's
   // already at the cap, the cap deletes that push every tick. Dropping lower on the ramp and riding back up it at an angle
   // lets the slope feed the OTHER horizontal axis instead, which isn't capped, so the extra speed is kept.
@@ -1815,7 +1859,7 @@ function coachAnalyse(A) {
     pick.push(m);
   }
   pick.sort((p, q) => p.focus - q.focus);
-  return (A._coach = { moments: pick, found: out.length, absorbed, total: pick.reduce((p, m) => p + m.dv, 0), worth: pick.reduce((p, m) => p + m.worth, 0) });
+  return ({ moments: pick, found: out.length, absorbed, total: pick.reduce((p, m) => p + m.dv, 0), worth: pick.reduce((p, m) => p + m.worth, 0) });
 }
 const coachTag = k => `<span class="ctag" style="border-color:${COACH_KIND[k][1]};color:${COACH_KIND[k][1]}">${COACH_KIND[k][0]}</span>`;
 // ---------- learning from the best: for each split where you lose time to the logged top runs, load the run that's
@@ -1880,7 +1924,7 @@ async function coachCompareRun(A) {
   }
   // how the fastest logged run rides the same bumpy ramps
   try {
-    const top = cands[0], C = coachAnalyse(A);
+    const top = cands[0], C = await coachAnalyseAsync(A);
     const W = S.runs.find(x => x.name === top.file) || S.ghosts.find(x => x.name === top.file) || loadRun(await fetchRec(top.file), top.file, { map: top.map, player: top.player });
     const FW = W.R.rec.frames, TW = W.R.T;
     for (const m of C.moments.filter(m => m.kind === 'rampTech' && m.ride)) {
@@ -1903,9 +1947,9 @@ function inputPattern(F, T, a, b) {
   return txt.join(' → ') + (parts.length > 9 ? ' → …' : '');
 }
 // developer hook for checking the coach from the browser console
-window.KSFDEBUG = () => ({ S, idx, coachAnalyse, coachCompare, bestPerPlayer, hasRec, logFlag, MAPS3D, loadRun, fetchRec });
-function coachPanel() {
-  const C = coachAnalyse(S.A);
+window.KSFDEBUG = () => ({ S, RV, idx, coachAnalyse, coachAnalyseAsync, coachReset, mapIndex, coachCompare, bestPerPlayer, hasRec, logFlag, MAPS3D, loadRun, fetchRec });
+function coachPanel(C) {
+  if (!C) return panel('Coach', '', '<div style="color:#aaa">Analysing the run…</div>');
   if (!C.moments.length) return panel('Coach', '', `<div style="color:#aaa">${C.cmpPending ? 'Comparing with the top runs on this map… ' : ''}Nothing stood out in the physics: no big seam losses, idle air, yaw-speed or off-grid maxvel problems in this run.${C.absorbed ? ` ${C.absorbed} speed loss${C.absorbed === 1 ? ' was' : 'es were'} ignored because you stayed at the maxvel cap through ${C.absorbed === 1 ? 'it' : 'them'}.` : ''}</div>`);
   return panel('Coach', `${C.moments.length} thing${C.moments.length === 1 ? '' : 's'} to work on · ≈${f0(C.total)} u/s on the table${C.absorbed ? ` · ${C.absorbed} loss${C.absorbed === 1 ? '' : 'es'} ignored because you stayed at the maxvel cap` : ''} · click one to watch it`,
     `<table class="coachtab"><tbody>${C.moments.map((m, k) => `<tr data-cine="${k}"><td class="num" style="color:#aaa">${tfmt(m.t)}</td><td style="color:#999">${esc(m.zone)}</td><td>${coachTag(m.kind)}</td><td>${esc(m.title)}</td><td class="r num" style="color:#2bdd66">${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</td><td class="r num" style="color:#888">${m.worth >= 0.005 ? '≈' + m.worth.toFixed(2) + ' s' : ''}</td></tr>`).join('')}</tbody></table>`);
@@ -1941,7 +1985,7 @@ V.replay = () => {
    <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div>
    <div class="lbx t"></div><div class="lbx b"></div><div id="cine-title"></div><div id="cine-card"></div><div id="cine-meter"></div><div id="cine-out"></div><div id="cine-ctl"></div></div>
   <input type="range" id="rv-slider" min="0" max="${R.rec.n - 1}" value="${S.cursor}" style="width:100%;margin:6px 0" aria-label="Replay position">
-  <div id="coachbox">${coachPanel()}</div>
+  <div id="coachbox">${coachPanel(S.A._coach)}</div>
   ${panel('Timeline', 'the playhead follows the replay — click anywhere on it to seek', mount('rv-tl', el => { RVT = mountTimeline(el, { range: [0, R.rec.n - 1], noRange: true, onSeek: () => RV && RV.seek(S.cursor) }); }))}
   ${mount('rv-m', () => { initReplay(); bindGhostBar(); })}`;
 };
@@ -2150,8 +2194,8 @@ function initReplay() {
   function fetchMap() { mapLoading = true; mapMsg(); getMapModel(mapName).then(M => {
     if (S.A && S.A.map && S.A.map.name.toLowerCase() === mapName) S.mapGeo = M;
     if (dead || S.A !== A) return;
-    if (!A._coachGeo) { A._coach = null; renderAll(); return; }   // redo the coach with the walls known (rebuilds the viewer from the cached map)
     buildMap(M); const c = $('#rv-mapctl'); if (c) c.innerHTML = mapCtl(); bindMapTog(); if (!RV.playing && !RV.cine) frame();
+    if (!A._coachGeo) { coachReset(A); loadCoach(); }   // redo the coach with the walls known, in place (a running walkthrough keeps its list)
   }).catch(e => { if (dead) return; mapErr = e.message; mapMsg(); }); }
   if (!(S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) && mapName && MAPS3D[mapName]) fetchMap();
   mapMsg();
@@ -2228,7 +2272,7 @@ function initReplay() {
     const M = (await KSFBSP.loadMapFile(f)).model;
     // the file is picked for this replay: use it even when its name differs (e.g. a _fix build)
     if (A.map && M.name.toLowerCase() !== A.map.name.toLowerCase()) { flash(`Showing ${M.name} as ${A.map.name}`); M.name = A.map.name; }
-    S.mapGeo = M; A._coach = null; renderAll();
+    S.mapGeo = M; coachReset(A); renderAll();
   } catch (err) { const el = $('#rv-msg'); if (el) el.textContent = err.message; } e.target.value = ''; };
   function bindMapTog() { document.querySelectorAll('[data-rvtog]').forEach(bn => bn.onclick = () => { const k = bn.dataset.rvtog; MAPVIEW[k] = !MAPVIEW[k]; try { localStorage.setItem('ksflogs.mapview', JSON.stringify(MAPVIEW)); } catch (e) {} bn.classList.toggle('on', MAPVIEW[k]); applyMapView(); frame(); }); }
   bindMapTog();
@@ -2258,16 +2302,28 @@ function initReplay() {
     const a = L.pts[k], b = L.pts[Math.min(L.pts.length - 1, k + 1)], v = V3(a[0] + (b[0] - a[0]) * fr, a[1] + (b[1] - a[1]) * fr, a[2] + (b[2] - a[2]) * fr + 36);
     lineDot.position.copy(v); lineDot.visible = true;
   }
-  const COACH = coachAnalyse(A);
-  // add what the top runs do better as it arrives (it loads their replays)
-  if (!COACH._cmp) { COACH._cmp = true; COACH.cmpPending = true;
-    coachCompare(A).then(list => {
-      COACH.cmpPending = false;
-      if (list.length) { COACH.moments.push(...list); COACH.moments.sort((p, q) => p.focus - q.focus); }
-      if (dead || S.A !== A || cine) return;
-      const box = $('#coachbox'); if (box) { box.innerHTML = coachPanel(); box.querySelectorAll('[data-cine]').forEach(tr => tr.onclick = () => cineStart(+tr.dataset.cine)); }
-    }).catch(e => { COACH.cmpPending = false; console.warn('compare', e); });
+  // the coach analyses in the background (coachAnalyseAsync) and fills the panel when it's done
+  let COACH = null;
+  function showCoach(C) {
+    if (dead || S.A !== A) return;
+    COACH = C;
+    const box = $('#coachbox'); if (box) { box.innerHTML = coachPanel(C); box.querySelectorAll('[data-cine]').forEach(tr => tr.onclick = () => cineStart(+tr.dataset.cine)); }
   }
+  function loadCoach() {
+    coachAnalyseAsync(A).then(C => {
+      if (dead || S.A !== A) return;
+      // add what the top runs do better as it arrives (it loads their replays)
+      if (!C._cmp) { C._cmp = true; C.cmpPending = true;
+        coachCompare(A).then(list => {
+          C.cmpPending = false;
+          if (list.length) { C.moments.push(...list); C.moments.sort((p, q) => p.focus - q.focus); }
+          if (COACH === C) showCoach(C);
+        }).catch(e => { C.cmpPending = false; console.warn('compare', e); if (COACH === C) showCoach(C); });
+      }
+      showCoach(C);
+    }).catch(e => { console.warn('coach', e); const box = $('#coachbox'); if (box && !dead) box.innerHTML = panel('Coach', '', '<div style="color:#aaa">The coach couldn’t analyse this run.</div>'); });
+  }
+  loadCoach();
   let cine = null, camPos = null;
   function cineCamera(o, i) {
     const m = cine.list[cine.k] || cine.list[cine.list.length - 1], slow = cine.slowMix;
@@ -2334,8 +2390,9 @@ function initReplay() {
   }
   function cineOutro() {
     cine.phase = 'outro'; cine.k = cine.list.length;
+    const phys = cine.list.filter(m => m.kind !== 'cmp'), wt = cine.list.reduce((p, m) => p + (m.worth || 0), 0);
     $('#cine-card').classList.remove('on'); $('#cine-title').classList.remove('on'); setH(E.meter, '');
-    $('#cine-out').innerHTML = `<div class="ct-h">That’s the run</div><div class="co-s">${cine.list.length} thing${cine.list.length === 1 ? '' : 's'} to work on · ≈${f0(COACH.total)} u/s you could carry${COACH.worth >= 0.01 ? ` · worth up to ≈${COACH.worth.toFixed(2)} s` : ''}</div>
+    $('#cine-out').innerHTML = `<div class="ct-h">That’s the run</div><div class="co-s">${cine.list.length} thing${cine.list.length === 1 ? '' : 's'} to work on${phys.length ? ` · ≈${f0(phys.reduce((p, m) => p + m.dv, 0))} u/s you could carry` : ''}${wt >= 0.01 ? ` · worth up to ≈${wt.toFixed(2)} s` : ''}</div>
       <ol>${cine.list.map((m, k) => `<li data-cgo="${k}">${coachTag(m.kind)} ${esc(m.title)} <span>${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</span></li>`).join('')}</ol><div class="co-b"><button class="btn on" data-cgo="0">Watch again</button><button class="btn" data-cact="exit">Close</button></div>`;
     $('#cine-out').classList.add('on'); cineCtl();
   }
@@ -2358,10 +2415,11 @@ function initReplay() {
     if (cine) cine.raf = requestAnimationFrame(cineStep);
   }
   function cineStart(k) {
-    if (!COACH.moments.length) { flash('Nothing to coach in this run: no big seam losses, idle air or yaw-speed problems'); return; }
+    if (!COACH) { flash('The coach is still analysing this run: one moment'); return; }
+    if (!COACH.moments.length) { flash(COACH.cmpPending ? 'Nothing stood out in the physics; still comparing with the top runs on this map' : 'Nothing to coach in this run: no big seam losses, idle air, yaw-speed or maxvel problems'); return; }
     if (RV.playing) play(false);
     if (cine) cancelAnimationFrame(cine.raf);
-    cine = { list: COACH.moments, k: 0, clock: 0, last: performance.now(), paused: false, slowMix: 0 };
+    cine = { list: COACH.moments.slice(), coach: COACH, k: 0, clock: 0, last: performance.now(), paused: false, slowMix: 0 };
     RV.cine = cine; host.classList.add('cine'); $('#rv-coach').textContent = '✕ Exit coach';
     cineGo(k || 0);
     cine.raf = requestAnimationFrame(cineStep);
@@ -2546,7 +2604,7 @@ async function downloadMap(name) {
     const up = await fetch(`${API}/api/map/${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Model-Version': String(KSFBSP.MODEL_VER), Authorization: 'Bearer ' + (adminToken() || ME.tok) }, body: gz });
     const j = await up.json().catch(() => ({}));
     if (!up.ok) throw new Error(j.error || 'HTTP ' + up.status);
-    MAPS3D[key] = [gz.byteLength, KSFBSP.MODEL_VER]; MAPGET.set(key, Promise.resolve(model)); S.mapGeo = model; if (S.A) S.A._coach = null;
+    MAPS3D[key] = [gz.byteLength, KSFBSP.MODEL_VER]; MAPGET.set(key, Promise.resolve(model)); S.mapGeo = model; if (S.A) coachReset(S.A);
     flash(`${name} is on KSFlogs now: ${Math.round(model.tris).toLocaleString()} triangles, ${model.tex.length} textures, ${(gz.byteLength / 1e6).toFixed(1)} MB`);
   } catch (err) { flash('Couldn’t add the map: ' + err.message, true); }
   finally { GETTINGMAP.delete(key); renderAll(); }
