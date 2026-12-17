@@ -1290,7 +1290,7 @@ function coachAnalyse(A) {
   };
 
   // ---- re-ride a stretch of ramp with other inputs (CS:S CGameMovement air move, as the engine reproduces it)
-  function rideSim(A0, B0, segs, isCurve) {
+  function rideSim(A0, B0, segs, isCurve, curveSign) {
     const g = R.opt.gravity || 800, hg = g * dt * 0.5, aa = R.opt.aa || 150, cap = R.opt.cap || 30, maxs = R.opt.maxspeed || 250;
     const seamT = segs.slice(1).map(x => x.a);
     // which key pushes into the ramp: the one pointing against the face's level normal
@@ -1327,42 +1327,51 @@ function coachAnalyse(A) {
     }
     const mine = run(k => ({ yaw: F.yaw[k], fm: F.fm[k - 1], sm: F.sm[k - 1] }));
     if (!mine || Math.abs(mine.v - T.spd3[B0]) > Math.max(15, T.spd3[B0] * 0.02)) return null;   // the model doesn't match this ride: say nothing
-    // on a curve you don't want to climb the ramp at all: prefer inputs that stay level (≤ 8 u of climbing), then speed
-    let best = null, level = null;
-    const consider = (res, c) => {
-      if (!res || !res.ok) return;
-      const o = Object.assign({ v: res.v, rise: res.rise }, c);
-      if (!best || res.v > best.v + 0.5) best = o;
-      if (res.rise <= 8 && (!level || res.v > level.v + 0.5)) level = o;
-    };
-    const RMAX = isCurve ? 120 : 45;
-    for (let rate = -RMAX; rate <= RMAX; rate += 2.5) for (const taps of ['none', 'opp', 'release']) {
-      consider(run(k => {
-        let sm = key;
-        if (taps === 'opp' && seamT.some(t => k >= t - 3 && k <= t + 1)) sm = -key;
-        if (taps === 'release' && seamT.some(t => k >= t - 2 && k <= t)) sm = 0;
-        return { yaw: F.yaw[A0] + rate * (k - A0) * dt, fm: 0, sm };
-      }), { rate, taps });
-    }
-    // rampstrafing: a short yaw burst timed to the face changes (every one, every 2nd or every 3rd), with your key,
-    // the opposite key or no key during the burst, on top of a still view or the best steady turn
-    if (seamT.length) {
-      const bases = [...new Set([0, best ? best.rate : 0])];
-      for (const base of bases) for (const m of [1, 2, 3]) for (let ph = 0; ph < m && ph < seamT.length; ph++) {
-        const pick = seamT.filter((_, j) => j % m === ph); if (!pick.length) continue;
-        for (const th of [1, 2, 3, 4, 6, 8]) for (const sg of [1, -1]) for (const L of [4, 6, 8]) for (const o of [-2, 1]) for (const tk of [key, -key, 0]) {
-          const starts = pick.map(t => t + o - L);
-          consider(run(k => {
-            let yaw = F.yaw[A0] + base * (k - A0) * dt, sm = key;
-            for (const st of starts) { if (k >= st) yaw += sg * th * Math.min(1, (k - st) / L); if (k >= st && k < st + L) sm = tk; }
-            return { yaw, fm: 0, sm };
-          }), { rate: base, taps: 'strafe', m, ph, th, sg, L, o, tk, n: pick.length });
+    const searchKey = key => {
+      // on a curve you don't want to climb the ramp at all: prefer inputs that stay level (≤ 8 u of climbing), then speed
+      let best = null, level = null;
+      const consider = (res, c) => {
+        if (!res || !res.ok) return;
+        const o = Object.assign({ v: res.v, rise: res.rise }, c);
+        if (!best || res.v > best.v + 0.5) best = o;
+        if (res.rise <= 8 && (!level || res.v > level.v + 0.5)) level = o;
+      };
+      const RMAX = isCurve ? 120 : 45;
+      for (let rate = -RMAX; rate <= RMAX; rate += 2.5) for (const taps of ['none', 'opp', 'release']) {
+        consider(run(k => {
+          let sm = key;
+          if (taps === 'opp' && seamT.some(t => k >= t - 3 && k <= t + 1)) sm = -key;
+          if (taps === 'release' && seamT.some(t => k >= t - 2 && k <= t)) sm = 0;
+          return { yaw: F.yaw[A0] + rate * (k - A0) * dt, fm: 0, sm };
+        }), { rate, taps });
+      }
+      // rampstrafing: a short yaw burst timed to the face changes (every one, every 2nd or every 3rd), with your key,
+      // the opposite key or no key during the burst, on top of a still view or the best steady turn
+      if (seamT.length) {
+        const bases = [...new Set([0, best ? best.rate : 0])];
+        for (const base of bases) for (const m of [1, 2, 3]) for (let ph = 0; ph < m && ph < seamT.length; ph++) {
+          const pick = seamT.filter((_, j) => j % m === ph); if (!pick.length) continue;
+          for (const th of [1, 2, 3, 4, 6, 8]) for (const sg of [1, -1]) for (const L of [4, 6, 8]) for (const o of [-2, 1]) for (const tk of [key, -key, 0]) {
+            const starts = pick.map(t => t + o - L);
+            consider(run(k => {
+              let yaw = F.yaw[A0] + base * (k - A0) * dt, sm = key;
+              for (const st of starts) { if (k >= st) yaw += sg * th * Math.min(1, (k - st) / L); if (k >= st && k < st + L) sm = tk; }
+              return { yaw, fm: 0, sm };
+            }), { rate: base, taps: 'strafe', m, ph, th, sg, L, o, tk, n: pick.length });
+          }
         }
       }
-    }
-    if (isCurve && level) best = level;
+      if (isCurve && level) best = level;
+      return best;
+    };
+    // on a curve, strafing into the turn (like air strafing) can beat holding into the ramp: try both keys
+    const turnKey = isCurve && curveSign ? (curveSign > 0 ? -400 : 400) : null;
+    const bInto = searchKey(key), bTurn = turnKey !== null && turnKey !== key ? searchKey(turnKey) : null;
+    let best = bInto, useKey = key, alt = null;
+    if (bTurn && (!best || bTurn.v > best.v)) { alt = best ? { v: best.v, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
+    else if (bTurn) alt = { v: bTurn.v, rate: bTurn.rate, key: turnKey };
     if (!best) return null;
-    return { best, mine, key, keyName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
+    return { best, mine, key: useKey, into: key, alt, keyName: useKey > 0 ? 'D' : 'A', intoName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
   }
   // ---- ramp faces: one ramp often has several faces; a bend in the surface clips speed unless the aim follows it
   const ramps = R.ramps.filter(r => r.a > a0 && r.b <= a1);
@@ -1423,15 +1432,15 @@ function coachAnalyse(A) {
     if (B0 - A0 < 10) continue;
     const curve = seams.reduce((p, x) => p + x.dRide, 0), curving = seams.filter(x => Math.abs(x.dRide) >= 0.5);
     const isCurve = curving.length >= 2 && curving.every(x => Math.sign(x.dRide) === Math.sign(curve)) && Math.abs(curve) >= 3;
-    const ride = rideSim(A0, B0, segs, isCurve);
+    const ride = rideSim(A0, B0, segs, isCurve, Math.sign(curve));
     if (!ride) continue;
-    const { best, mine, key, keyName, sideName } = ride;
+    const { best, mine, key, keyName, sideName, intoName, alt } = ride;
     const gain = best.v - mine.v;
     if (gain < 5) continue;
     const r = best.rate, rTxt = Math.abs(r) < 1 ? null : `+${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))}`;
     tech = best.taps === 'strafe' ? `rampstrafe ${best.m === 1 ? 'every face change' : best.m === 2 ? 'every 2nd face change' : 'every 3rd face change'}` : best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? `hold ${keyName} and a yaw` : `hold ${keyName} the whole ramp`;
     dv = gain;
-    tips.push(`The ramp is on your ${sideName}: hold ${keyName} (into the ramp) for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps below' : ' and keep your view still'}. Holding the other key for long would take you off the ramp`);
+    tips.push(keyName !== intoName ? `The ramp is on your ${sideName}, but on this curve strafing into the turn wins: hold ${keyName} (not ${intoName}) for the whole` : `The ramp is on your ${sideName}: hold ${keyName} (into the ramp) for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps below' : ' and keep your view still'}. Holding the other key for long would take you off the ramp`);
     { let kin = 0, kout = 0, none = 0; for (let i = A0; i < B0; i++) { const sm = F.sm[i]; if (sm * key > 0) kin++; else if (sm * key < 0) kout++; else none++; }
       const n = Math.max(1, B0 - A0), pc = v => Math.round(v / n * 100) + '%';
       tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`); }
@@ -1443,6 +1452,7 @@ function coachAnalyse(A) {
     if (best.taps === 'opp') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) tap ${keyName === 'A' ? 'D' : 'A'} for 5 ticks (0.075 s) and go straight back to ${keyName}: the short counter-strafe lets the new face take you without clipping`);
     if (best.taps === 'release') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) let go of ${keyName} for 3 ticks so you don’t press into the new face`);
     let turned = 0; for (let i = A0 + 1; i <= B0; i++) turned += T.dyaw[i] || 0;
+    if (alt) tips.push(`For comparison, holding ${alt.key > 0 ? 'D' : 'A'} instead (best turn ${Math.abs(alt.rate) < 1 ? 'none' : `+${alt.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(alt.rate))}`}) leaves at ${f0(alt.v)} u/s`);
     if (isCurve) {
       // how much you climbed the ramp, and the turn rate the curve itself asks for
       let climbed = 0; for (let i = A0 + 1; i <= B0; i++) if (T.kind[i] === K.RAMP && F.vz[i] > 0) climbed += F.vz[i] * dt;
