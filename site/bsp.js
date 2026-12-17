@@ -30,6 +30,7 @@
       const l = en.lho, s = l + 30 + dv.getUint16(l + 26, true) + dv.getUint16(l + 28, true), raw = u8.subarray(s, s + en.csize);
       if (en.method === 0) return raw;
       if (en.method === 8) return new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+      if (en.method === 14) { const ps = raw[2] | raw[3] << 8; return root.KSFLZMA.lzmaDecode(raw, 4 + ps, raw.subarray(4, 4 + ps), en.usize); } // zip LZMA: version, props size, props, stream
       throw new Error('Unsupported zip compression (method ' + en.method + ')');
     };
     return { list: out, data };
@@ -111,8 +112,30 @@
     return { shader: shader.toLowerCase(), k: out };
   }
 
+  // ---------------------------------------------------------------- compressed lumps (bspzip -repack): unpack into a plain BSP
+  function unpackLumps(u8) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), lumps = [];
+    let any = false;
+    for (let n = 0; n < 64; n++) { const o = 8 + n * 16, ofs = dv.getInt32(o, true), len = dv.getInt32(o + 4, true), fcc = dv.getInt32(o + 12, true); lumps.push({ ofs, len, fcc }); if (fcc && len > 17) any = true; }
+    if (!any) return u8;
+    if (!root.KSFLZMA) throw new Error('This BSP has compressed lumps and the LZMA decoder did not load');
+    const parts = lumps.map(L => {
+      if (!L.len || L.ofs < 0 || L.ofs + L.len > u8.length) return new Uint8Array(0);
+      const raw = u8.subarray(L.ofs, L.ofs + L.len);
+      if (!L.fcc || dv.getUint32(L.ofs, true) !== 0x414D5A4C) return raw;   // "LZMA"
+      const size = dv.getUint32(L.ofs + 4, true);
+      return root.KSFLZMA.lzmaDecode(u8, L.ofs + 17, u8.subarray(L.ofs + 12, L.ofs + 17), size);
+    });
+    let total = 1036; for (const p of parts) total += (p.length + 3) & ~3;
+    const out = new Uint8Array(total), od = new DataView(out.buffer); out.set(u8.subarray(0, 1036));
+    let o = 1036;
+    parts.forEach((p, n) => { out.set(p, o); od.setInt32(8 + n * 16, o, true); od.setInt32(8 + n * 16 + 4, p.length, true); od.setInt32(8 + n * 16 + 12, 0, true); o += (p.length + 3) & ~3; });
+    return out;
+  }
+
   // ---------------------------------------------------------------- BSP → model
   async function buildModel(buf, name, onStep) {
+    buf = unpackLumps(new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength));
     const dv = new DataView(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength), u8 = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
     const ident = String.fromCharCode(u8[0], u8[1], u8[2], u8[3]);
     if (ident !== 'VBSP') throw new Error('Not a Source BSP file (missing VBSP header)');

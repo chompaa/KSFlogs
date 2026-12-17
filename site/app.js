@@ -105,7 +105,7 @@ async function loadLocalStore() {
 }
 // maps whose 3D model is stored on KSFlogs (name → bytes)
 let MAPS3D = {};
-let MAPVIEW = { geo: true, tex: true }; try { Object.assign(MAPVIEW, JSON.parse(localStorage.getItem('ksflogs.mapview') || '{}')); } catch (e) {}
+let MAPVIEW = { geo: true, tex: true, touch: true }; try { Object.assign(MAPVIEW, JSON.parse(localStorage.getItem('ksflogs.mapview') || '{}')); } catch (e) {}
 const GETTINGMAP = new Map();
 async function loadMaps3D() { if (!API) return; try { const r = await fetch(`${API}/api/maps`); if (r.ok) { MAPS3D = (await r.json()).maps || {}; mapsArrived(); } } catch (e) { /* the viewer still works without */ } }
 // the list arrives after the first render: update badges and the open viewer in place (a full re-render would lose the route)
@@ -1364,29 +1364,48 @@ function coachAnalyse(A) {
     });
   }
 
-  // ---- the line to follow for more off-grid speed: re-ride the same surface from the same spot with the same physics
-  // (gravity, surface clip, per-axis cap), easing the heading toward the diagonal at a turn a human can hold
-  function gridLine(f, end, sign, delta) {
-    const g = R.opt.gravity || 800, rate = delta / 0.15 * dt, h0 = Math.atan2(F.vy[f], F.vx[f]) * 180 / Math.PI, hT = h0 + sign * delta;
+  // ---- the line to follow for more off-grid speed: re-ride the same faces from the same spot with the same physics
+  // (gravity, surface clip, per-axis cap), easing the heading toward the diagonal at a turn a human can hold, and only
+  // keep a change that still lands on the next ramp where you boarded it.
+  // The hull touches a ramp with its lowest corner, which sits 16·(|nx|+|ny|) below the origin along the normal.
+  const contact = (p, n) => [p[0] - 16 * Math.sign(n[0]), p[1] - 16 * Math.sign(n[1]), p[2]];
+  function nextBoard(f) {
+    const end = T.kind[f] === K.RAMP ? (rideEnd(f) ?? f) : f;
+    return R.ramps.find(r => r.a > end + 1 && r.a <= a1) || null;
+  }
+  function gridSim(f, sign, delta, nb) {
+    const g = R.opt.gravity || 800, rate = delta / 0.15 * dt, hT = Math.atan2(F.vy[f], F.vx[f]) * 180 / Math.PI + sign * delta;
     let x = F.x[f], y = F.y[f], z = F.z[f], vx = F.vx[f], vy = F.vy[f], vz = F.vz[f];
-    let n = T.kind[f] === K.RAMP ? [T.nx[f], T.ny[f], T.nz[f]] : null, pd = n ? n[0] * x + n[1] * y + n[2] * z : 0, off = 0;
-    const pts = [[x, y, z]], spd = [Math.hypot(vx, vy)];
-    end = Math.min(end, a1, f + 220);
-    for (let k = f + 1; k <= end; k++) {
-      // follow the real ride: a new face or leaving the ramp on the real run does the same here
-      if (T.kind[k] === K.RAMP) { const nn = [T.nx[k], T.ny[k], T.nz[k]]; if (!n || nn[0] * n[0] + nn[1] * n[1] + nn[2] * n[2] < 0.9995) { n = nn; pd = n[0] * x + n[1] * y + n[2] * z; } off = 0; }
-      else if (n && ++off > 6) n = null;
+    let n = T.kind[f] === K.RAMP ? [T.nx[f], T.ny[f], T.nz[f]] : null, pd = n ? n[0] * x + n[1] * y + n[2] * z : 0, off = 0, rode = !!n;
+    const pts = [[x, y, z]], face = [n], spd = [Math.hypot(vx, vy)];
+    const nN = nb ? [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]] : null, Q = nb ? [F.x[nb.a], F.y[nb.a], F.z[nb.a]] : null;
+    const stop = nb ? Math.min(a1, nb.a + 40) : Math.min(a1, f + 220);
+    let cross = null;
+    for (let k = f + 1; k <= stop; k++) {
+      // the real ride decides which face you're on; once it leaves the ramp the simulated one flies too
+      if (rode && T.kind[k] === K.RAMP && (!nb || k < nb.a)) { const nn = [T.nx[k], T.ny[k], T.nz[k]]; if (!n || nn[0] * n[0] + nn[1] * n[1] + nn[2] * n[2] < 0.9995) { n = nn; pd = n[0] * x + n[1] * y + n[2] * z; } off = 0; }
+      else if (n && ++off > 2) { n = null; rode = false; }
       if (T.kind[k] === K.TELEPORT || T.kind[k] === K.GROUND || T.kind[k] === K.WALL) break;
       const h = Math.atan2(vy, vx) * 180 / Math.PI, d = ((hT - h) % 360 + 540) % 360 - 180, turn = Math.max(-rate, Math.min(rate, d)) * Math.PI / 180;
-      const hv = Math.hypot(vx, vy), a = Math.atan2(vy, vx) + turn; vx = Math.cos(a) * hv; vy = Math.sin(a) * hv;
+      const hv = Math.hypot(vx, vy), an = Math.atan2(vy, vx) + turn; vx = Math.cos(an) * hv; vy = Math.sin(an) * hv;
       vz -= g * dt;
       if (n) { const into = vx * n[0] + vy * n[1] + vz * n[2]; if (into < 0) { vx -= into * n[0]; vy -= into * n[1]; vz -= into * n[2]; } }
       vx = Math.max(-mv, Math.min(mv, vx)); vy = Math.max(-mv, Math.min(mv, vy)); vz = Math.max(-mv, Math.min(mv, vz));
       x += vx * dt; y += vy * dt; z += vz * dt;
-      if (n) { const s = n[0] * x + n[1] * y + n[2] * z - pd; if (s < 0) { x -= s * n[0]; y -= s * n[1]; z -= s * n[2]; } }
-      pts.push([x, y, z]); spd.push(Math.hypot(vx, vy));
+      if (n) { const sd = n[0] * x + n[1] * y + n[2] * z - pd; if (sd < 0) { x -= sd * n[0]; y -= sd * n[1]; z -= sd * n[2]; } }
+      pts.push([x, y, z]); face.push(n); spd.push(Math.hypot(vx, vy));
+      if (nN && !n && (x - Q[0]) * nN[0] + (y - Q[1]) * nN[1] + (z - Q[2]) * nN[2] <= 0 && vx * nN[0] + vy * nN[1] + vz * nN[2] < 0) { cross = { k: pts.length - 1, p: [x, y, z] }; break; }
     }
-    return { f, pts, spd };
+    return { f, pts, face, spd, cross, nN, Q };
+  }
+  // does the changed line still land on the next ramp close to where you boarded it? (along the ramp is fine, up/down it isn't)
+  function lands(L) {
+    if (!L.nN) return true;
+    if (!L.cross) return false;
+    const n = L.nN, D = [L.cross.p[0] - L.Q[0], L.cross.p[1] - L.Q[1], L.cross.p[2] - L.Q[2]];
+    const hl = Math.hypot(n[0], n[1]) || 1, u = [-n[1] / hl, n[0] / hl, 0], w = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
+    const du = D[0] * u[0] + D[1] * u[1], dw = D[0] * w[0] + D[1] * w[1] + D[2] * w[2];
+    return Math.abs(dw) <= 80 && Math.abs(du) <= 600;
   }
   // ---- maxvel: the cap is per axis, so riding further off the grid (toward a diagonal) carries more speed at the cap
   { let s0 = -1;
@@ -1398,14 +1417,17 @@ function coachAnalyse(A) {
       if (len >= 25) {
         let th = 0, n = 0; for (let k = s0; k < i; k++) { const ax = Math.abs(F.vx[k]), ay = Math.abs(F.vy[k]); th += Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI; n++; }
         th /= n;   // 0 = along an axis, 45 = diagonal
-        const delta = Math.min(6, 45 - th), now = mv / Math.cos(th * Math.PI / 180), better = mv / Math.cos((th + delta) * Math.PI / 180), dv = better - now;
-        const mid = (s0 + i) >> 1, h = Math.atan2(F.vy[mid], F.vx[mid]) * 180 / Math.PI, diag = Math.atan2(Math.sign(F.vy[mid]) || 1, Math.sign(F.vx[mid]) || 1) * 180 / Math.PI;
+        const f = s0 + 10, mid = (s0 + i) >> 1, h = Math.atan2(F.vy[mid], F.vx[mid]) * 180 / Math.PI, diag = Math.atan2(Math.sign(F.vy[mid]) || 1, Math.sign(F.vx[mid]) || 1) * 180 / Math.PI;
         const dir = wrapD(diag - h) > 0 ? 'left' : 'right', axis = Math.abs(F.vx[mid]) >= Math.abs(F.vy[mid]) ? 'X' : 'Y', other = axis === 'X' ? 'Y' : 'X';
-        const turnSign = dir === 'left' ? 1 : -1, line = gridLine(s0 + 10, Math.min(i - 1, s0 + 60) + 40, turnSign, delta);
-        if (dv >= 25) push({ kind: 'grid', i: s0, i2: Math.min(i - 1, s0 + 60), focus: s0 + 10, dv, target: { grid: th + delta, diag, line },
+        const sign = dir === 'left' ? 1 : -1, nb = nextBoard(f);
+        // the biggest turn toward the diagonal (up to 6°) that still lands on the next ramp
+        let delta = 0, line = null;
+        for (let d = Math.floor(Math.min(6, 45 - th)); d >= 1; d--) { const L = gridSim(f, sign, d, nb); if (lands(L)) { delta = d; line = L; break; } }
+        const now = mv / Math.cos(th * Math.PI / 180), better = mv / Math.cos((th + delta) * Math.PI / 180), dv = better - now;
+        if (line && dv >= 25) push({ kind: 'grid', i: s0, i2: Math.min(i - 1, s0 + 60), focus: f, dv, target: { grid: th + delta, diag, line },
           title: `Off-grid maxvel: ${f0(now)} → ${f0(better)} u/s`,
-          body: `You held the ${mv} cap on the ${axis} axis for ${(len * dt).toFixed(1)} s, riding close to the grid (${f0(now)} u/s). The cap is per axis, so the more diagonal you ride, the more speed you keep: a little more off-grid here is worth ≈${f0(dv)} u/s.`,
-          tips: ['Follow the pink line: it is this same ride with the heading eased toward the diagonal, and the pink dot is where you would be', `Ease ${dir} toward the diagonal as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s, if the line allows`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'At the cap, slamming a ramp to stay high is fine: the speed it takes is speed the cap would remove anyway'] });
+          body: `You held the ${mv} cap on the ${axis} axis for ${(len * dt).toFixed(1)} s, riding close to the grid (${f0(now)} u/s). The cap is per axis, so the more diagonal you ride, the more speed you keep: ${delta}° more off-grid here is worth ≈${f0(dv)} u/s${nb ? ' and still lands on the next ramp' : ''}.`,
+          tips: [`Follow the pink line on the ramp: this ride with ${delta}° more toward the diagonal${nb ? ', ending where it boards the next ramp (pink ring)' : ''}. The pink dot is where you would be`, `Ease ${dir} as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'At the cap, slamming a ramp to stay high is fine: the speed it takes is speed the cap would remove anyway'] });
       }
       s0 = -1;
     }
@@ -1516,21 +1538,35 @@ function initReplay() {
     const lab = document.createElement('div'); lab.textContent = g.meta.player; lab.style.cssText = `position:absolute;transform:translate(-50%,-100%);font:bold 11px Verdana;color:${c};text-shadow:0 1px 2px #000;white-space:nowrap`; $('#rv-labels').appendChild(lab);
     return { g, mesh, lab, c };
   });
-  // map: the stored 3D model (textures where the map ships them), or ramp surfaces rebuilt from the replay until it loads
-  const fallback = [];
-  {
-    const rp = [], rc = [];
-    for (const r of R.ramps) {
-      const n = new THREE.Vector3(r.nx, r.nz, -r.ny);
-      for (let i = r.a; i < r.b; i++) {
-        const p0 = V3(F.x[i], F.y[i], F.z[i]), p1 = V3(F.x[i + 1], F.y[i + 1], F.z[i + 1]), d = p1.clone().sub(p0); if (d.length() < .1) continue;
-        const side = new THREE.Vector3().crossVectors(d, n).normalize().multiplyScalar(90), off = n.clone().multiplyScalar(-2);
-        const q = [p0.clone().add(side).add(off), p0.clone().sub(side).add(off), p1.clone().add(side).add(off), p1.clone().sub(side).add(off)];
-        for (const v of [q[0], q[1], q[2], q[1], q[3], q[2]]) { rp.push(v.x, v.y, v.z); r.slam && i - r.a < 6 ? rc.push(.9, .35, .35) : rc.push(.1, .55, .5); }
-      }
+  // ribbons lie on the surface where the hull's lowest corner touches it (16·(|nx|+|ny|) below the origin)
+  const onFace = (p, n, lift) => { const c = [p[0] - 16 * Math.sign(n[0]), p[1] - 16 * Math.sign(n[1]), p[2]]; return [c[0] + n[0] * lift, c[1] + n[1] * lift, c[2] + n[2] * lift]; };
+  function strip(segs, width, lift, cols, colOf) {   // segs: [[point, normal], ...] consecutive points on faces
+    const pos = [];
+    for (let k = 1; k < segs.length; k++) {
+      const [a, na] = segs[k - 1], [b, nb] = segs[k]; if (!na || !nb) continue;
+      const A = onFace(a, na, lift), B = onFace(b, nb, lift), dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2];
+      // across = normal × direction, so the strip lies in the surface
+      let sx = na[1] * dz - na[2] * dy, sy = na[2] * dx - na[0] * dz, sz = na[0] * dy - na[1] * dx; const l = Math.hypot(sx, sy, sz); if (l < 1e-3) continue;
+      sx *= width / l; sy *= width / l; sz *= width / l;
+      const q = [[A[0] + sx, A[1] + sy, A[2] + sz], [A[0] - sx, A[1] - sy, A[2] - sz], [B[0] + sx, B[1] + sy, B[2] + sz], [B[0] - sx, B[1] - sy, B[2] - sz]].map(v => V3(v[0], v[1], v[2]));
+      for (const v of [q[0], q[1], q[2], q[1], q[3], q[2]]) { pos.push(v.x, v.y, v.z); if (cols) cols.push(...colOf(k)); }
     }
-    const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rg.setAttribute('color', new THREE.Float32BufferAttribute(rc, 3)); rg.computeVertexNormals();
-    fallback.push(new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .45, side: THREE.DoubleSide })));
+    return pos;
+  }
+  // map: the stored 3D model (textures where the map ships them); without it, a floor grid for scale
+  // surfaces the player touched: drawn on the surface itself, red where a board was too steep
+  const fallback = [], touched = [];
+  {
+    const tp = [], tc = [];
+    for (const r of R.ramps) {
+      const segs = [];
+      for (let i = r.a; i <= r.b; i++) segs.push([[F.x[i], F.y[i], F.z[i]], T.kind[i] === R.KIND.RAMP ? [T.nx[i], T.ny[i], T.nz[i]] : [r.nx, r.ny, r.nz]]);
+      strip(segs, 16, 0.6, tc, k => r.slam && k < 6 ? [.95, .3, .3] : [.1, .85, .75]);
+      tp.push(...strip(segs, 16, 0.6));
+    }
+    const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3)); tg.setAttribute('color', new THREE.Float32BufferAttribute(tc, 3));
+    touched.push(new THREE.Mesh(tg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .55, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })));
+    touched.forEach(o => scene.add(o));
     const grid = new THREE.GridHelper(40000, 80, 0x1a2a40, 0x101826); let minZ = Infinity; for (let i = 0; i < N; i++) minZ = Math.min(minZ, F.z[i]); grid.position.y = minZ - 200; fallback.push(grid);
     fallback.forEach(o => scene.add(o));
   }
@@ -1551,6 +1587,7 @@ function initReplay() {
   };
   function applyMapView() {
     for (const o of fallback) o.visible = !mapMesh || !MAPVIEW.geo;
+    for (const o of touched) o.visible = MAPVIEW.touch;
     if (mapMesh) { mapMesh.visible = MAPVIEW.geo; mapMesh.material = MAPVIEW.tex ? texMats : flatMat; }
     mapMsg();
   }
@@ -1659,15 +1696,17 @@ function initReplay() {
   // the optimal line (off-grid maxvel moments): a ribbon on the surface, and a marker riding it in time with you
   const lineMesh = new Map(), lineDot = new THREE.Mesh(new THREE.SphereGeometry(11, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3df0 })); lineDot.visible = false; scene.add(lineDot);
   function ribbon(L) {
-    const p = L.pts, pos = [];
-    for (let k = 1; k < p.length; k++) {
-      const a = p[k - 1], b = p[k], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, sx = -dy / l * 9, sy = dx / l * 9;
-      const q = [[a[0] + sx, a[1] + sy, a[2] + 3], [a[0] - sx, a[1] - sy, a[2] + 3], [b[0] + sx, b[1] + sy, b[2] + 3], [b[0] - sx, b[1] - sy, b[2] + 3]].map(v => V3(v[0], v[1], v[2]));
-      for (const v of [q[0], q[1], q[2], q[1], q[3], q[2]]) pos.push(v.x, v.y, v.z);
+    const grp = new THREE.Group(), segs = L.pts.map((p, k) => [p, L.face[k]]);
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(strip(segs, 9, 1.5), 3));
+    grp.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xff3df0, transparent: true, opacity: .75, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 })));
+    // the flight to the next ramp: a thin line from leaving the face to boarding, then a ring where it boards
+    const air = []; for (let k = 0; k < L.pts.length; k++) if (!L.face[k] && (!L.cross || k <= L.cross.k)) { const p = L.pts[k]; air.push(V3(p[0], p[1], p[2] + 8)); }
+    if (air.length > 1) grp.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(air), new THREE.LineDashedMaterial({ color: 0xff3df0, dashSize: 40, gapSize: 25 })).computeLineDistances());
+    if (L.cross) {
+      const ring = new THREE.Mesh(new THREE.RingGeometry(26, 36, 32), new THREE.MeshBasicMaterial({ color: 0xff3df0, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }));
+      const c = onFace(L.cross.p, L.nN, 2); ring.position.copy(V3(c[0], c[1], c[2])); ring.lookAt(ring.position.clone().add(V3(L.nN[0], L.nN[1], L.nN[2]))); grp.add(ring);
     }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xff3df0, transparent: true, opacity: .55, side: THREE.DoubleSide, depthWrite: false }));
-    scene.add(mesh); return mesh;
+    scene.add(grp); return grp;
   }
   function showLine(m, i, fr) {
     for (const [k, mesh] of lineMesh) mesh.visible = m && k === m;
@@ -1911,8 +1950,9 @@ async function requestLog(file) {
 const map3d = name => !!name && !!MAPS3D[name.toLowerCase()];
 function mapCtl() {
   const A = S.A, name = A && A.map ? A.map.name : null, have = S.mapGeo && (!name || S.mapGeo.name.toLowerCase() === name.toLowerCase());
-  if (have || map3d(name)) return `<button class="btn ${MAPVIEW.geo ? 'on' : ''}" data-rvtog="geo" title="Show or hide the map">Geometry</button><button class="btn ${MAPVIEW.tex ? 'on' : ''}" data-rvtog="tex" title="Textures from the map (stock surfaces in their average colour), or flat colours with teal ramps">Textures</button>`;
-  return name ? mapGetBtn(name, 'btn') : '';
+  const touch = `<button class="btn ${MAPVIEW.touch ? 'on' : ''}" data-rvtog="touch" title="Ramp surfaces you touched (red where a board was too steep)">Touched</button>`;
+  if (have || map3d(name)) return `<button class="btn ${MAPVIEW.geo ? 'on' : ''}" data-rvtog="geo" title="Show or hide the map">Geometry</button><button class="btn ${MAPVIEW.tex ? 'on' : ''}" data-rvtog="tex" title="Textures from the map (stock surfaces in their average colour), or flat colours with teal ramps">Textures</button>` + touch;
+  return (name ? mapGetBtn(name, 'btn') : '') + touch;
 }
 function mapGetBtn(name, cls) { const st = GETTINGMAP.get(name.toLowerCase()); return `<span class="${cls || 'getrec'}" data-getmap="${esc(name)}" title="Downloads ${esc(name)} from ksf.surf and keeps its 3D model on KSFlogs, so every replay of this map shows it">${st ? esc(st) + '…' : '⬇ Download map'}</span>`; }
 function mapBadge(map) { return map3d(map.name) ? ' · <span style="color:#2bdd66" title="Replays of this map show the real map">3D map ✓</span>' : ' · ' + mapGetBtn(map.name); }
