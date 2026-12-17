@@ -300,6 +300,25 @@ function mapBests(map) {
   let arr = I.bestTimes.get(map); if (!arr) { arr = bestPerPlayer(I.byMap.get(map) || []).map(x => [x.pid, x.time]); I.bestTimes.set(map, arr); }
   return arr;
 }
+// The typical leaderboard shape across maps that have top-20 data: log(rank) against log(gap to WR / WR). Those maps are the
+// most played ones, so for a smaller map the rank is scaled down by the square root of its share of their completions.
+// Used to place times on maps whose own top 20 isn't in the snapshot.
+let CURVE = null;
+function lbCurve() {
+  if (CURVE) return CURVE;
+  const as = [], bs = [], ns = [];
+  for (const [name, times] of Object.entries(REF.recs)) {
+    const m = MAPS.get(name); if (!m || !(m.completions > 40) || times.length < 8) continue;
+    const lb = times.slice().sort((x, y) => x - y), wr = m.wr > 0 ? m.wr : lb[0];
+    const pts = lb.map((x, i) => [Math.log((x - wr) / wr), Math.log(i + 1)]).filter(([gx], i) => i > 0 && isFinite(gx));
+    if (pts.length < 6) continue;
+    const mx = mean(pts.map(q => q[0])), my = mean(pts.map(q => q[1]));
+    const b = pts.reduce((a, q) => a + (q[0] - mx) * (q[1] - my), 0) / pts.reduce((a, q) => a + (q[0] - mx) ** 2, 0);
+    if (b > 0 && b < 10) { bs.push(b); as.push(my - b * mx); ns.push(m.completions); }
+  }
+  const med = v => { const x = v.slice().sort((p, q) => p - q); return x.length ? x[x.length >> 1] : NaN; };
+  return (CURVE = { a: med(as), b: med(bs), nRef: med(ns), n: bs.length });
+}
 function timeParse(map, t, rank, self) {
   const lb = (REF.recs[map.name] || []).slice().sort((x, y) => x - y), N = Math.max(map.completions || 0, lb.length, 1), k0 = lb.length, eps = 0.0015;
   const selfPid = pidOf(self);
@@ -320,6 +339,7 @@ function timeParse(map, t, rank, self) {
       const b = pts.reduce((a, q) => a + (q[0] - mx) * (q[1] - my), 0) / pts.reduce((a, q) => a + (q[0] - mx) ** 2, 0);
       if (b > 0) fit = Math.exp(my + b * (Math.log(t - wr) - mx));
     }
+    if (!isFinite(fit) && wr > 0 && t > wr && N > 20) { const C = lbCurve(); if (isFinite(C.b)) fit = Math.exp(C.a + C.b * Math.log((t - wr) / wr)) * Math.min(1, Math.sqrt(N / C.nRef)); }
     const fromLogs = sample ? k0 + 1 + below.filter(x => x < t - eps).length / sample * (N - k0 - 1) : NaN;
     const w = Math.min(1, sample / FEW);
     const raw = isFinite(fit) && isFinite(fromLogs) ? w * fromLogs + (1 - w) * fit : isFinite(fit) ? fit : fromLogs;
@@ -335,7 +355,7 @@ function timeParse(map, t, rank, self) {
   const topPct = 100 * place / N, topTxt = topPct < 1 ? topPct.toFixed(2) : topPct.toFixed(1);
   const how = rank ? `Leaderboard rank <b>#${rank}</b> of ${N.toLocaleString()} players who have completed ${esc(map.name)} (top ${topTxt}%)`
     : upper ? `Outside the top ${k0} of ${N.toLocaleString()} players. No logged players below the top ${k0} yet, so this is the best it could be`
-    : `Estimated rank <b>≈#${est.toLocaleString()}</b> of ${N.toLocaleString()} players (top ${topTxt}%). Below the top ${k0} the place is estimated from the shape of the top ${k0} times and the best times of ${sample} logged player${sample === 1 ? '' : 's'} below them`;
+    : `Estimated rank <b>≈#${est.toLocaleString()}</b> of ${N.toLocaleString()} players (top ${topTxt}%). ${k0 ? `Below the top ${k0} the place is estimated from the shape of the top ${k0} times` : 'Estimated from the WR, the completion count and the typical shape of KSF leaderboards'} and the best times of ${sample} logged player${sample === 1 ? '' : 's'}${k0 ? ' below them' : ''}`;
   const tip = ptip('Time Performance Comparison', p, map.name + ' leaderboard', N, `${how} · WR ${tfmt(map.wr || (lb[0] ?? NaN))}` + (isFinite(logP) ? `<br>Faster than ${Math.floor(logP)}% of the ${others.length.toLocaleString()} other logged runs` : ''), 'players');
   // n: how much the parse rests on – the full leaderboard when the place is exact, the logged sample when it is estimated
   return { p, rank, est, upper, rankTxt, note, tip, comp: N, n: rank || N <= k0 + 1 ? N : sample, logP, logN: others.length };
