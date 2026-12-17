@@ -1237,7 +1237,7 @@ function mapIndex(M) {
 function pathBlocked(ix, pts, ref) {
   const hits = (a, b) => {
     const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, sx = -dy / l * 16, sy = dx / l * 16;
-    for (const o of [[0, 0], [sx, sy], [-sx, -sy]]) { const h = ix.seg([a[0] + o[0], a[1] + o[1], a[2] + 36], [b[0] + o[0], b[1] + o[1], b[2] + 36]); if (h && (h.nz <= 0.05 || h.nz >= 0.7)) return true; }
+    for (const o of [[0, 0], [sx, sy], [-sx, -sy]]) { const h = ix.seg([a[0] + o[0], a[1] + o[1], a[2] + 36], [b[0] + o[0], b[1] + o[1], b[2] + 36]); if (h && (Math.abs(h.nz) <= 0.05 || Math.abs(h.nz) >= 0.7)) return true; }
     return false;
   };
   for (let k = 1; k < pts.length; k++) if (hits(pts[k - 1], pts[k]) && !(ref && ref[k] && ref[k - 1] && hits(ref[k - 1], ref[k]))) return true;
@@ -1707,7 +1707,7 @@ function initReplay() {
       const n = T.kind[i] === R.KIND.RAMP ? [T.nx[i], T.ny[i], T.nz[i]] : [r.nx, r.ny, r.nz];
       const c = [F.x[i] - 16 * Math.sign(n[0]), F.y[i] - 16 * Math.sign(n[1]), F.z[i]], slam = r.slam && i - r.a < 6;
       ix.near(c, 40, t => {
-        if (Nn[t * 3] * n[0] + Nn[t * 3 + 1] * n[1] + Nn[t * 3 + 2] * n[2] < 0.985) return;
+        if (Math.abs(Nn[t * 3] * n[0] + Nn[t * 3 + 1] * n[1] + Nn[t * 3 + 2] * n[2]) < 0.985) return;   // Source winds faces clockwise: either sign
         const a = I[t * 3] * 3, d = (c[0] - P[a]) * Nn[t * 3] + (c[1] - P[a + 1]) * Nn[t * 3 + 1] + (c[2] - P[a + 2]) * Nn[t * 3 + 2]; if (Math.abs(d) > 8) return;
         // on the triangle, with ~24 u of slack for the hull's footprint?
         const b = I[t * 3 + 1] * 3, cc = I[t * 3 + 2] * 3, q = [c[0] - d * Nn[t * 3], c[1] - d * Nn[t * 3 + 1], c[2] - d * Nn[t * 3 + 2]];
@@ -1726,7 +1726,7 @@ function initReplay() {
     while (stack.length && guard++ < 400000) {
       const t = stack.pop(), f = mark.get(t), a = I[t * 3] * 3, pd = Nn[t * 3] * P[a] + Nn[t * 3 + 1] * P[a + 1] + Nn[t * 3 + 2] * P[a + 2];
       for (let j = 0; j < 3; j++) for (const u of byPos.get(keyOf[t * 3 + j])) {
-        if (mark.has(u) || Nn[u * 3] * Nn[t * 3] + Nn[u * 3 + 1] * Nn[t * 3 + 1] + Nn[u * 3 + 2] * Nn[t * 3 + 2] < 0.9995) continue;
+        if (mark.has(u) || Math.abs(Nn[u * 3] * Nn[t * 3] + Nn[u * 3 + 1] * Nn[t * 3 + 1] + Nn[u * 3 + 2] * Nn[t * 3 + 2]) < 0.9995) continue;
         const b = I[u * 3] * 3; if (Math.abs(Nn[t * 3] * P[b] + Nn[t * 3 + 1] * P[b + 1] + Nn[t * 3 + 2] * P[b + 2] - pd) > 1) continue;
         mark.set(u, f & 1 ? 1 : f); stack.push(u);
       }
@@ -1734,7 +1734,8 @@ function initReplay() {
     const pos = [], col = [];
     for (const [t, f] of mark) {
       const c = f & 2 && !(f & 1) ? [.95, .3, .3] : [.1, .85, .75];
-      for (let j = 0; j < 3; j++) { const v = I[t * 3 + j] * 3, w = V3(P[v] + Nn[t * 3] * 0.8, P[v + 1] + Nn[t * 3 + 1] * 0.8, P[v + 2] + Nn[t * 3 + 2] * 0.8); pos.push(w.x, w.y, w.z); col.push(...c); }
+      const up = Nn[t * 3 + 2] < 0 ? -1 : 1;
+      for (let j = 0; j < 3; j++) { const v = I[t * 3 + j] * 3, w = V3(P[v] + Nn[t * 3] * 0.8 * up, P[v + 1] + Nn[t * 3 + 1] * 0.8 * up, P[v + 2] + Nn[t * 3 + 2] * 0.8 * up); pos.push(w.x, w.y, w.z); col.push(...c); }
     }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .4, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
