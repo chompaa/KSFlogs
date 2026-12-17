@@ -1177,7 +1177,7 @@ function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.ra
 // Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
 // counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
 // and, on staged maps, the prestrafe out of each stage start. Each moment carries a rough speed value and concrete advice.
-const COACH_KIND = { ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
+const COACH_KIND = { cmp: ['Top runs', '#e5cc80'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
 // turn rates are given as cl_yawspeed (degrees per second while holding +left/+right), rounded to 5
 const yawspd = degPerSec => Math.max(5, Math.round(degPerSec / 5) * 5);
 // ---------- map geometry queries (Source coordinates): a uniform grid over the model's triangles
@@ -1425,8 +1425,11 @@ function coachAnalyse(A) {
   }
 
   // ---- collisions
+  // headhits are usually on purpose (they cut the line short), and a bhop touches the floor by design
+  const bhopAt = i => { let jump = false; for (let k = i - 3; k <= i + 2; k++) if (F.buttons[k] & KSF.IN.JUMP) jump = true; if (!jump) return false; let g = 0; for (let k = i; k < i + 8 && k <= a1; k++) if (T.kind[k] === K.GROUND || T.kind[k] === K.FLOOR) g++; return g <= 3; };
   for (const l of R.losses) {
-    if (l.i <= a0 || l.i > a1 || !/Wall|Landing|Ceiling/.test(l.kind)) continue;
+    if (l.i <= a0 || l.i > a1 || !/Wall|Landing/.test(l.kind)) continue;
+    if (/Landing/.test(l.kind) && bhopAt(l.i)) continue;
     const dv = Math.max(0, l.v0 - l.v1); if (dv < 40) continue;
     push({ kind: 'wall', i: l.i - 30, i2: l.i2 + 6, focus: l.i, dv,
       title: `${l.kind === 'Landing' ? 'Floor' : l.kind} hit: −${f0(dv)} u/s`,
@@ -1466,6 +1469,16 @@ function coachAnalyse(A) {
   // keep a change that still lands on the next ramp where you boarded it.
   // The hull touches a ramp with its lowest corner, which sits 16·(|nx|+|ny|) below the origin along the normal.
   const contact = (p, n) => [p[0] - 16 * Math.sign(n[0]), p[1] - 16 * Math.sign(n[1]), p[2]];
+  function onRealFace(c, n) {
+    const P = S.mapGeo.pos, I = S.mapGeo.idx, Nn = geo.Nn; let ok = false;
+    geo.near(c, 32, t => {
+      if (ok || Math.abs(Nn[t * 3] * n[0] + Nn[t * 3 + 1] * n[1] + Nn[t * 3 + 2] * n[2]) < 0.985) return;
+      const a = I[t * 3] * 3, d = (c[0] - P[a]) * Nn[t * 3] + (c[1] - P[a + 1]) * Nn[t * 3 + 1] + (c[2] - P[a + 2]) * Nn[t * 3 + 2]; if (Math.abs(d) > 12) return;
+      const b = I[t * 3 + 1] * 3, cc = I[t * 3 + 2] * 3, q = [c[0] - d * Nn[t * 3], c[1] - d * Nn[t * 3 + 1], c[2] - d * Nn[t * 3 + 2]];
+      if (triDist(q, [P[a], P[a + 1], P[a + 2]], [P[b], P[b + 1], P[b + 2]], [P[cc], P[cc + 1], P[cc + 2]]) <= 24) ok = true;
+    });
+    return ok;
+  }
   function nextBoard(f) {
     const end = T.kind[f] === K.RAMP ? (rideEnd(f) ?? f) : f;
     return R.ramps.find(r => r.a > end + 1 && r.a <= a1) || null;
@@ -1477,7 +1490,7 @@ function coachAnalyse(A) {
     const pts = [[x, y, z]], face = [n], spd = [Math.hypot(vx, vy)];
     const nN = nb ? [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]] : null, Q = nb ? [F.x[nb.a], F.y[nb.a], F.z[nb.a]] : null;
     const stop = nb ? Math.min(a1, nb.a + 40) : Math.min(a1, f + 220);
-    let cross = null, maxDw = 0;
+    let cross = null, maxDw = 0, offFace = false;
     for (let k = f + 1; k <= stop; k++) {
       // the real ride decides which face you're on; once it leaves the ramp the simulated one flies too
       if (rode && T.kind[k] === K.RAMP && (!nb || k < nb.a)) { const nn = [T.nx[k], T.ny[k], T.nz[k]]; if (!n || nn[0] * n[0] + nn[1] * n[1] + nn[2] * n[2] < 0.9995) { n = nn; pd = n[0] * x + n[1] * y + n[2] * z; } off = 0; }
@@ -1493,22 +1506,27 @@ function coachAnalyse(A) {
       pts.push([x, y, z]); face.push(n); spd.push(Math.hypot(vx, vy));
       // how far up/down the face the line has drifted from where you rode it (a face is only so tall)
       if (n && T.kind[k] === K.RAMP) {
-        const hl = Math.hypot(n[0], n[1]) || 1, ux = -n[1] / hl, uy = n[0] / hl, wx = -n[2] * uy, wy = n[2] * ux, wz = n[0] * uy - n[1] * ux;
-        maxDw = Math.max(maxDw, Math.abs((x - F.x[k]) * wx + (y - F.y[k]) * wy + (z - F.z[k]) * wz));
+        if (geo) { if (!offFace && (k - f) % 3 === 0 && !onRealFace([x - 16 * Math.sign(n[0]), y - 16 * Math.sign(n[1]), z], n)) offFace = true; }
+        else {
+          const hl = Math.hypot(n[0], n[1]) || 1, ux = -n[1] / hl, uy = n[0] / hl, wx = -n[2] * uy, wy = n[2] * ux, wz = n[0] * uy - n[1] * ux;
+          maxDw = Math.max(maxDw, Math.abs((x - F.x[k]) * wx + (y - F.y[k]) * wy + (z - F.z[k]) * wz));
+        }
       }
       if (nN && !n && (x - Q[0]) * nN[0] + (y - Q[1]) * nN[1] + (z - Q[2]) * nN[2] <= 0 && vx * nN[0] + vy * nN[1] + vz * nN[2] < 0) { cross = { k: pts.length - 1, p: [x, y, z] }; break; }
     }
-    return { f, pts, face, spd, cross, nN, Q, maxDw };
+    return { f, pts, face, spd, cross, nN, Q, maxDw, offFace, flight: nb ? (nb.a - (rideEnd(f) ?? f)) * dt : Infinity };
   }
   // does the changed line still land on the next ramp close to where you boarded it? (along the ramp is fine, up/down it isn't)
   function lands(L) {
-    if (L.maxDw > 48) return false;
-    if (!L.nN) return true;
+    // on the face: the real face when the map is loaded, otherwise no more than ~128 u up or down from your ride
+    if (L.offFace || L.maxDw > 128) return false;
+    // a long flight leaves plenty of air control to line up the next ramp; only short hops have to land as they are
+    if (!L.nN || L.flight > 0.5) return true;
     if (!L.cross) return false;
     const n = L.nN, D = [L.cross.p[0] - L.Q[0], L.cross.p[1] - L.Q[1], L.cross.p[2] - L.Q[2]];
     const hl = Math.hypot(n[0], n[1]) || 1, u = [-n[1] / hl, n[0] / hl, 0], w = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
     const du = D[0] * u[0] + D[1] * u[1], dw = D[0] * w[0] + D[1] * w[1] + D[2] * w[2];
-    return Math.abs(dw) <= 80 && Math.abs(du) <= 600;
+    return Math.abs(dw) <= 128 && Math.abs(du) <= 1200;
   }
   // ---- maxvel: the cap is per axis, so riding further off the grid (toward a diagonal) carries more speed at the cap
   { let s0 = -1;
@@ -1552,11 +1570,73 @@ function coachAnalyse(A) {
   return (A._coach = { moments: pick, found: out.length, absorbed, total: pick.reduce((p, m) => p + m.dv, 0), worth: pick.reduce((p, m) => p + m.worth, 0) });
 }
 const coachTag = k => `<span class="ctag" style="border-color:${COACH_KIND[k][1]};color:${COACH_KIND[k][1]}">${COACH_KIND[k][0]}</span>`;
+// ---------- learning from the best: for each split where you lose time to the logged top runs, load the run that's
+// fastest there, line it up with yours by position, find where the gap opens and say what that run does differently.
+// Only splits where they're actually faster count, so the advice is always about time, not just speed.
+async function coachCompare(A) {
+  if (A._cmp) return A._cmp;
+  A._cmp = [];
+  const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, mv = R.maxvel, K = R.KIND;
+  if (!A.map || !R.stages.length) return A._cmp;
+  const mine = A.meta.player;
+  const cands = bestPerPlayer((idx().byMap.get(A.map.name) || []).filter(r => r.file !== A.name && r.player !== mine && hasRec(r) && !logFlag(r) && r.s && r.s.zones && r.s.zones.length === R.stages.length)).slice(0, 10);
+  if (!cands.length) return A._cmp;
+  const zones = R.stages.map((z, k) => {
+    const my = z.b - z.a; let best = null;
+    for (const c of cands) { const t = c.s.zones[k][0]; if (t > 0 && (!best || t < best.t)) best = { c, t }; }
+    return { k, z, my, best, loss: best ? (my - best.t) * dt : 0 };
+  }).filter(x => x.best && x.loss >= 0.04).sort((p, q) => q.loss - p.loss).slice(0, 3);
+  const thOf = (vx, vy) => { const ax = Math.abs(vx), ay = Math.abs(vy); return Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI; };
+  for (const Z of zones) {
+    let B;
+    try { const c = Z.best.c; B = S.runs.find(x => x.name === c.file) || S.ghosts.find(x => x.name === c.file) || loadRun(await fetchRec(c.file), c.file, { map: c.map, player: c.player }); } catch (e) { continue; }
+    const zb = B.R.stages[Z.k]; if (!zb) continue;
+    const RB = B.R, TB = RB.T, FB = RB.rec.frames, name = B.meta.player;
+    // line the runs up by position: for each of your ticks, their nearest tick (moving forward only)
+    const za = Z.z, map = new Int32Array(za.b - za.a + 1); let j = zb.a;
+    for (let i = za.a; i <= za.b; i++) {
+      let bestJ = j, bd = Infinity;
+      for (let q = j; q <= Math.min(zb.b, j + 60); q++) { const d = (FB.x[q] - F.x[i]) ** 2 + (FB.y[q] - F.y[i]) ** 2 + (FB.z[q] - F.z[i]) ** 2; if (d < bd) { bd = d; bestJ = q; } }
+      j = bestJ; map[i - za.a] = j;
+    }
+    const gap = i => (i - za.a) - (map[i - za.a] - zb.a);   // ticks you're behind at this point
+    const W = Math.min(za.b - za.a, Math.round(1.2 / dt)); let i0 = za.a, gw = -Infinity;
+    for (let i = za.a; i + W <= za.b; i += 2) { const g = gap(i + W) - gap(i); if (g > gw) { gw = g; i0 = i; } }
+    const i1 = i0 + W, j0 = map[i0 - za.a], j1 = map[i1 - za.a];
+    if (gw * dt < 0.03) continue;
+    // what's different in that stretch
+    const avg = (a, b, f) => { let s = 0, n = 0; for (let k = a; k <= b; k++) { const v = f(k); if (isFinite(v)) { s += v; n++; } } return n ? s / n : NaN; };
+    const spdA = avg(i0, i1, k => T.spd[k]), spdB = avg(j0, j1, k => TB.spd[k]);
+    const distA = T.dist[i1] - T.dist[i0], distB = TB.dist[j1] - TB.dist[j0];
+    const dz = avg(i0, i1, k => FB.z[map[k - za.a]] - F.z[k]);
+    const capA = avg(i0, i1, k => Math.max(Math.abs(F.vx[k]), Math.abs(F.vy[k])) >= mv - 1.5 ? thOf(F.vx[k], F.vy[k]) : NaN), capB = avg(j0, j1, k => Math.max(Math.abs(FB.vx[k]), Math.abs(FB.vy[k])) >= mv - 1.5 ? thOf(FB.vx[k], FB.vy[k]) : NaN);
+    const jumps = (TT, FF, a, b) => { let n = 0; for (let k = a + 1; k <= b; k++) if ((TT.kind[k - 1] === K.GROUND || TT.kind[k - 1] === K.FLOOR) && TT.kind[k] === K.AIR && FF.buttons[k] & KSF.IN.JUMP) n++; return n; };
+    const ceil = (TT, a, b) => { for (let k = a; k <= b; k++) if (TT.kind[k] === K.CEIL) return true; return false; };
+    const strafes = (RR, a, b) => RR.strafes.filter(s => s.a >= a && s.b <= b).length;
+    const tips = [];
+    if (distB < distA * 0.97) tips.push(`${name} takes a tighter line: ${f0(distA - distB)} units shorter through here`);
+    if (spdB > spdA * 1.015) tips.push(`${name} carries ${f0(spdB - spdA)} u/s more through here (${f0(spdB)} against your ${f0(spdA)})`);
+    if (isFinite(capA) && isFinite(capB) && capB > capA + 3) tips.push(`At the cap ${name} rides ${capB.toFixed(0)}° off the grid (you ${capA.toFixed(0)}°): that's ${f0(mv / Math.cos(capB * Math.PI / 180) - mv / Math.cos(capA * Math.PI / 180))} u/s more for free`);
+    if (Math.abs(dz) > 64) tips.push(`${name} rides about ${f0(Math.abs(dz))} units ${dz > 0 ? 'higher' : 'lower'} through here`);
+    const jb = jumps(TB, FB, j0, j1), ja = jumps(T, F, i0, i1); if (jb > ja) tips.push(`${name} bhops here (${jb} jump${jb === 1 ? '' : 's'}${ja ? `, you ${ja}` : ''}) instead of riding it out`);
+    if (ceil(TB, j0, j1) && !ceil(T, i0, i1)) tips.push(`${name} headhits on purpose here: touching the ceiling cuts the line short`);
+    const sa = strafes(R, i0, i1), sb = strafes(RB, j0, j1); if (Math.abs(sa - sb) >= 2) tips.push(`${name} uses ${sb} strafe${sb === 1 ? '' : 's'} here, you use ${sa}`);
+    if (!tips.length) tips.push(`Watch ${name}'s line (gold) against yours: the gap opens here without one big difference, so it's the small stuff: boards, timing and line`);
+    // their path, time-synced from the start of the stretch, drawn gold on the surfaces they touch
+    const f = Math.max(za.a, i0 - 30), jf = map[f - za.a], pts = [], face = [], spd = [];
+    for (let k = 0; jf + k <= Math.min(RB.rec.n - 1, j1 + 60); k++) { const q = jf + k; pts.push([FB.x[q], FB.y[q], FB.z[q]]); face.push(TB.kind[q] === K.RAMP ? [TB.nx[q], TB.ny[q], TB.nz[q]] : null); spd.push(TB.spd[q]); }
+    A._cmp.push({ kind: 'cmp', i: f, i2: i1, focus: i0, dv: Math.max(0, spdB - spdA), sec: gw * dt, worth: gw * dt, who: name, zone: za.name, t: T.t[i0] - T.t[R.startI],
+      target: { line: { f, pts, face, spd, cross: null, nN: null, gold: true }, who: name },
+      title: `${za.name}: ${name} gains ${(gw * dt).toFixed(2)} s on you here`,
+      body: `Over this ${(W * dt).toFixed(1)} s ${name} (the fastest logged run through ${za.name}) pulls ${(gw * dt).toFixed(2)} s ahead of you; you lose ${Z.loss.toFixed(2)} s on them over the whole split.`, tips });
+  }
+  return A._cmp;
+}
 function coachPanel() {
   const C = coachAnalyse(S.A);
-  if (!C.moments.length) return panel('Coach', '', `<div style="color:#aaa">Nothing stood out: no big seam losses, idle air, yaw-speed or off-grid maxvel problems in this run.${C.absorbed ? ` ${C.absorbed} speed loss${C.absorbed === 1 ? ' was' : 'es were'} ignored because you stayed at the maxvel cap through ${C.absorbed === 1 ? 'it' : 'them'}.` : ''}</div>`);
+  if (!C.moments.length) return panel('Coach', '', `<div style="color:#aaa">${C.cmpPending ? 'Comparing with the top runs on this map… ' : ''}Nothing stood out in the physics: no big seam losses, idle air, yaw-speed or off-grid maxvel problems in this run.${C.absorbed ? ` ${C.absorbed} speed loss${C.absorbed === 1 ? ' was' : 'es were'} ignored because you stayed at the maxvel cap through ${C.absorbed === 1 ? 'it' : 'them'}.` : ''}</div>`);
   return panel('Coach', `${C.moments.length} thing${C.moments.length === 1 ? '' : 's'} to work on · ≈${f0(C.total)} u/s on the table${C.absorbed ? ` · ${C.absorbed} loss${C.absorbed === 1 ? '' : 'es'} ignored because you stayed at the maxvel cap` : ''} · click one to watch it`,
-    `<table class="coachtab"><tbody>${C.moments.map((m, k) => `<tr data-cine="${k}"><td class="num" style="color:#aaa">${tfmt(m.t)}</td><td style="color:#999">${esc(m.zone)}</td><td>${coachTag(m.kind)}</td><td>${esc(m.title)}</td><td class="r num" style="color:#2bdd66">+${f0(m.dv)} u/s</td><td class="r num" style="color:#888">${m.worth >= 0.005 ? '≈' + m.worth.toFixed(2) + ' s' : ''}</td></tr>`).join('')}</tbody></table>`);
+    `<table class="coachtab"><tbody>${C.moments.map((m, k) => `<tr data-cine="${k}"><td class="num" style="color:#aaa">${tfmt(m.t)}</td><td style="color:#999">${esc(m.zone)}</td><td>${coachTag(m.kind)}</td><td>${esc(m.title)}</td><td class="r num" style="color:#2bdd66">${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</td><td class="r num" style="color:#888">${m.worth >= 0.005 ? '≈' + m.worth.toFixed(2) + ' s' : ''}</td></tr>`).join('')}</tbody></table>`);
 }
 V.replay = () => {
   const R = S.A.R;
@@ -1588,7 +1668,7 @@ V.replay = () => {
    <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div>
    <div class="lbx t"></div><div class="lbx b"></div><div id="cine-title"></div><div id="cine-card"></div><div id="cine-meter"></div><div id="cine-out"></div><div id="cine-ctl"></div></div>
   <input type="range" id="rv-slider" min="0" max="${R.rec.n - 1}" value="${S.cursor}" style="width:100%;margin:6px 0" aria-label="Replay position">
-  ${coachPanel()}
+  <div id="coachbox">${coachPanel()}</div>
   ${panel('Timeline', 'the playhead follows the replay — click anywhere on it to seek', mount('rv-tl', el => { RVT = mountTimeline(el, { range: [0, R.rec.n - 1], noRange: true, onSeek: () => RV && RV.seek(S.cursor) }); }))}
   ${mount('rv-m', () => { initReplay(); bindGhostBar(); })}`;
 };
@@ -1850,10 +1930,11 @@ function initReplay() {
   function ribbon(L) {
     const grp = new THREE.Group(), segs = L.pts.map((p, k) => [p, L.face[k]]);
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(strip(segs, 9, 1.5), 3));
-    grp.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xff3df0, transparent: true, opacity: .75, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 })));
+    const col = L.gold ? 0xe5cc80 : 0xff3df0;
+    grp.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: .75, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 })));
     // the flight to the next ramp: a thin line from leaving the face to boarding, then a ring where it boards
     const air = []; for (let k = 0; k < L.pts.length; k++) if (!L.face[k] && (!L.cross || k <= L.cross.k)) { const p = L.pts[k]; air.push(V3(p[0], p[1], p[2] + 8)); }
-    if (air.length > 1) grp.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(air), new THREE.LineDashedMaterial({ color: 0xff3df0, dashSize: 40, gapSize: 25 })).computeLineDistances());
+    if (air.length > 1) grp.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(air), new THREE.LineDashedMaterial({ color: col, dashSize: 40, gapSize: 25 })).computeLineDistances());
     if (L.cross) {
       const ring = new THREE.Mesh(new THREE.RingGeometry(26, 36, 32), new THREE.MeshBasicMaterial({ color: 0xff3df0, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }));
       const c = onFace(L.cross.p, L.nN, 2); ring.position.copy(V3(c[0], c[1], c[2])); ring.lookAt(ring.position.clone().add(V3(L.nN[0], L.nN[1], L.nN[2]))); grp.add(ring);
@@ -1863,12 +1944,21 @@ function initReplay() {
   function showLine(m, i, fr) {
     for (const [k, mesh] of lineMesh) mesh.visible = m && k === m;
     lineDot.visible = false; if (!m) return;
-    const L = m.target.line; if (!lineMesh.has(m)) lineMesh.set(m, ribbon(L));
+    const L = m.target.line; if (!lineMesh.has(m)) lineMesh.set(m, ribbon(L)); lineDot.material.color.set(L.gold ? 0xe5cc80 : 0xff3df0);
     const k = i - L.f; if (k < 0 || k >= L.pts.length) return;
     const a = L.pts[k], b = L.pts[Math.min(L.pts.length - 1, k + 1)], v = V3(a[0] + (b[0] - a[0]) * fr, a[1] + (b[1] - a[1]) * fr, a[2] + (b[2] - a[2]) * fr + 36);
     lineDot.position.copy(v); lineDot.visible = true;
   }
   const COACH = coachAnalyse(A);
+  // add what the top runs do better as it arrives (it loads their replays)
+  if (!COACH._cmp) { COACH._cmp = true; COACH.cmpPending = true;
+    coachCompare(A).then(list => {
+      COACH.cmpPending = false;
+      if (list.length) { COACH.moments.push(...list); COACH.moments.sort((p, q) => p.focus - q.focus); }
+      if (S.A !== A || cine) return;
+      const box = $('#coachbox'); if (box) { box.innerHTML = coachPanel(); box.querySelectorAll('[data-cine]').forEach(tr => tr.onclick = () => cineStart(+tr.dataset.cine)); }
+    }).catch(e => { COACH.cmpPending = false; console.warn('compare', e); });
+  }
   let cine = null, camPos = null;
   function cineCamera(o, i) {
     const m = cine.list[cine.k] || cine.list[cine.list.length - 1], slow = cine.slowMix;
@@ -1900,6 +1990,7 @@ function initReplay() {
   }
   const cbar = (v, tgt, max, label) => `<div class="cm-bar"><i style="width:${Math.max(0, Math.min(100, v / max * 100))}%"></i><b style="left:${Math.min(100, tgt / max * 100)}%"></b></div><div class="cm-s">${label}</div>`;
   function cineMeter(m, i) {
+    if (m.kind === 'cmp') { const L = m.target.line, k = i - L.f, ls = k >= 0 && k < L.spd.length ? L.spd[k] : NaN; return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd[i])} u/s${isFinite(ls) ? ` <span style="font-size:14px;color:#e5cc80">· ${esc(m.who)} ${f0(ls)}</span>` : ''}</div><div class="cm-s" style="color:#e5cc80">gold line and dot: ${esc(m.who)} at the same moment</div>`; }
     if (m.kind === 'pre') return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd[i])} u/s</div>` + (isFinite(m.target.exit) ? cbar(T.spd[i], m.target.exit, m.target.exit * 1.15, `fast runs leave at ${f0(m.target.exit)}`) : '');
     if (m.kind === 'grid') {
       const ax = Math.abs(F.vx[i]), ay = Math.abs(F.vy[i]), th = Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI;
@@ -1919,7 +2010,7 @@ function initReplay() {
   }
   function showCard() {
     const m = cine.list[cine.k];
-    $('#cine-card').innerHTML = `${coachTag(m.kind)}<div class="cc-h">${esc(m.title)}</div><div class="cc-b">${esc(m.body)}</div><div class="cc-try">Try this</div><ul>${m.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul><div class="cc-v"><span>+${f0(m.dv)} u/s</span>${m.worth >= 0.005 ? `<span>worth up to ≈${m.worth.toFixed(2)} s</span>` : ''}</div>`;
+    $('#cine-card').innerHTML = `${coachTag(m.kind)}<div class="cc-h">${esc(m.title)}</div><div class="cc-b">${esc(m.body)}</div><div class="cc-try">Try this</div><ul>${m.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul><div class="cc-v"><span>${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s to find' : '+' + f0(m.dv) + ' u/s'}</span>${m.worth >= 0.005 ? `<span>worth up to ≈${m.worth.toFixed(2)} s</span>` : ''}</div>`;
     $('#cine-card').classList.add('on');
   }
   function cineGo(k) {
@@ -1936,7 +2027,7 @@ function initReplay() {
     cine.phase = 'outro'; cine.k = cine.list.length;
     $('#cine-card').classList.remove('on'); $('#cine-title').classList.remove('on'); $('#cine-meter').innerHTML = '';
     $('#cine-out').innerHTML = `<div class="ct-h">That’s the run</div><div class="co-s">${cine.list.length} thing${cine.list.length === 1 ? '' : 's'} to work on · ≈${f0(COACH.total)} u/s you could carry${COACH.worth >= 0.01 ? ` · worth up to ≈${COACH.worth.toFixed(2)} s` : ''}</div>
-      <ol>${cine.list.map((m, k) => `<li data-cgo="${k}">${coachTag(m.kind)} ${esc(m.title)} <span>+${f0(m.dv)} u/s</span></li>`).join('')}</ol><div class="co-b"><button class="btn on" data-cgo="0">Watch again</button><button class="btn" data-cact="exit">Close</button></div>`;
+      <ol>${cine.list.map((m, k) => `<li data-cgo="${k}">${coachTag(m.kind)} ${esc(m.title)} <span>${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</span></li>`).join('')}</ol><div class="co-b"><button class="btn on" data-cgo="0">Watch again</button><button class="btn" data-cact="exit">Close</button></div>`;
     $('#cine-out').classList.add('on'); cineCtl();
   }
   function cineStep(now) {
