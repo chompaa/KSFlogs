@@ -82,25 +82,8 @@ function markNav() {
   document.querySelectorAll('.nav a[href^="#"], .hlinks a[href^="#"]').forEach(a => { if (a.getAttribute('href').slice(1) === seg) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 
-// per-page <title>
-const BASE = document.title;
-const txt = el => el ? el.textContent.replace(/\s+/g, ' ').trim() : '';
-function setTitle() {
-  markNav();
-  const rep = $('#rep'), seg = location.hash.slice(1).split('/')[0];
-  let t = '';
-  if (rep && rep.style.display !== 'none') {
-    const pl = txt($('#pName')), map = txt($('#mapName')).replace(/\s*\((Linear|Staged)\)$/, ''), mode = txt($('#modeTabs .itab.on')), view = txt($('#viewTabs .itab.on')), type = txt($('#typeTabs .ttab.on'));
-    const tab = mode && mode !== 'Analyze' ? mode : [view, view !== 'Log format' ? type : ''].filter(Boolean).join(' · ');
-    if (pl && pl !== '—') t = `${pl} · ${map}${tab ? ' · ' + tab : ''}`;
-  } else if (seg && seg !== 'home') {
-    const h = $('#content h1'); let ht = h ? txt(h).replace(/[✖×]/g, '').replace(/\s+you$/i, '').replace(/^About KSFlogs$/, 'About').trim() : '';
-    if (seg === 'players' && ht) ht += ' rankings';
-    if (seg === 'map' && ht && location.hash.split('/').length > 2 && !/ on /.test(ht)) { const nm = txt($('#content .phead .big, #content .pn, #content .plink')); if (nm) ht = `${nm} · ${ht}`; }
-    t = ht || ({ maps: 'Maps', players: 'Rankings', library: 'Logs', uploads: 'Upload logs', about: 'About', privacy: 'Privacy' })[seg] || '';
-  }
-  document.title = t ? `${t} · KSFlogs` : BASE;
-}
+// the page title is set by app.js (setDocTitle, from the app's own state); this only marks the current nav section
+function setTitle() { markNav(); }
 let titleQueued = false;
 const queueTitle = () => { if (!titleQueued) { titleQueued = true; setTimeout(() => { titleQueued = false; setTitle(); }, 30); } };
 new MutationObserver(queueTitle).observe($('#content'), { childList: true });
