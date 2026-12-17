@@ -1380,7 +1380,7 @@ function coachAnalyse(A) {
     const pts = [[x, y, z]], face = [n], spd = [Math.hypot(vx, vy)];
     const nN = nb ? [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]] : null, Q = nb ? [F.x[nb.a], F.y[nb.a], F.z[nb.a]] : null;
     const stop = nb ? Math.min(a1, nb.a + 40) : Math.min(a1, f + 220);
-    let cross = null;
+    let cross = null, maxDw = 0;
     for (let k = f + 1; k <= stop; k++) {
       // the real ride decides which face you're on; once it leaves the ramp the simulated one flies too
       if (rode && T.kind[k] === K.RAMP && (!nb || k < nb.a)) { const nn = [T.nx[k], T.ny[k], T.nz[k]]; if (!n || nn[0] * n[0] + nn[1] * n[1] + nn[2] * n[2] < 0.9995) { n = nn; pd = n[0] * x + n[1] * y + n[2] * z; } off = 0; }
@@ -1394,12 +1394,18 @@ function coachAnalyse(A) {
       x += vx * dt; y += vy * dt; z += vz * dt;
       if (n) { const sd = n[0] * x + n[1] * y + n[2] * z - pd; if (sd < 0) { x -= sd * n[0]; y -= sd * n[1]; z -= sd * n[2]; } }
       pts.push([x, y, z]); face.push(n); spd.push(Math.hypot(vx, vy));
+      // how far up/down the face the line has drifted from where you rode it (a face is only so tall)
+      if (n && T.kind[k] === K.RAMP) {
+        const hl = Math.hypot(n[0], n[1]) || 1, ux = -n[1] / hl, uy = n[0] / hl, wx = -n[2] * uy, wy = n[2] * ux, wz = n[0] * uy - n[1] * ux;
+        maxDw = Math.max(maxDw, Math.abs((x - F.x[k]) * wx + (y - F.y[k]) * wy + (z - F.z[k]) * wz));
+      }
       if (nN && !n && (x - Q[0]) * nN[0] + (y - Q[1]) * nN[1] + (z - Q[2]) * nN[2] <= 0 && vx * nN[0] + vy * nN[1] + vz * nN[2] < 0) { cross = { k: pts.length - 1, p: [x, y, z] }; break; }
     }
-    return { f, pts, face, spd, cross, nN, Q };
+    return { f, pts, face, spd, cross, nN, Q, maxDw };
   }
   // does the changed line still land on the next ramp close to where you boarded it? (along the ramp is fine, up/down it isn't)
   function lands(L) {
+    if (L.maxDw > 48) return false;
     if (!L.nN) return true;
     if (!L.cross) return false;
     const n = L.nN, D = [L.cross.p[0] - L.Q[0], L.cross.p[1] - L.Q[1], L.cross.p[2] - L.Q[2]];
