@@ -1177,7 +1177,7 @@ function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.ra
 // Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
 // counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
 // and, on staged maps, the prestrafe out of each stage start. Each moment carries a rough speed value and concrete advice.
-const COACH_KIND = { cmp: ['Top runs', '#e5cc80'], rampTech: ['Ramp technique', '#3db0ff'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
+const COACH_KIND = { incline: ['Maxvel incline', '#b48cff'], cmp: ['Top runs', '#e5cc80'], rampTech: ['Ramp technique', '#3db0ff'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
 // turn rates are given as cl_yawspeed (degrees per second while holding +left/+right), rounded to 5
 const yawspd = degPerSec => Math.max(5, Math.round(degPerSec / 5) * 5);
 // ---------- map geometry queries (Source coordinates): a uniform grid over the model's triangles
@@ -1285,7 +1285,7 @@ function coachAnalyse(A) {
     m.focus = m.focus ?? m.i;
     if (/^(wall|yaw|afk|slam)$/.test(m.kind) && inQuiet(m.kind === 'wall' || m.kind === 'slam' ? m.focus : m.i, m.kind === 'wall' || m.kind === 'slam' ? m.focus : m.i2)) return;
     // a loss that leaves you on the cap anyway (a slam that keeps your height, a seam, an unused strafe) isn't a loss
-    if (m.kind !== 'grid' && m.kind !== 'pre' && (capHeld(m.focus - 10, m.focus + 25) || recovered(m))) { absorbed++; return; }
+    if (m.kind !== 'grid' && m.kind !== 'pre' && m.kind !== 'incline' && (capHeld(m.focus - 10, m.focus + 25) || recovered(m))) { absorbed++; return; }
     m.zone = zoneOf(m.focus); m.t = T.t[m.focus] - T.t[a0]; m.worth = worth(m.dv, m.focus); out.push(m);
   };
 
@@ -1730,6 +1730,40 @@ function coachAnalyse(A) {
           title: `Off-grid maxvel: ${f0(now)} → ${f0(better)} u/s`,
           body: `You held the ${mv} cap on the ${axis} axis for ${(len * dt).toFixed(1)} s, riding close to the grid (${f0(now)} u/s). The cap is per axis, so the more diagonal you ride, the more speed you keep: ${delta}° more off-grid here is worth ≈${f0(dv)} u/s${nb ? ' and still lands on the next ramp' : ''}.`,
           tips: [`Follow the pink line on the ramp: this ride with ${delta}° more toward the diagonal${nb ? ', ending where it boards the next ramp (pink ring)' : ''}. The pink dot is where you would be`, `Ease ${dir} as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'At the cap, slamming a ramp to stay high is fine: the speed it takes is speed the cap would remove anyway'] });
+      }
+      s0 = -1;
+    }
+  }
+
+  // ---- maxvel incline tech (seen in .x's surf_the_gloaming WR, 13–15 s): when a ramp keeps pushing into an axis that's
+  // already at the cap, the cap deletes that push every tick. Dropping lower on the ramp and riding back up it at an angle
+  // lets the slope feed the OTHER horizontal axis instead, which isn't capped, so the extra speed is kept.
+  // Detected from physics on any map: ramp contact, one horizontal axis held at the cap, almost no speed on the other,
+  // vertical speed not capped, the cap actively removing energy, and a ramp that slopes across the other axis.
+  { let s0 = -1, E = 0;
+    for (let i = a0 + 1; i <= a1 + 1; i++) {
+      const ax = Math.abs(F.vx[i]), ay = Math.abs(F.vy[i]), va = Math.max(ax, ay), vb = Math.min(ax, ay), th = Math.atan2(vb, va) * 180 / Math.PI;
+      const on = i <= a1 && (T.kind[i] === K.RAMP || T.kind[i] === K.OTHER) && va >= mv - 1.5 && th < 6 && Math.abs(F.vz[i]) < mv - 2;
+      if (on) { if (s0 < 0) { s0 = i; E = 0; } E += Math.max(0, -(T.capE[i] || 0)); continue; }
+      if (s0 < 0) continue;
+      const len = i - s0, s1 = i - 1; s0 = s0;
+      if (len >= 10 && E > 15000) {
+        // the ramp under it, and whether it slopes across the uncapped axis
+        let n = null; for (let k = s0 - 10; k <= s1 + 5 && !n; k++) if (T.kind[k] === K.RAMP) n = [T.nx[k], T.ny[k], T.nz[k]];
+        const capX = Math.abs(F.vx[s0]) >= Math.abs(F.vy[s0]), nb = n ? (capX ? n[1] : n[0]) : 0, hl = n ? Math.hypot(n[0], n[1]) : 0;
+        if (n && hl > 0.1 && Math.abs(nb) / hl >= 0.35) {
+          const vSide = Math.sqrt(2 * E), gain = Math.sqrt(mv * mv + vSide * vSide) - mv, axis = capX ? 'X' : 'Y', other = capX ? 'Y' : 'X';
+          // up the slope (level part), and the 45° line to ride back up on
+          const up = [-n[0] / hl, -n[1] / hl], along = capX ? [Math.sign(F.vx[s0]), 0] : [0, Math.sign(F.vy[s0])];
+          const d = [along[0] + (capX ? 0 : up[0]), along[1] + (capX ? up[1] : 0)], dl = Math.hypot(d[0], d[1]) || 1;
+          const diag = Math.atan2(d[1] / dl, d[0] / dl) * 180 / Math.PI;
+          if (gain >= 15) push({ kind: 'incline', i: Math.max(a0, s0 - 60), i2: s1, focus: s0, dv: gain, target: { diag, grid: 0 },
+            title: `Maxvel incline: ${f0(gain)} u/s thrown away by the cap`,
+            body: `For ${(len * dt).toFixed(2)} s you sat at the ${mv} cap on ${axis} with almost no ${other} speed while the ramp kept pushing into ${axis}; the cap deleted that push (about ${f0(vSide)} u/s of ${other} speed it could have been). The ramp slopes across ${other}, so it can feed ${other} instead.`,
+            tips: [`Drop lower on this ramp before the cap kicks in, then ride back up it at an angle (toward the pink arrow): the slope turns your height into ${other} speed, which isn’t capped, while ${axis} stays at ${mv}`,
+              `Done fully that’s up to ≈${f0(mv + gain)} u/s here instead of ${mv}. The usual rule “stay as high as possible at maxvel” throws this away`,
+              'It trades height for speed: check the next ramp is still reachable from lower down. This is the incline off-grid tech .x uses on surf_the_gloaming (13–15 s)'] });
+        }
       }
       s0 = -1;
     }
@@ -2187,7 +2221,7 @@ function initReplay() {
       return [Math.cos(th), Math.sin(th), 0];
     }
     if ((m.kind === 'ramp' || m.kind === 'rampTech') && m.target.seam) return m.target.seam;
-    if (m.kind === 'grid') { const d = m.target.diag * Math.PI / 180; return [Math.cos(d), Math.sin(d), 0]; }
+    if (m.kind === 'grid' || m.kind === 'incline') { const d = m.target.diag * Math.PI / 180; return [Math.cos(d), Math.sin(d), 0]; }
     return null;
   }
   const cbar = (v, tgt, max, label) => `<div class="cm-bar"><i style="width:${Math.max(0, Math.min(100, v / max * 100))}%"></i><b style="left:${Math.min(100, tgt / max * 100)}%"></b></div><div class="cm-s">${label}</div>`;
