@@ -1,6 +1,8 @@
 // KSFlogs API: stores uploaded .rec replays in R2 and their summaries in D1.
 //   POST /api/logs/<file>   multipart: rec=<file bytes>, meta=<JSON {map,time,ticks,summary}>
-//                           Authorization: Bearer <ADMIN_TOKEN> marks the log verified.
+//                           Authorization: Bearer <ADMIN_TOKEN> stores the log verified; Bearer <Steam session token>
+//                           stores it unverified, up to UPLOADS_PER_DAY per Steam account. Signed-out uploads are refused.
+// Every caller except the admin is rate limited per IP (RL binding: GETs, RL_UP binding: uploads).
 //   PUT  /api/logs/<file>/meta   JSON {map,time,ticks,summary}; admin only. Replaces a stored log's summary
 //                           (used to re-analyse logs after the analysis engine changes).
 //   GET  /api/logs          every log (summaries, no bytes), served from a snapshot in R2 so a page visit costs
@@ -13,7 +15,8 @@
 //                           #signin/<token>. The token is signed here and holds only the public Steam ID, name and avatar.
 //   GET  /api/me            Authorization: Bearer <token> → the signed-in player
 const NAME = /^replay_css_(\d+)_(\d+)_(\d+)_(\d+)\.rec$/;
-const SNAP = 'index/logs-v1.json', CHECK_MS = 60_000, REBUILD_MS = 5 * 60_000;
+const SNAP = 'index/logs-v1.json', CHECK_MS = 60_000, REBUILD_MS = 5 * 60_000, UPLOADS_PER_DAY = 300;
+const isAdmin = (req, env) => !!env.ADMIN_TOKEN && req.headers.get('Authorization') === 'Bearer ' + env.ADMIN_TOKEN;
 
 // Running counters (kv table) so nothing scans the whole logs table per request: D1's free tier allows 5M row reads a day.
 let kvReady = false;
@@ -67,8 +70,13 @@ async function upload(req, env, file) {
   const m = NAME.exec(file); if (!m) return json(req, env, { error: 'Filename must look like replay_css_<map>_<zone>_<player>_<time>.rec' }, 400);
   const origin = req.headers.get('Origin');
   const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim());
-  const admin = env.ADMIN_TOKEN && req.headers.get('Authorization') === 'Bearer ' + env.ADMIN_TOKEN;
+  const admin = isAdmin(req, env);
   if (!admin && origin && !allowed.includes(origin)) return json(req, env, { error: 'Origin not allowed' }, 403);
+  let user = null;
+  if (!admin) {
+    user = await readToken(env, (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')).catch(() => null);
+    if (!user) return json(req, env, { error: 'Sign in through Steam to store logs on KSFlogs' }, 401);
+  }
   const len = +req.headers.get('Content-Length') || 0;
   if (len > (+env.MAX_REC_BYTES || 16e6) + 200000) return json(req, env, { error: 'Too large' }, 413);
   let form; try { form = await req.formData(); } catch (e) { return json(req, env, { error: 'Expected multipart form data' }, 400); }
@@ -86,6 +94,13 @@ async function upload(req, env, file) {
   if (existing) {
     if (admin && !existing.verified) { await ensureKv(env); await env.DB.batch([env.DB.prepare('UPDATE logs SET verified = 1 WHERE file = ?').bind(file), bumpVer(env)]); return json(req, env, { status: 'verified' }); }
     return json(req, env, { status: 'exists' });
+  }
+  // per-account daily cap for non-admin uploads (one row per account per day)
+  if (user) {
+    await ensureKv(env);
+    const key = 'up:' + user.sid + ':' + new Date().toISOString().slice(0, 10);
+    const r = await env.DB.prepare('INSERT INTO kv (k, v) VALUES (?, 1) ON CONFLICT(k) DO UPDATE SET v = v + 1 RETURNING v').bind(key).first();
+    if (r && r.v > UPLOADS_PER_DAY) return json(req, env, { error: `Daily upload limit reached (${UPLOADS_PER_DAY} logs per account per day). Try again tomorrow.` }, 429);
   }
   // hard storage cap, kept under R2's free 10 GB so uploads stop instead of billing
   const cap = +env.STORAGE_CAP_BYTES || 9.5e9;
@@ -215,6 +230,11 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url), p = url.pathname;
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(req, env) });
+    // per-IP rate limits for everyone but the admin, so nobody can burn through the free daily quotas
+    if (!isAdmin(req, env)) {
+      const ip = req.headers.get('CF-Connecting-IP') || 'unknown', lim = req.method === 'GET' ? env.RL : env.RL_UP;
+      if (lim) { const { success } = await lim.limit({ key: ip }); if (!success) return json(req, env, { error: 'Too many requests, slow down a little' }, 429, { 'Retry-After': '30' }); }
+    }
     try {
       if (p === '/api/health') return json(req, env, { ok: true });
       if (p === '/api/usage') return json(req, env, { logs: await kvGet(env, 'logs'), bytes: await kvGet(env, 'bytes'), cap: +env.STORAGE_CAP_BYTES || 9.5e9 }, 200, { 'Cache-Control': 'public, max-age=60' });

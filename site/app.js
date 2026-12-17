@@ -184,9 +184,17 @@ async function uploadBytes(file, buf, entry) {
   const fd = new FormData();
   fd.append('rec', new Blob([buf], { type: 'application/octet-stream' }), file);
   fd.append('meta', JSON.stringify({ map: entry.map, time: entry.time, ticks: entry.s.ticks, summary: entry.s }));
-  const h = {}, tok = adminToken(); if (tok) h.Authorization = 'Bearer ' + tok;
-  const r = await fetch(`${API}/api/logs/${encodeURIComponent(file)}`, { method: 'POST', body: fd, headers: h });
-  const j = await r.json().catch(() => ({}));
+  // the admin key stores logs as verified; anyone else needs to be signed in through Steam to store logs
+  const h = {}, tok = adminToken() || (ME && ME.tok);
+  if (!tok) throw new Error('Sign in through Steam to store logs on KSFlogs. This one is kept in your browser only.');
+  h.Authorization = 'Bearer ' + tok;
+  let r, j;
+  for (let tries = 0; ; tries++) {   // wait and retry when the per-minute limit is hit (not the daily cap)
+    r = await fetch(`${API}/api/logs/${encodeURIComponent(file)}`, { method: 'POST', body: fd, headers: h });
+    j = await r.json().catch(() => ({}));
+    if (r.status !== 429 || /daily/i.test(j.error || '') || tries >= 8) break;
+    await new Promise(res => setTimeout(res, (+r.headers.get('Retry-After') || 30) * 1000));
+  }
   if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
   if (!HOSTED.has(file)) HOSTED.set(file, Object.assign({}, entry, { hosted: 1, local: 0, unv: !(j.verified || j.status === 'verified') }));
   return j;
@@ -340,12 +348,14 @@ function timeParse(map, t, rank, self) {
       if (b > 0) fit = Math.exp(my + b * (Math.log(t - wr) - mx));
     }
     if (!isFinite(fit) && wr > 0 && t > wr && N > 20) { const C = lbCurve(); if (isFinite(C.b)) fit = Math.exp(C.a + C.b * Math.log((t - wr) / wr)) * Math.min(1, Math.sqrt(N / C.nRef)); }
-    const fromLogs = sample ? k0 + 1 + below.filter(x => x < t - eps).length / sample * (N - k0 - 1) : NaN;
-    const w = Math.min(1, sample / FEW);
-    const raw = isFinite(fit) && isFinite(fromLogs) ? w * fromLogs + (1 - w) * fit : isFinite(fit) ? fit : fromLogs;
+    // logged players with a faster best are certainly ahead, so they set a floor; the curve gives the expected place.
+    // (Logged players are mostly strong players, so scaling their share up to the whole leaderboard overshoots badly.)
+    const floor = k0 + 1 + below.filter(x => x < t - eps).length + (k0 === 0 && wr > 0 && t > wr + eps && !below.some(x => x <= wr + eps) ? 1 : 0);
+    const scaled = sample ? k0 + 1 + below.filter(x => x < t - eps).length / sample * (N - k0 - 1) : NaN;
+    const raw = isFinite(fit) ? Math.max(floor, fit) : isFinite(scaled) ? Math.max(floor, scaled) : NaN;
     if (N <= k0 + 1) est = k0 + 1;
-    else if (isFinite(raw)) est = Math.min(N, Math.max(k0 + 1, Math.round(raw)));
-    else { est = k0 + 1; upper = true; }
+    else if (isFinite(raw)) est = Math.min(N, Math.max(floor, Math.round(raw)));
+    else { est = floor; upper = true; }
   }
   const place = rank || est, p = place === 1 ? 100 : N > 1 ? 100 * (N - place) / (N - 1) : 100;
   const others = (idx().byMap.get(map.name) || []).filter(r => r.file !== self).map(r => r.time);
@@ -355,10 +365,10 @@ function timeParse(map, t, rank, self) {
   const topPct = 100 * place / N, topTxt = topPct < 1 ? topPct.toFixed(2) : topPct.toFixed(1);
   const how = rank ? `Leaderboard rank <b>#${rank}</b> of ${N.toLocaleString()} players who have completed ${esc(map.name)} (top ${topTxt}%)`
     : upper ? `Outside the top ${k0} of ${N.toLocaleString()} players. No logged players below the top ${k0} yet, so this is the best it could be`
-    : `Estimated rank <b>≈#${est.toLocaleString()}</b> of ${N.toLocaleString()} players (top ${topTxt}%). ${k0 ? `Below the top ${k0} the place is estimated from the shape of the top ${k0} times` : 'Estimated from the WR, the completion count and the typical shape of KSF leaderboards'} and the best times of ${sample} logged player${sample === 1 ? '' : 's'}${k0 ? ' below them' : ''}`;
+    : `Estimated rank <b>≈#${est.toLocaleString()}</b> of ${N.toLocaleString()} players (top ${topTxt}%). ${k0 ? `Below the top ${k0} the place is estimated from the shape of the top ${k0} times` : 'Estimated from the gap to the WR, the completion count and the typical shape of KSF leaderboards'}, and it is never better than the number of logged players with a faster time allows`;
   const tip = ptip('Time Performance Comparison', p, map.name + ' leaderboard', N, `${how} · WR ${tfmt(map.wr || (lb[0] ?? NaN))}` + (isFinite(logP) ? `<br>Faster than ${Math.floor(logP)}% of the ${others.length.toLocaleString()} other logged runs` : ''), 'players');
   // n: how much the parse rests on – the full leaderboard when the place is exact, the logged sample when it is estimated
-  return { p, rank, est, upper, rankTxt, note, tip, comp: N, n: rank || N <= k0 + 1 ? N : sample, logP, logN: others.length };
+  return { p, rank, est, upper, rankTxt, note, tip, comp: N, n: rank || N <= k0 + 1 ? N : k0 + sample, logP, logN: others.length };
 }
 function logParse(r) {
   const I = idx(); let o = I.parse.get(r.file); if (o) return o;
@@ -1553,6 +1563,7 @@ PAGES.uploads = () => {
   const rows = UP.rows.slice().reverse();
   return `<div class="chead"><div><div class="big">Upload logs</div><div class="sub">Drop .rec files, a folder or a .zip anywhere on this page${API ? ' · each log is stored on KSFlogs permanently' : ' · no server is configured, so logs stay in this browser'}</div></div></div>
     <div class="abar"><label class="btn on" for="fileA">Choose .rec / .zip files</label><label class="btn" for="fileDir">Choose a folder</label>${API ? `<span class="btn" id="tokBtn"${tipAttr('Uploads made with the admin key count as verified and enter the rankings. Others are stored as unverified.')}>${adminToken() ? 'Admin key set ✓' : 'Admin key…'}</span>` : ''}</div>
+    ${API && !ME && !adminToken() ? `<div class="mestrip off">${STEAM_ICON}<span><a href="${esc(signInUrl())}">Sign in through Steam</a> to store your logs on KSFlogs. Signed out, replays are analysed in your browser and kept only there.</span></div>` : ''}
     ${UP.total ? panel('Progress', '', `<div id="upstat">${upStatHtml()}</div>`) : ''}
     ${rows.length ? panel('Results', 'newest first', `<div class="scroll" style="max-height:60vh"><table><thead><tr><th>File</th><th>Status</th><th>Player</th><th>Map</th><th class="r">Time</th></tr></thead><tbody>${rows.map(x => `<tr><td style="color:#999">${esc(x.name)}</td><td style="color:${x.status === 'added' ? '#2bdd66' : x.status === 're-analysed' ? '#3db0ff' : x.status === 'already logged' ? '#aaa' : '#ff5a5a'}">${esc(x.status)}${x.err ? ' · ' + esc(x.err) : ''}</td><td>${x.r ? `<a href="#player/${enc(pidOf(x.r.file) || '')}">${esc(x.r.player)}</a>` : ''}</td><td>${x.r ? mapLink(x.r.map) : ''}</td><td class="r num">${x.r ? tfmt(x.r.time) : ''}</td></tr>`).join('')}</tbody></table></div>`) : ''}` +
     mount('m-up', () => { const b = $('#tokBtn'); if (b) b.onclick = () => { const v = prompt('Admin key for verified uploads (leave empty to clear). It is stored in this browser only.', ''); if (v === null) return; try { v ? localStorage.setItem('ksflogs:adminToken', v.trim()) : localStorage.removeItem('ksflogs:adminToken'); } catch (e) { } renderAll(); }; });

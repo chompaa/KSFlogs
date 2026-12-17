@@ -17,3 +17,14 @@ bucket_name = "ksflogs-recs"
 binding = "DB"
 database_name = "ksflogs"
 database_id = "4cebaad3-f930-4a0e-b5cb-ae78850da0f4"
+
+# Per-IP rate limits (everyone except the admin key). GETs: 120 a minute; uploads: 30 a minute.
+[[ratelimits]]
+name = "RL"
+namespace_id = "1001"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "RL_UP"
+namespace_id = "1002"
+simple = { limit = 30, period = 60 }
