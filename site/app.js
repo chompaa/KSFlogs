@@ -1287,10 +1287,18 @@ function coachAnalyse(A) {
   const chains = []; let ch = null;
   for (const r of ramps) { if (ch && r.a - ch[ch.length - 1].b <= 6) ch.push(r); else { ch = [r]; chains.push(ch); } }
   for (const c of chains) {
-    if (c.length < 2) continue;
+    // the faces of this ride, tick by tick (one ramp contact can cross several faces of a curved ramp)
+    const segs = [];
+    for (const r of c) for (let i = r.a; i <= r.b; i++) {
+      if (T.kind[i] !== K.RAMP) continue;
+      const nx = T.nx[i], ny = T.ny[i], nz = T.nz[i], L = segs[segs.length - 1];
+      if (L && L.nx * nx + L.ny * ny + L.nz * nz > 0.9995 && i - L.b <= 6) L.b = i;
+      else segs.push({ a: i, b: i, nx, ny, nz, slope: Math.acos(Math.min(1, nz)) * 180 / Math.PI });
+    }
+    if (segs.length < 2) continue;
     const tr = [];
-    for (let n = 1; n < c.length; n++) {
-      const r0 = c[n - 1], r1 = c[n];
+    for (let n = 1; n < segs.length; n++) {
+      const r0 = segs[n - 1], r1 = segs[n];
       const bend = Math.acos(Math.min(1, r0.nx * r1.nx + r0.ny * r1.ny + r0.nz * r1.nz)) * 180 / Math.PI;
       if (bend < 1.5) continue;
       let lossE = 0;
