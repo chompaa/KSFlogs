@@ -1976,14 +1976,18 @@ V.replay = () => {
   .cdots{display:flex;gap:5px;margin:0 8px}.cdots i{width:10px;height:10px;border-radius:50%;border:1px solid var(--c);cursor:pointer;background:#000}.cdots i.done{background:var(--c);opacity:.5}.cdots i.on{background:var(--c);box-shadow:0 0 8px var(--c)}
   #cine-out{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,80%);background:#05080ff2;border:1px solid #1f3b5b;padding:16px 18px;z-index:6;display:none;color:#ddd}#cine-out.on{display:block}
   #cine-out .co-s{color:#9fb3c8;margin:4px 0 10px}#cine-out ol{padding-left:20px;margin:0 0 12px}#cine-out li{cursor:pointer;margin:4px 0}#cine-out li:hover{color:#fff}#cine-out li span{color:#2bdd66;font-weight:bold;margin-left:6px}.co-b{display:flex;gap:8px}
+  #rv-help{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#05080ff2;border:1px solid #1f3b5b;padding:14px 18px;z-index:7;display:none;color:#ccd;font-size:12px;cursor:pointer}#rv-help.on{display:block}#rv-help td{padding:2px 10px 2px 0}#rv-help .ct-n{color:#999;font:10px Verdana;letter-spacing:1px;text-transform:uppercase}
+  #rv-help kbd{display:inline-block;min-width:16px;padding:1px 6px;border:1px solid #445;border-bottom-width:2px;border-radius:3px;background:#111822;color:#fff;font:bold 11px Arial;white-space:nowrap}
   .coachtab td{padding:4px 8px}.coachtab tr{cursor:pointer}.coachtab tr:hover td{background:#141a24}.ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0}</style>
   <div class="ctl"><button class="btn on" id="rv-play" style="min-width:74px">▶ Play</button><select class="btn" id="rv-speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select><button class="btn cinebtn" id="rv-coach" title="A slow-motion walk through the parts of this run you could improve">🎬 Coach this run</button>
-   <span style="color:#999;margin-left:6px">Camera</span>${['pov', 'chase', 'orbit', 'top'].map(c => `<button class="btn ${c === 'chase' ? 'on' : ''}" data-cam="${c}">${{ pov: 'First person', chase: 'Chase', orbit: 'Orbit', top: 'Top down' }[c]}</button>`).join('')}
+   <span style="color:#999;margin-left:6px">Camera</span>${['pov', 'chase', 'orbit', 'top'].map(c => `<button class="btn ${c === 'chase' ? 'on' : ''}" data-cam="${c}">${{ pov: 'First person', chase: 'Chase', orbit: 'Orbit', top: 'Top down' }[c]}</button>`).join('')}<button class="btn" id="rv-keys" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
    <span style="flex:1"></span><span id="rv-mapctl">${mapCtl()}</span><label class="btn" for="fileMap" title="Load the map from a .bsp or a ksf.surf map .zip on your computer">${S.mapGeo ? 'Map: ' + esc(S.mapGeo.name) : 'Map file…'}</label><input type="file" id="fileMap" accept=".bsp,.zip" hidden></div>
   <div class="ctl" id="botbar"><span style="color:#999">Bots in this replay:</span><span class="bot" style="border-color:#ffb100"><i style="background:#ffb100"></i>${esc(S.A.meta.player)} ${tfmt(S.A.sum.ticks * .015)}</span>${ghostList().map((g, k) => `<span class="bot" style="border-color:${GHOST_COL[k % GHOST_COL.length]}"><i style="background:${GHOST_COL[k % GHOST_COL.length]}"></i>${esc(g.meta.player)} ${tfmt(g.sum.ticks * .015)} <b data-rmghost="${k}" title="Remove from replay" role="button" aria-label="Remove ${esc(g.meta.player)}">✕</b></span>`).join('')}<span class="btn dd" id="addGhost">+ Add a run</span><input type="file" id="fileGhost" accept=".rec" multiple hidden></div>
   <div class="rv" id="rv"><div class="hud" style="left:50%;bottom:14px;transform:translateX(-50%);text-align:center" id="hud-c"></div><div class="hud" style="left:12px;top:10px" id="hud-l"></div><div class="hud" style="right:12px;top:10px;text-align:right" id="hud-r"></div><div class="hud" style="right:12px;bottom:12px;text-align:right" id="hud-g"></div><div id="rv-labels" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"></div>
    <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div>
-   <div class="lbx t"></div><div class="lbx b"></div><div id="cine-title"></div><div id="cine-card"></div><div id="cine-meter"></div><div id="cine-out"></div><div id="cine-ctl"></div></div>
+   <div class="lbx t"></div><div class="lbx b"></div><div id="cine-title"></div><div id="cine-card"></div><div id="cine-meter"></div><div id="cine-out"></div><div id="cine-ctl"></div>
+   <div id="rv-help" role="dialog" aria-label="Keyboard shortcuts"><div class="ct-h" style="font-size:16px;margin:0 0 8px">Keyboard</div><table>${[['Space', 'play / pause'], ['← →', 'one tick back / forward (Shift: one second)'], [', .', 'pause and step one tick'], ['Home End', 'start / finish of the run'], ['[ ]', 'slower / faster playback'], ['1 2 3 4', 'first person, chase, orbit, top down'], ['Drag · wheel', 'orbit around the player · zoom'], ['C', 'coach this run'], ['?', 'this list']].map(r => `<tr><td><kbd>${r[0]}</kbd></td><td>${r[1]}</td></tr>`).join('')}</table>
+   <div class="ct-n" style="margin:10px 0 4px">In the coach walkthrough</div><table>${[['Space', 'pause / resume'], ['← →', 'previous / next moment'], ['Esc', 'leave the walkthrough']].map(r => `<tr><td><kbd>${r[0]}</kbd></td><td>${r[1]}</td></tr>`).join('')}</table></div></div>
   <input type="range" id="rv-slider" min="0" max="${R.rec.n - 1}" value="${S.cursor}" style="width:100%;margin:6px 0" aria-label="Replay position">
   <div id="coachbox">${coachPanel(S.A._coach)}</div>
   ${panel('Timeline', 'the playhead follows the replay — click anywhere on it to seek', mount('rv-tl', el => { RVT = mountTimeline(el, { range: [0, R.rec.n - 1], noRange: true, onSeek: () => RV && RV.seek(S.cursor) }); }))}
@@ -2261,13 +2265,16 @@ function initReplay() {
     setH(E.r, `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`);
     E.slider.value = i; if (RVT) RVT.follow();
   }
-  RV.seek = i => { S.cursor = i; RV.tf = null; frame(); };
-  const play = on => { RV.playing = on; $('#rv-play').textContent = on ? '❚❚ Pause' : '▶ Play'; if (on) { RV.last = performance.now(); RV.raf = requestAnimationFrame(step); } };
+  // seeking during the walkthrough moves the walkthrough's own clock (it would snap back otherwise)
+  RV.seek = i => { S.cursor = i; RV.tf = null; if (cine) { cine.t = i; if (cine.phase === 'title') { cine.phase = 'play'; $('#cine-title').classList.remove('on'); } } frame(); };
+  // during the walkthrough the play button pauses and resumes the walkthrough instead of starting a second loop
+  const play = on => { if (on && cine) { cinePause(); return; } RV.playing = on; $('#rv-play').textContent = on ? '❚❚ Pause' : '▶ Play'; if (on) { RV.last = performance.now(); RV.raf = requestAnimationFrame(step); } };
   function step(now) { if (!RV || !RV.playing) return; RV.acc += (now - RV.last) / 1000 * RV.speed / R.opt.dt; RV.last = now; const adv = Math.floor(RV.acc); if (adv > 0) { RV.acc -= adv; S.cursor = Math.min(N - 1, S.cursor + adv); if (S.cursor >= N - 1) { RV.tf = null; frame(); return play(false); } } RV.tf = S.cursor + RV.acc; frame(); RV.raf = requestAnimationFrame(step); }
   $('#rv-play').onclick = () => play(!RV.playing);
   $('#rv-speed').onchange = e => RV.speed = +e.target.value;
-  $('#rv-slider').oninput = e => { S.cursor = +e.target.value; frame(); };
-  document.querySelectorAll('[data-cam]').forEach(bn => bn.onclick = () => { RV.cam = bn.dataset.cam; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x === bn)); frame(); });
+  $('#rv-slider').oninput = e => RV.seek(+e.target.value);
+  const setCam = c => { RV.cam = c; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x.dataset.cam === c)); frame(); };
+  document.querySelectorAll('[data-cam]').forEach(bn => bn.onclick = () => setCam(bn.dataset.cam));
   $('#fileMap').onchange = async e => { const f = e.target.files[0]; if (!f) return; try {
     const M = (await KSFBSP.loadMapFile(f)).model;
     // the file is picked for this replay: use it even when its name differs (e.g. a _fix build)
@@ -2382,7 +2389,7 @@ function initReplay() {
     if (k >= cine.list.length) return cineOutro();
     k = Math.max(0, k);
     const m = cine.list[k];
-    Object.assign(cine, { k, phase: 'title', phaseT: 0, t: Math.max(0, m.focus - 75), slowA: Math.max(0, m.i - 15), slowB: m.i2 + 25, end: Math.min(N - 1, m.i2 + 70), cut: true, card: false, slowMix: 0 });
+    Object.assign(cine, { k, paused: false, phase: 'title', phaseT: 0, t: Math.max(0, m.focus - 75), slowA: Math.max(0, m.i - 15), slowB: m.i2 + 25, end: Math.min(N - 1, m.i2 + 70), cut: true, card: false, slowMix: 0 });
     $('#cine-out').classList.remove('on'); $('#cine-card').classList.remove('on');
     $('#cine-title').innerHTML = `<div class="ct-n">${k + 1} of ${cine.list.length} · ${esc(m.zone)} · ${tfmt(m.t)}</div>${coachTag(m.kind)}<div class="ct-h">${esc(m.title)}</div>`;
     $('#cine-title').classList.add('on');
@@ -2414,6 +2421,7 @@ function initReplay() {
     }
     if (cine) cine.raf = requestAnimationFrame(cineStep);
   }
+  function cinePause() { cine.paused = !cine.paused; cineCtl(); }
   function cineStart(k) {
     if (!COACH) { flash('The coach is still analysing this run: one moment'); return; }
     if (!COACH.moments.length) { flash(COACH.cmpPending ? 'Nothing stood out in the physics; still comparing with the top runs on this map' : 'Nothing to coach in this run: no big seam losses, idle air, yaw-speed or maxvel problems'); return; }
@@ -2434,11 +2442,34 @@ function initReplay() {
   host.addEventListener('click', e => {
     if (!cine) return;
     const g = e.target.closest('[data-cgo]'), act = e.target.closest('[data-cact]');
-    if (g) { cine.paused = false; cine.phase = 'title'; cineGo(+g.dataset.cgo); }
-    else if (act) { const a = act.dataset.cact; if (a === 'exit') cineStop(); else if (a === 'pause') { cine.paused = !cine.paused; cineCtl(); } else if (a === 'next') cineGo(cine.k + 1); else if (a === 'prev') cineGo(cine.k - 1); }
+    if (g) cineGo(+g.dataset.cgo);
+    else if (act) { const a = act.dataset.cact; if (a === 'exit') cineStop(); else if (a === 'pause') cinePause(); else if (a === 'next') cineGo(cine.k + 1); else if (a === 'prev') cineGo(cine.k - 1); }
   });
   RV.cineStart = cineStart;
-  RV.cineKey = key => { if (!cine) return false; if (key === 'Escape') cineStop(); else if (key === ' ') { cine.paused = !cine.paused; cineCtl(); } else if (key === 'ArrowRight') cineGo(cine.k + 1); else if (key === 'ArrowLeft') cineGo(cine.k - 1); else return false; return true; };
+  // keyboard (the list is in the ? overlay): returns true when the key was used
+  const help = $('#rv-help'), showHelp = on => help.classList.toggle('on', on);
+  help.onclick = () => showHelp(false); $('#rv-keys').onclick = () => showHelp(!help.classList.contains('on'));
+  const SPEEDS = [.25, .5, 1, 2, 4];
+  RV.key = e => {
+    const k = e.key;
+    if (k === '?') { showHelp(!help.classList.contains('on')); return true; }
+    if (k === 'Escape' && help.classList.contains('on')) { showHelp(false); return true; }
+    if (cine) {
+      if (k === 'Escape') cineStop(); else if (k === ' ') cinePause(); else if (k === 'ArrowRight') cineGo(cine.k + 1); else if (k === 'ArrowLeft') cineGo(cine.k - 1);
+      else if (k === 'c' || k === 'C') cineStop(); else return false;
+      return true;
+    }
+    const to = i => RV.seek(Math.max(0, Math.min(N - 1, i)));
+    if (k === ' ') play(!RV.playing);
+    else if (k === 'ArrowRight' || k === 'ArrowLeft') to(S.cursor + (k === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? Math.round(1 / R.opt.dt) : 1));
+    else if (k === ',' || k === '.') { if (RV.playing) play(false); to(S.cursor + (k === '.' ? 1 : -1)); }
+    else if (k === 'Home') to(R.startI); else if (k === 'End') to(R.endI);
+    else if (k === '[' || k === ']') { const j = Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(RV.speed) + (k === ']' ? 1 : -1))); RV.speed = SPEEDS[j]; $('#rv-speed').value = String(SPEEDS[j]); flash(`Playback ${SPEEDS[j]}×`); }
+    else if (k >= '1' && k <= '4') setCam(['pov', 'chase', 'orbit', 'top'][+k - 1]);
+    else if (k === 'c' || k === 'C') cineStart(0);
+    else return false;
+    return true;
+  };
   $('#rv-coach').onclick = () => cine ? cineStop() : cineStart(0);
   document.querySelectorAll('[data-cine]').forEach(tr => tr.onclick = () => cineStart(+tr.dataset.cine));
   let dr = null; const cvs = renderer.domElement; cvs.style.touchAction = 'none';
@@ -2462,10 +2493,9 @@ function initReplay() {
   frame();
 }
 addEventListener('keydown', e => {
-  if (S.mode !== 'replay' || !RV || /INPUT|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
-  if (RV.cine && RV.cineKey && RV.cineKey(e.key)) { e.preventDefault(); return; }
-  if (e.key === ' ') { e.preventDefault(); $('#rv-play').click(); }
-  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); RV.seek(Math.max(0, Math.min(S.A.rec.n - 1, S.cursor + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 66 : 1)))); }
+  const ae = document.activeElement;
+  if (S.mode !== 'replay' || !RV || !RV.key || e.ctrlKey || e.metaKey || e.altKey || ae && (/INPUT|SELECT|TEXTAREA/.test(ae.tagName) && ae.type !== 'range' || ae.isContentEditable)) return;
+  if (RV.key(e)) e.preventDefault();
 });
 
 // ------------------------------------------------------------------ log format
