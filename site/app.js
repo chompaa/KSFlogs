@@ -1282,6 +1282,57 @@ function coachAnalyse(A) {
     m.zone = zoneOf(m.focus); m.t = T.t[m.focus] - T.t[a0]; m.worth = worth(m.dv, m.focus); out.push(m);
   };
 
+  // ---- re-ride a stretch of ramp with other inputs (CS:S CGameMovement air move, as the engine reproduces it)
+  function rideSim(A0, B0, segs) {
+    const g = R.opt.gravity || 800, hg = g * dt * 0.5, aa = R.opt.aa || 150, cap = R.opt.cap || 30, maxs = R.opt.maxspeed || 250;
+    const seamT = segs.slice(1).map(x => x.a);
+    // which key pushes into the ramp: the one pointing against the face's level normal
+    const y0 = F.yaw[A0] * Math.PI / 180, rx = Math.sin(y0), ry = -Math.cos(y0), n0 = segs[0];
+    const intoRight = rx * -n0.nx + ry * -n0.ny > 0, key = intoRight ? 400 : -400;
+    function run(inp) {
+      let x = F.x[A0], y = F.y[A0], z = F.z[A0], vx = F.vx[A0], vy = F.vy[A0], vz = F.vz[A0], off = 0, band = 0;
+      for (let k = A0 + 1; k <= B0; k++) {
+        const { yaw, fm, sm } = inp(k), yr = yaw * Math.PI / 180, fx = Math.cos(yr), fy = Math.sin(yr), sx = Math.sin(yr), sy = -Math.cos(yr);
+        vz -= hg;
+        let wx = fx * fm + sx * sm, wy = fy * fm + sy * sm; const wl = Math.hypot(wx, wy);
+        if (wl > 0) {
+          const ws = Math.min(wl, maxs); wx /= wl; wy /= wl;
+          const add = Math.min(ws, cap) - (vx * wx + vy * wy);
+          if (add > 0) { const ac = Math.min(aa * ws * dt, add); vx += ac * wx; vy += ac * wy; }
+        }
+        if (T.kind[k] === K.RAMP) {
+          const nx = T.nx[k], ny = T.ny[k], nz = T.nz[k], sd = nx * (x - F.x[k]) + ny * (y - F.y[k]) + nz * (z - F.z[k]);
+          if (sd <= 1) { const into = vx * nx + vy * ny + vz * nz; if (into < 0) { vx -= into * nx; vy -= into * ny; vz -= into * nz; } off = 0; }
+          else if (sd > 24 && ++off > 4) return null;   // left the ramp: the real run was still on it
+          // up/down the face from where you rode: the real face when the map is loaded, otherwise within 64 u
+          const hl = Math.hypot(nx, ny) || 1, ux = -ny / hl, uy = nx / hl, wwx = -nz * uy, wwy = nz * ux, wwz = nx * uy - ny * ux;
+          if (geo ? ((k - A0) % 3 === 0 && !onRealFace([x - 16 * Math.sign(nx), y - 16 * Math.sign(ny), z], [nx, ny, nz])) : Math.abs((x - F.x[k]) * wwx + (y - F.y[k]) * wwy + (z - F.z[k]) * wwz) > 64) band++;
+          if (band > 2) return null;
+        }
+        vz -= hg;
+        vx = Math.max(-mv, Math.min(mv, vx)); vy = Math.max(-mv, Math.min(mv, vy)); vz = Math.max(-mv, Math.min(mv, vz));
+        x += vx * dt; y += vy * dt; z += vz * dt;
+        if (T.kind[k] === K.RAMP) { const nx = T.nx[k], ny = T.ny[k], nz = T.nz[k], sd = nx * (x - F.x[k]) + ny * (y - F.y[k]) + nz * (z - F.z[k]); if (sd < 0) { x -= sd * nx; y -= sd * ny; z -= sd * nz; } }
+      }
+      // it has to leave the ramp the way you did, or the next ramp is gone
+      const dh = Math.abs(wrapD(Math.atan2(vy, vx) * 180 / Math.PI - hd(B0))), dp = Math.hypot(x - F.x[B0], y - F.y[B0]);
+      return { v: Math.hypot(vx, vy, vz), ok: dh <= 4 && dp <= 96 };
+    }
+    const mine = run(k => ({ yaw: F.yaw[k], fm: F.fm[k - 1], sm: F.sm[k - 1] }));
+    if (!mine || Math.abs(mine.v - T.spd3[B0]) > Math.max(15, T.spd3[B0] * 0.02)) return null;   // the model doesn't match this ride: say nothing
+    let best = null;
+    for (let rate = -45; rate <= 45; rate += 2.5) for (const taps of ['none', 'opp', 'release']) {
+      const res = run(k => {
+        let sm = key;
+        if (taps === 'opp' && seamT.some(t => k >= t - 3 && k <= t + 1)) sm = -key;
+        if (taps === 'release' && seamT.some(t => k >= t - 2 && k <= t)) sm = 0;
+        return { yaw: F.yaw[A0] + rate * (k - A0) * dt, fm: 0, sm };
+      });
+      if (res && res.ok && (!best || res.v > best.v + 0.5)) best = { v: res.v, rate, taps };
+    }
+    if (!best) return null;
+    return { best, mine, key, keyName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
+  }
   // ---- ramp faces: one ramp often has several faces; a bend in the surface clips speed unless the aim follows it
   const ramps = R.ramps.filter(r => r.a > a0 && r.b <= a1);
   const chains = []; let ch = null;
@@ -1332,41 +1383,32 @@ function coachAnalyse(A) {
       const dRide = wrapD((ride(r1) - ride(r0)) * 180 / Math.PI);
       return Object.assign(x, { psi, dir, delta, save, held, need, dRide, at: (r1.a - first.a) * dt, seam: [ex, ey, ez] });
     });
-    const curve = seams.reduce((p, x) => p + x.dRide, 0), curving = seams.filter(x => Math.abs(x.dRide) >= 0.5), sameWay = curving.length && curving.every(x => Math.sign(x.dRide) === Math.sign(curve));
-    const headOn = seams.filter(x => x.psi > 50 && x.dv >= 8 && Math.abs(x.dRide) < 0.5), tappable = seams.filter(x => x.save >= 3 && Math.abs(x.dRide) < 0.5);
-    const bends = seams.map(x => x.bend.toFixed(1) + '°').join(', ');
-    const tips = []; let dv, tech, target;
-    if (sameWay && curving.length >= 2 && Math.abs(curve) >= 1) {
-      // a curved ramp: every face turns the riding direction the same way, so turn with it at the ramp's own rate
-      const span = Math.max(dt, (curving[curving.length - 1].r1.a - curving[0].r0.b) * dt + 0.15), rate = Math.abs(curve) / span, side = curve > 0 ? 'left' : 'right', key = curve > 0 ? 'A' : 'D';
-      let done = 0; for (let i = curving[0].r0.b; i <= curving[curving.length - 1].r1.a; i++) done += T.dyaw[i] || 0;
-      tech = 'hold a yaw through the curve'; dv = curving.reduce((p, x) => p + x.dv, 0) * 0.6;
-      tips.push(`The ramp curves ${Math.abs(curve).toFixed(0)}° ${side} over ${span.toFixed(2)} s: hold +${side} at cl_yawspeed ${yawspd(rate)} from ${curving[0].at.toFixed(2)} s in, so your aim turns with the faces instead of running into each seam`);
-      tips.push(Math.abs(done) < Math.abs(curve) * 0.7 ? `You only turned ${Math.abs(done).toFixed(0)}° through it, so each new face clipped you` : `You turned about as much (${Math.abs(done).toFixed(0)}°) but not steadily: a held yaw spreads it evenly across the faces`);
-      tips.push(`Keep ${key} held while you turn so the key and the turn agree`);
-      target = { yaw: rate, dir: Math.sign(curve) };
-    } else if (curving.length === 1) {
-      const x = curving[0], side = x.dRide > 0 ? 'left' : 'right', rate = Math.abs(x.dRide) / (8 * dt);
-      tech = 'a yaw tap at the bend'; dv = x.dv * 0.6;
-      tips.push(`${x.at.toFixed(2)} s into the ramp the face turns ${Math.abs(x.dRide).toFixed(1)}° ${side}: tap +${side} at cl_yawspeed ${yawspd(rate)} for ~0.12 s as you reach it` + (x.held && x.held !== (x.dRide > 0 ? 'A' : 'D') ? `, with a 3–5 tick ${x.dRide > 0 ? 'A' : 'D'} tap (counter-strafe) so the key doesn't fight the turn` : ''));
-      target = { yaw: rate, dir: Math.sign(x.dRide) };
-    } else if (tappable.length) {
-      tech = tappable.length === 1 ? 'one yaw tap' : `${tappable.length} yaw taps`; dv = tappable.reduce((p, x) => p + x.save, 0);
-      for (const x of tappable.slice(0, 4)) {
-        const side = x.dir > 0 ? 'left' : 'right', rate = x.delta / (8 * dt);
-        tips.push(`${x.at.toFixed(2)} s into the ramp (bend ${x.bend.toFixed(1)}°): tap +${side} at cl_yawspeed ${yawspd(rate)} for ~0.12 s just before the seam` +
-          (x.held && x.held !== x.need ? `, and tap ${x.need} for 3–5 ticks as you cross (counter-strafe), then back to ${x.held}` : ''));
-      }
-      const x0 = tappable[0]; target = { yaw: x0.delta / (8 * dt), dir: x0.dir, ramp: x0.r1, seam: x0.seam };
-    } else if (headOn.length) {
-      tech = 'line'; dv = headOn.reduce((p, x) => p + x.dv, 0) * 0.5;
-      target = { ramp: headOn[0].r1 };
-    } else continue;
-    for (const x of headOn.slice(0, 2)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
-    const fx = tappable[0] || headOn[0] || seams[0];
+    const headOn = seams.filter(x => x.psi > 50 && x.dv >= 8 && Math.abs(x.dRide) < 0.5);
+    const bends = seams.map(x => x.bend.toFixed(1) + '°').join(', '), tips = []; let dv, tech, target;
+    // Find the technique by physics, not by rule of thumb: re-ride these faces tick by tick (CS:S air move: half gravity,
+    // AirAccelerate with the 30 u/s wish cap, clip against the face you touched at that tick, half gravity, per-axis cap)
+    // with different inputs, and keep the one that leaves fastest while staying on the ramp and leaving the same way.
+    const A0 = Math.max(a0 + 1, segs[0].a + 2), B0 = Math.min(a1, segs[segs.length - 1].b);
+    if (B0 - A0 < 10) continue;
+    const ride = rideSim(A0, B0, segs);
+    if (!ride) continue;
+    const { best, mine, key, keyName, sideName } = ride;
+    const gain = best.v - mine.v;
+    if (gain < 5) continue;
+    const r = best.rate, rTxt = Math.abs(r) < 1 ? null : `+${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))}`;
+    tech = best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? 'hold a yaw' : 'steady key';
+    dv = gain;
+    tips.push(`The ramp is on your ${sideName}: hold ${keyName} (into the ramp) for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : ''}. Holding the other key would take you off the ramp`);
+    if (best.taps === 'opp') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) tap ${keyName === 'A' ? 'D' : 'A'} for 5 ticks (0.075 s) and go straight back to ${keyName}: the short counter-strafe lets the new face take you without clipping`);
+    if (best.taps === 'release') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) let go of ${keyName} for 3 ticks so you don’t press into the new face`);
+    let turned = 0; for (let i = A0 + 1; i <= B0; i++) turned += T.dyaw[i] || 0;
+    tips.push(`You turned ${Math.abs(turned).toFixed(0)}° ${turned >= 0 ? 'left' : 'right'} over the ride${rTxt ? ` (the suggestion turns ${Math.abs(r * (B0 - A0) * dt).toFixed(0)}° ${r > 0 ? 'left' : 'right'})` : ''}: simulated on the faces you rode, your inputs leave at ${f0(mine.v)} u/s (real ${f0(T.spd3[B0])}), this leaves at ${f0(best.v)}`);
+    target = rTxt ? { yaw: Math.abs(r), dir: Math.sign(r) } : { ramp: segs[1] };
+    for (const x of headOn.slice(0, 1)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
+    const fx = seams[0];
     push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target,
       title: `Bumpy ramp (${seams.length} face change${seams.length === 1 ? '' : 's'}): ${tech}`,
-      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. ${/curve|bend/.test(tech) ? 'The faces turn the riding direction, so your aim has to turn with them.' : tech === 'line' ? 'You meet the seams head-on, so it’s the line into the ramp that decides it.' : 'Turning slightly into each seam line just before it keeps most of that speed.'}`,
+      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. Re-riding these faces with the game’s movement physics, the inputs below leave the ramp ${f0(dv)} u/s faster than yours, on the same exit line.`,
       tips });
   }
 
