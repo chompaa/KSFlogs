@@ -149,7 +149,7 @@ function derive(s) {
 }
 
 // ------------------------------------------------------------------ state
-const S = { lg: { q: '', kind: 'all', page: 0 }, ghosts: [], mb: { sort: 'time' }, mbAll: false, page: null, mf: { tier: 0, type: 'all', logged: true }, pf: { type: 'all', tier: 0 }, rf: { type: 'all' }, runs: [], A: null, B: null, seg: 0, range: null, mode: 'analyze', view: 'tables', type: 'summary', cursor: 0, playing: false, mapGeo: null };
+const S = { lg: { q: '', kind: 'all', page: 0 }, ghosts: [], mb: { sort: 'time' }, mbAll: false, page: null, mf: { tier: 0, type: 'all', logged: true }, pf: { type: 'all', tier: 0, sort: 'map', dir: 1 }, rf: { type: 'all' }, runs: [], A: null, B: null, seg: 0, range: null, mode: 'analyze', view: 'tables', type: 'summary', cursor: 0, playing: false, mapGeo: null };
 function b64ToBuf(b64) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
 function guessMap(name) {
   const fi = KSF.parseFilename(name);
@@ -1001,7 +1001,7 @@ function mountTimeline(el, opts) {
   const R = S.A.R, F = R.rec.frames, T = R.T, rows = timelineRows(opts.type), RH = 20, LW = 180, RUL = 30;
   const [a, b] = opts.range;
   const dur = (b - a) * R.opt.dt;
-  el.innerHTML = `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:10.5px"><span style="color:#999">Zoom</span><button class="btn" data-z="0.5">−</button><button class="btn" data-z="2">+</button><button class="btn" data-z="fit">Fit</button><span style="color:#777;margin-left:8px">ctrl/shift + wheel zooms/scrolls · click to move the playhead</span></div>
+  el.innerHTML = `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:10.5px"><span style="color:#999">Zoom</span><button class="btn" data-z="0.5">−</button><button class="btn" data-z="2">+</button><button class="btn" data-z="fit">Fit</button><span style="color:#777;margin-left:8px">wheel scrolls through the run · ctrl + wheel zooms · click to move the playhead</span></div>
   <div style="display:grid;grid-template-columns:${LW}px minmax(0,1fr);border:1px solid #222">
     <div class="tl-names" style="background:#000">${'<div style="height:' + RUL + 'px;border-bottom:1px solid #333"></div>' + rows.map((r, k) => `<div style="height:${RH}px;display:flex;align-items:center;gap:0;padding-left:4px;border-bottom:1px solid #1c1c1c;background:${k % 2 ? '#0d0d0d' : '#111'};font-size:11px">${ic(r.t, r.c + '66')}<span style="color:${r.kind === 'loss' || r.kind === 'desync' ? '#ff5a5a' : '#3db0ff'}">${r.n}</span></div>`).join('')}</div>
     <div class="tl-scroll" style="overflow-x:auto;overflow-y:hidden;position:relative"><div class="tl-spacer" style="height:1px"></div><canvas class="tl-cv" style="position:sticky;left:0;top:0;display:block"></canvas><div class="tip"></div></div>
@@ -1029,7 +1029,7 @@ function mountTimeline(el, opts) {
   const icon = (g, x, y, r, s = 14) => { g.fillStyle = r.c; g.fillRect(x, y, s, s); g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(x, y + s - 4, s, 4); g.strokeStyle = '#000'; g.strokeRect(x + .5, y + .5, s - 1, s - 1); g.fillStyle = '#fff'; g.font = 'bold 8px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(r.t.slice(0, 3), x + s / 2, y + s / 2 - 1); };
   function draw() {
     const w = sc.clientWidth, dpr = devicePixelRatio || 1; if (!w) return;
-    if (!pps) fit();
+    if (!pps) { fit(); if (dur > 12) pps = Math.max(pps, (sc.clientWidth - 10) / 8); } // open showing ~8 s, readable key by key; Fit shows the whole run
     sp.style.width = Math.max(w, dur * pps + 20) + 'px';
     cv.width = w * dpr; cv.height = H * dpr; cv.style.width = w + 'px'; cv.style.height = H + 'px'; cv.style.marginTop = '-1px';
     const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1071,7 +1071,13 @@ function mountTimeline(el, opts) {
   const zoom = (f, cx) => { const tc = timeOf(cx ?? sc.clientWidth / 2); pps = Math.max(2, Math.min(4000, pps * f)); draw(); sc.scrollLeft = tc * pps - (cx ?? sc.clientWidth / 2); draw(); };
   el.querySelectorAll('[data-z]').forEach(bn => bn.onclick = () => { if (bn.dataset.z === 'fit') { fit(); sc.scrollLeft = 0; draw(); } else zoom(+bn.dataset.z); });
   sc.addEventListener('scroll', draw);
-  sc.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1.25 : .8, e.offsetX); } else if (e.shiftKey) { e.preventDefault(); sc.scrollLeft += e.deltaY; } }, { passive: false });
+  // the mouse wheel scrolls the timeline sideways (Ctrl+wheel zooms); at either end it lets the page scroll on
+  sc.addEventListener('wheel', e => {
+    if (e.ctrlKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1.25 : .8, e.offsetX); return; }
+    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY, max = sc.scrollWidth - sc.clientWidth;
+    if (max <= 0 || (d < 0 && sc.scrollLeft <= 0) || (d > 0 && sc.scrollLeft >= max - 1)) return;
+    e.preventDefault(); sc.scrollLeft += d * (e.deltaMode === 1 ? 40 : 1);
+  }, { passive: false });
   cv.addEventListener('pointermove', e => {
     const k = Math.floor((e.offsetY - RUL) / RH), t = timeOf(e.offsetX), i = Math.max(a, Math.min(b, a + Math.round(t / R.opt.dt)));
     if (k < 0 || k >= rows.length) { tip.style.display = 'none'; return; }
@@ -1156,18 +1162,220 @@ function bindB() {
 // ------------------------------------------------------------------ replay (3D viewer + synced timeline)
 let RV = null;
 function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.raf); if (RV.renderer) { RV.renderer.dispose(); } RV = null; } }
+// ------------------------------------------------------------------ coach: humanly viable improvements, played as a cinematic
+// Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
+// counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
+// and, on staged maps, the prestrafe out of each stage start. Each moment carries a rough speed value and concrete advice.
+const COACH_KIND = { ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'] };
+function coachAnalyse(A) {
+  if (A._coach) return A._coach;
+  const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, a0 = R.startI, a1 = R.endI, K = R.KIND, N = R.rec.n;
+  const out = [];
+  const zoneOf = i => { const z = R.stages.find(z => i >= z.a && i <= z.b); return z ? z.name : ''; };
+  const zoneEnd = i => { const z = R.stages.find(z => i >= z.a && i <= z.b); return z ? z.b : a1; };
+  const wrapD = d => ((d % 360) + 540) % 360 - 180;
+  const hd = i => Math.atan2(F.vy[i], F.vx[i]) * 180 / Math.PI;
+  // rough time value: the extra speed is carried for up to ~3 s of the current split, and about half of it is kept
+  const worth = (dv, i) => Math.min(0.5, dv / Math.max(200, T.spd3[i]) * Math.min(3, (zoneEnd(i) - i) * dt) * 0.5);
+  const push = m => { m.focus = m.focus ?? m.i; m.zone = zoneOf(m.focus); m.t = T.t[m.focus] - T.t[a0]; m.worth = worth(m.dv, m.focus); out.push(m); };
+
+  // ---- ramp faces: one ramp often has several faces; a bend in the surface clips speed unless the aim follows it
+  const ramps = R.ramps.filter(r => r.a > a0 && r.b <= a1);
+  const chains = []; let ch = null;
+  for (const r of ramps) { if (ch && r.a - ch[ch.length - 1].b <= 6) ch.push(r); else { ch = [r]; chains.push(ch); } }
+  for (const c of chains) {
+    if (c.length < 2) continue;
+    const tr = [];
+    for (let n = 1; n < c.length; n++) {
+      const r0 = c[n - 1], r1 = c[n];
+      const bend = Math.acos(Math.min(1, r0.nx * r1.nx + r0.ny * r1.ny + r0.nz * r1.nz)) * 180 / Math.PI;
+      if (bend < 1.5) continue;
+      let lossE = 0;
+      for (let i = Math.max(1, r0.b - 1); i <= Math.min(a1, r1.a + 3); i++) if (T.kind[i] === K.RAMP || T.kind[i] === K.OTHER) lossE += Math.min(0, T.kind[i] === K.OTHER ? T.dEtot[i] : T.dEclip[i]);
+      const dv = -lossE / Math.max(100, T.spd3[r0.b]);
+      tr.push({ r0, r1, bend, dv, turn: wrapD(hd(Math.min(a1, r1.a + 4)) - hd(r0.b)), steeper: r1.slope - r0.slope });
+    }
+    if (!tr.length) continue;
+    const dvSum = tr.reduce((p, x) => p + x.dv, 0);
+    if (tr.length > 4) {
+      // too many faces to strafe each one by hand: a steady turn through the ride follows the bends
+      if (dvSum < 25) continue;
+      const first = c[0], last = c[c.length - 1], turn = wrapD(hd(last.b) - hd(first.a)), dur = Math.max(dt, (last.b - first.a) * dt);
+      push({ kind: 'rampHold', i: first.a, i2: last.b, dv: dvSum, target: { yaw: Math.abs(turn) / dur, dir: Math.sign(turn) },
+        title: `${tr.length} face changes on one ramp`,
+        body: `This ramp bends ${tr.length} times in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. Strafing every face isn’t realistic; a steady turn that follows the bends is.`,
+        tips: [`Hold a smooth ${(Math.abs(turn) / dur).toFixed(0)}°/s turn ${turn > 0 ? 'left' : 'right'} along the ramp (${Math.abs(turn).toFixed(0)}° over the ride)`, `Keep ${turn > 0 ? 'A' : 'D'} held so your key and your turn agree`] });
+      continue;
+    }
+    for (const x of tr) {
+      if (x.dv < 10) continue;
+      // The speed a seam takes is the part of your velocity that points into the new face. With e the seam line
+      // (n0 × n1) and ψ the angle between your velocity and e, that part scales with sin²ψ, so crossing closer to
+      // parallel with the seam saves speed. A human can realistically turn a few degrees into it before the seam.
+      const r0 = x.r0, r1 = x.r1, i0 = r0.b;
+      let ex = r0.ny * r1.nz - r0.nz * r1.ny, ey = r0.nz * r1.nx - r0.nx * r1.nz, ez = r0.nx * r1.ny - r0.ny * r1.nx;
+      const el = Math.hypot(ex, ey, ez); if (el < 1e-6) continue; ex /= el; ey /= el; ez /= el;
+      const vx = F.vx[i0], vy = F.vy[i0], vz = F.vz[i0], vl = Math.hypot(vx, vy, vz) || 1;
+      if (vx * ex + vy * ey + vz * ez < 0) { ex = -ex; ey = -ey; ez = -ez; }
+      const psi = Math.acos(Math.min(1, (vx * ex + vy * ey + vz * ez) / vl)) * 180 / Math.PI;   // 0 = riding along the seam
+      const turnDir = Math.sign(wrapD(Math.atan2(ey, ex) * 180 / Math.PI - Math.atan2(vy, vx) * 180 / Math.PI)) || 1; // + = left
+      const delta = Math.min(psi, 6), sin2 = d => Math.sin(d * Math.PI / 180) ** 2;
+      const save = psi > 0.5 ? x.dv * (1 - sin2(psi - delta) / sin2(psi)) : 0;
+      const held = T.smE[i0] < 0 ? 'A' : T.smE[i0] > 0 ? 'D' : null, need = turnDir > 0 ? 'A' : 'D', rate = delta / (8 * dt);
+      const shape = `${x.bend.toFixed(1)}°${Math.abs(x.steeper) > 0.5 ? ` (it gets ${x.steeper > 0 ? 'steeper' : 'flatter'})` : ''}`;
+      if (psi > 50 || save < 6) {
+        // head-on seams can't be strafed around without wrecking the line: it's a line choice, if anything
+        if (x.dv < 30) continue;
+        push({ kind: 'ramp', i: r1.a - 8, i2: r1.a + 6, focus: r1.a, dv: x.dv, target: { ramp: r1 },
+          title: `Ramp face bends ${x.bend.toFixed(1)}°`,
+          body: `The ramp bends ${shape} and you crossed the seam nearly head-on (${psi.toFixed(0)}° to the seam line). The new face clipped ${f0(x.dv)} u/s; a strafe can’t fix that angle without changing your line.`,
+          tips: ['Look at the line into this ramp: arriving a little more along the seam (higher or lower on the ramp) avoids most of the clip', 'If the line can’t change, keep the speed loss small by not pressing into the ramp as you cross (release the strafe key for 1–2 ticks)'] });
+        continue;
+      }
+      const tips = [`In the last ~0.12 s before the seam, turn ${delta.toFixed(1)}° ${turnDir > 0 ? 'left' : 'right'} (about ${rate.toFixed(0)}°/s) toward the seam line`];
+      if (held && held !== need) tips.push(`That turn is against your ${held}: tap ${need} for 3–5 ticks as you cross, then go back to ${held}. The counter-strafe lets you turn without the key fighting it`);
+      else tips.push(`Keep ${need} held through the turn so it adds speed instead of only steering`);
+      push({ kind: 'ramp', i: r1.a - 8, i2: r1.a + 6, focus: r1.a, dv: save, target: { yaw: rate, dir: turnDir, ramp: r1, seam: [ex, ey, ez] },
+        title: `Ramp strafe: face bends ${x.bend.toFixed(1)}°`,
+        body: `The ramp bends ${shape} here. You crossed the seam ${psi.toFixed(0)}° off its line and the new face clipped ${f0(x.dv)} u/s. Turning ${delta.toFixed(1)}° into it before the seam keeps about ${f0(save)} u/s of that.`,
+        tips });
+    }
+  }
+
+  // ---- strafe yaw speed: in free air the best turn rate is atan(30 / speed) per tick
+  for (const s of R.strafes) {
+    if (s.a <= a0 || s.b > a1 || s.ticks < 10 || s.air < s.ticks * 0.8) continue;
+    const missed = s.airOptV - s.airUseV, yr = s.yawRatio;
+    if (!(missed >= 12) || !isFinite(yr)) continue;
+    let id = 0, n = 0; for (let i = s.a; i <= s.b; i++) if (isFinite(T.idealDyaw[i])) { id += T.idealDyaw[i]; n++; }
+    if (!n) continue;
+    const ideal = id / n / dt, actual = Math.abs(s.turn) / (s.ticks * dt), slow = yr < 0.75, fast = yr > 1.45;
+    if (!slow && !fast) continue;
+    const key = s.dir < 0 ? 'A' : 'D';
+    push({ kind: 'yaw', i: s.a, i2: s.b, dv: missed, target: { yaw: ideal, dir: s.dir < 0 ? 1 : -1 },
+      title: slow ? `${key} strafe turned too slowly` : `${key} strafe turned too fast`,
+      body: `At ${f0(T.spd[s.a])} u/s the most gain comes from turning about ${ideal.toFixed(0)}°/s. You turned ${actual.toFixed(0)}°/s through this strafe and missed ${f0(missed)} u/s.`,
+      tips: slow ? [`Sweep the mouse faster, about ${ideal.toFixed(0)}°/s, while holding ${key}`, `If the line can’t take that much turn, hold ${key} for less time instead of turning slower`]
+        : [`Turn slower, about ${ideal.toFixed(0)}°/s: past that, ${key} stops adding speed and only steers`, `Spread the turn over a longer strafe, or split it into two`] });
+  }
+
+  // ---- unused air: no strafe key and a still mouse while gain was possible (slow line-holding turns don't count)
+  { let s0 = -1;
+    for (let i = a0 + 1; i <= a1 + 1; i++) {
+      const idle = i <= a1 && T.kind[i] === K.AIR && T.smE[i] === 0 && Math.abs(T.dyaw[i]) < 0.15;
+      if (idle && s0 < 0) s0 = i;
+      if (idle || s0 < 0) continue;
+      const len = i - s0, v = T.spd[s0];
+      if (len >= 16 && v < R.maxvel * 0.97 && v > 300) {
+        const per = Math.sqrt(v * v + 900) - v, idealDeg = Math.atan2(30, v) * 180 / Math.PI;
+        const usable = Math.max(0, Math.min(len - 4, Math.floor(8 / idealDeg)));      // at most ~8° of extra turn keeps the line
+        const dv = Math.min(usable * per, R.maxvel - v);
+        if (dv >= 10) push({ kind: 'afk', i: s0, i2: i - 1, dv, target: { yaw: idealDeg / dt, dir: 0 },
+          title: `${(len * dt).toFixed(2)} s in the air without strafing`,
+          body: `You flew ${(len * dt).toFixed(2)} s at ${f0(v)} u/s with no strafe key and almost no mouse movement. Free air is free speed when you aren’t lining up a board.`,
+          tips: [`A short strafe toward your next ramp, about ${(idealDeg / dt).toFixed(0)}°/s for ${(usable * dt).toFixed(2)} s, adds ≈${f0(dv)} u/s and turns you only ~8°`, `If the line can’t take any turn, alternate two small strafes (A then D) so you gain without drifting`] });
+      }
+      s0 = -1;
+    }
+  }
+
+  // ---- hard boards
+  for (const r of ramps) {
+    if (!r.slam || r.reboard) continue;
+    const dv = r.slamE / Math.max(100, T.spd3[Math.max(0, r.a - 1)]);
+    if (dv < 20) continue;
+    push({ kind: 'slam', i: r.a - 20, i2: r.a + 8, focus: r.a, dv,
+      title: `Hard board: ${r.impact.toFixed(1)}° into the ramp`,
+      body: `You met this ramp ${r.impact.toFixed(1)}° into its surface (clean boards stay under ${R.opt.slamDeg}°). The impact cost ${f0(dv)} u/s.`,
+      tips: [r.approachPitch > r.surfacePitch + 3 ? `You fell at ${r.approachPitch.toFixed(0)}° onto a ${r.surfacePitch.toFixed(0)}° slope: board higher up the ramp, or start the drop earlier so you arrive flatter` : `Line up with the ramp before landing: you came in ${Math.abs(90 - r.headingVsFall).toFixed(0)}° off its riding direction`, `Touch the ramp the way you’ll ride it, not across it`] });
+  }
+
+  // ---- collisions
+  for (const l of R.losses) {
+    if (l.i <= a0 || l.i > a1 || !/Wall|Landing|Ceiling/.test(l.kind)) continue;
+    const dv = Math.max(0, l.v0 - l.v1); if (dv < 40) continue;
+    push({ kind: 'wall', i: l.i - 30, i2: l.i2 + 6, focus: l.i, dv,
+      title: `${l.kind === 'Landing' ? 'Floor' : l.kind} hit: −${f0(dv)} u/s`,
+      body: `You touched ${l.kind === 'Landing' ? 'the floor' : l.kind === 'Ceiling' ? 'the ceiling' : 'a wall'} at ${f0(l.v0)} u/s and came out at ${f0(l.v1)} u/s.`,
+      tips: ['Take a slightly wider line here; a few units of room is enough', 'Watch this section in first person to see where the edge comes from'] });
+  }
+
+  // ---- staged maps: the prestrafe out of each stage start decides a lot
+  if (R.staged) {
+    const peers = (A.map ? idx().byMap.get(A.map.name) || [] : []).filter(r => r.file !== A.name && r.s && r.s.zones && r.s.zones.length === R.stages.length && !logFlag(r));
+    R.stages.forEach((z, k) => {
+      const ex = z.a; let j = ex - 1;
+      while (j > 0 && T.kind[j] !== K.GROUND && ex - j < 200) j--;
+      if (T.kind[j] !== K.GROUND) return;
+      let g0 = j; while (g0 > 0 && T.kind[g0 - 1] === K.GROUND && j - g0 < 400) g0--;
+      const vEx = T.spd[ex], vJump = T.spd[j];
+      let vMax = 0; for (let i = g0; i <= j; i++) vMax = Math.max(vMax, T.spd[i]);
+      let reach = j; for (let i = g0; i <= j; i++) if (T.spd[i] >= vMax * 0.97) { reach = i; break; }
+      const ps = peers.map(r => r.s.zones[k][1]).filter(v => v > 0).sort((p, q) => q - p);
+      const top = ps.length >= 3 ? ps[2] : NaN;   // the 3rd-best logged exit: fast, but not a one-off
+      const tips = [];
+      if (vJump < vMax * 0.97) tips.push(`You jumped at ${f0(vJump)} u/s after peaking at ${f0(vMax)}: jump at the top of the run-up, not after it fades`);
+      if ((reach - g0) * dt > 0.45) tips.push(`It took ${((reach - g0) * dt).toFixed(2)} s on the ground to reach full speed: prestrafe with the strafe key and a steady mouse turn, or start further back`);
+      const airT = (ex - j) * dt; if (airT > 0.1 && vEx - vJump < 8) tips.push(`You spent ${airT.toFixed(2)} s in the air before the zone edge without gaining: strafe out of the jump`);
+      const gap = isFinite(top) ? top - vEx : 0;
+      if (gap < 8 && !tips.length) return;
+      if (!tips.length) tips.push('Fast runs carry more speed out of this start: begin the run-up further back and jump at full speed');
+      push({ kind: 'pre', i: Math.max(g0, ex - 70), i2: ex + 12, focus: ex, dv: Math.max(0, gap), target: { exit: top },
+        title: `${z.name} start: left at ${f0(vEx)} u/s`,
+        body: `Run-up ${((j - g0) * dt).toFixed(2)} s over ${f0(T.dist[j] - T.dist[g0])} units, jumped at ${f0(vJump)} u/s, crossed the zone edge at ${f0(vEx)} u/s.` + (isFinite(top) ? ` Fast logged runs leave this start at about ${f0(top)} u/s.` : ''),
+        tips });
+    });
+  }
+
+  // keep it watchable: the most valuable moments, at least 1.5 s apart, at most 8, played in order
+  const pick = [];
+  for (const m of out.slice().sort((p, q) => q.dv * (q.kind === 'pre' ? 1.5 : 1) - p.dv * (p.kind === 'pre' ? 1.5 : 1))) {
+    if (pick.length >= 8) break;
+    if (pick.some(p => Math.abs(p.focus - m.focus) < 100)) continue;
+    m.i = Math.max(0, m.i); m.i2 = Math.min(N - 1, Math.max(m.i2, m.focus));
+    pick.push(m);
+  }
+  pick.sort((p, q) => p.focus - q.focus);
+  return (A._coach = { moments: pick, found: out.length, total: pick.reduce((p, m) => p + m.dv, 0), worth: pick.reduce((p, m) => p + m.worth, 0) });
+}
+const coachTag = k => `<span class="ctag" style="border-color:${COACH_KIND[k][1]};color:${COACH_KIND[k][1]}">${COACH_KIND[k][0]}</span>`;
+function coachPanel() {
+  const C = coachAnalyse(S.A);
+  if (!C.moments.length) return panel('Coach', '', '<div style="color:#aaa">Nothing stood out: no big seam losses, idle air or yaw-speed problems in this run.</div>');
+  return panel('Coach', `${C.moments.length} thing${C.moments.length === 1 ? '' : 's'} to work on · ≈${f0(C.total)} u/s on the table · click one to watch it`,
+    `<table class="coachtab"><tbody>${C.moments.map((m, k) => `<tr data-cine="${k}"><td class="num" style="color:#aaa">${tfmt(m.t)}</td><td style="color:#999">${esc(m.zone)}</td><td>${coachTag(m.kind)}</td><td>${esc(m.title)}</td><td class="r num" style="color:#2bdd66">+${f0(m.dv)} u/s</td><td class="r num" style="color:#888">${m.worth >= 0.005 ? '≈' + m.worth.toFixed(2) + ' s' : ''}</td></tr>`).join('')}</tbody></table>`);
+}
 V.replay = () => {
   const R = S.A.R;
   return `<style>.rv{position:relative;height:min(62vh,600px);background:#05070d;border:1px solid #222}.rv canvas{width:100%!important;height:100%!important}
   .hud{position:absolute;pointer-events:none;color:#fff;text-shadow:0 1px 2px #000;font:12px Verdana}
-  .hud .spd{font:bold 34px Arial;text-align:center}.ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0}</style>
-  <div class="ctl"><button class="btn on" id="rv-play" style="min-width:74px">▶ Play</button><select class="btn" id="rv-speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+  .hud .spd{font:bold 34px Arial;text-align:center}
+  .cinebtn{background:linear-gradient(#3a2a00,#1d1500);border-color:#ffb100;color:#ffd36b}
+  .lbx{position:absolute;left:0;right:0;height:0;background:#000;transition:height .6s ease;z-index:3;pointer-events:none}.lbx.t{top:0}.lbx.b{bottom:0}.rv.cine .lbx{height:9%}
+  .rv.cine #hud-c,.rv.cine #hud-r,.rv.cine #hud-g,.rv.cine #rv-msg,.rv.cine #rv-labels{opacity:0;transition:opacity .4s}
+  #cine-title{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%) scale(.96);text-align:center;opacity:0;transition:opacity .5s,transform .8s;z-index:4;pointer-events:none;text-shadow:0 2px 12px #000}
+  #cine-title.on{opacity:1;transform:translate(-50%,-50%) scale(1)}#cine-title .ct-n{color:#bbb;font:11px Verdana;letter-spacing:2px;text-transform:uppercase;margin-bottom:8px}
+  .ct-h{font:bold 28px Arial;color:#fff;margin-top:8px}.ctag{display:inline-block;border:1px solid;padding:1px 7px;border-radius:2px;font:bold 10px Verdana;letter-spacing:1px;text-transform:uppercase;background:#000a}
+  #cine-card{position:absolute;right:2%;top:12%;width:min(370px,44%);max-height:74%;overflow:auto;background:linear-gradient(160deg,#0b1626ee,#05080fee);border:1px solid #1f3b5b;border-left:3px solid #ffb100;padding:12px 14px;color:#ddd;font-size:12px;line-height:1.5;opacity:0;transform:translateX(16px);transition:opacity .45s,transform .45s;z-index:4;pointer-events:none}
+  #cine-card.on{opacity:1;transform:none}.cc-h{font:bold 16px Arial;color:#fff;margin:6px 0 4px}.cc-b{color:#c4cfdc}.cc-try{margin-top:8px;color:#ffb100;font:bold 10px Verdana;letter-spacing:1px;text-transform:uppercase}
+  #cine-card ul{margin:4px 0 0;padding-left:18px}#cine-card li{margin:3px 0}.cc-v{display:flex;gap:10px;margin-top:8px;font:bold 12px Arial}.cc-v span:first-child{color:#2bdd66}.cc-v span+span{color:#9fb3c8}
+  #cine-meter{position:absolute;left:3%;bottom:12%;z-index:4;min-width:200px;color:#fff;text-shadow:0 1px 3px #000;pointer-events:none}.cm-l{font:10px Verdana;color:#aaa;text-transform:uppercase;letter-spacing:1px}.cm-v{font:bold 26px Arial}
+  .cm-bar{position:relative;height:8px;background:#0008;border:1px solid #444;margin-top:4px}.cm-bar i{position:absolute;left:0;top:0;bottom:0;background:#3db0ff}.cm-bar b{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1px;background:#ff3df0}.cm-s{font:10.5px Verdana;color:#ff9df5;margin-top:3px}
+  #cine-ctl{position:absolute;left:0;right:0;bottom:0;height:9%;display:flex;align-items:center;justify-content:center;gap:8px;z-index:5}.rv:not(.cine) #cine-ctl{display:none}
+  #cine-ctl button{background:#111;border:1px solid #444;color:#ddd;font:bold 11px Arial;padding:3px 9px;cursor:pointer;border-radius:2px}#cine-ctl button:hover{border-color:#ffb100;color:#fff}
+  .cdots{display:flex;gap:5px;margin:0 8px}.cdots i{width:10px;height:10px;border-radius:50%;border:1px solid var(--c);cursor:pointer;background:#000}.cdots i.done{background:var(--c);opacity:.5}.cdots i.on{background:var(--c);box-shadow:0 0 8px var(--c)}
+  #cine-out{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,80%);background:#05080ff2;border:1px solid #1f3b5b;padding:16px 18px;z-index:6;display:none;color:#ddd}#cine-out.on{display:block}
+  #cine-out .co-s{color:#9fb3c8;margin:4px 0 10px}#cine-out ol{padding-left:20px;margin:0 0 12px}#cine-out li{cursor:pointer;margin:4px 0}#cine-out li:hover{color:#fff}#cine-out li span{color:#2bdd66;font-weight:bold;margin-left:6px}.co-b{display:flex;gap:8px}
+  .coachtab td{padding:4px 8px}.coachtab tr{cursor:pointer}.coachtab tr:hover td{background:#141a24}.ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0}</style>
+  <div class="ctl"><button class="btn on" id="rv-play" style="min-width:74px">▶ Play</button><select class="btn" id="rv-speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select><button class="btn cinebtn" id="rv-coach" title="A slow-motion walk through the parts of this run you could improve">🎬 Coach this run</button>
    <span style="color:#999;margin-left:6px">Camera</span>${['pov', 'chase', 'orbit', 'top'].map(c => `<button class="btn ${c === 'chase' ? 'on' : ''}" data-cam="${c}">${{ pov: 'First person', chase: 'Chase', orbit: 'Orbit', top: 'Top down' }[c]}</button>`).join('')}
    <span style="flex:1"></span><label class="btn" for="fileMap">${S.mapGeo ? 'Map: ' + esc(S.mapGeo.name) : 'Load map geometry (.bsp / .zip)'}</label><input type="file" id="fileMap" accept=".bsp,.zip" hidden></div>
   <div class="ctl" id="botbar"><span style="color:#999">Bots in this replay:</span><span class="bot" style="border-color:#ffb100"><i style="background:#ffb100"></i>${esc(S.A.meta.player)} ${tfmt(S.A.sum.ticks * .015)}</span>${ghostList().map((g, k) => `<span class="bot" style="border-color:${GHOST_COL[k % GHOST_COL.length]}"><i style="background:${GHOST_COL[k % GHOST_COL.length]}"></i>${esc(g.meta.player)} ${tfmt(g.sum.ticks * .015)} <b data-rmghost="${k}" title="Remove from replay" role="button" aria-label="Remove ${esc(g.meta.player)}">✕</b></span>`).join('')}<span class="btn dd" id="addGhost">+ Add a run</span><input type="file" id="fileGhost" accept=".rec" multiple hidden></div>
   <div class="rv" id="rv"><div class="hud" style="left:50%;bottom:14px;transform:translateX(-50%);text-align:center" id="hud-c"></div><div class="hud" style="left:12px;top:10px" id="hud-l"></div><div class="hud" style="right:12px;top:10px;text-align:right" id="hud-r"></div><div class="hud" style="right:12px;bottom:12px;text-align:right" id="hud-g"></div><div id="rv-labels" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"></div>
-   <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div></div>
+   <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div>
+   <div class="lbx t"></div><div class="lbx b"></div><div id="cine-title"></div><div id="cine-card"></div><div id="cine-meter"></div><div id="cine-out"></div><div id="cine-ctl"></div></div>
   <input type="range" id="rv-slider" min="0" max="${R.rec.n - 1}" value="${S.cursor}" style="width:100%;margin:6px 0" aria-label="Replay position">
+  ${coachPanel()}
   ${panel('Timeline', 'the playhead follows the replay — click anywhere on it to seek', mount('rv-tl', el => { RVT = mountTimeline(el, { range: [0, R.rec.n - 1], noRange: true, onSeek: () => RV && RV.seek(S.cursor) }); }))}
   ${mount('rv-m', () => { initReplay(); bindGhostBar(); })}`;
 };
@@ -1275,8 +1483,14 @@ function initReplay() {
     }
     const eye = new THREE.Vector3(o.x, o.y + (ducked ? 46 : 64), o.z);
     const look = new THREE.Vector3(Math.cos(pit) * Math.cos(yaw), -Math.sin(pit), -Math.cos(pit) * Math.sin(yaw));
-    hull.visible = RV.cam !== 'pov';
-    if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
+    hull.visible = !!RV.cine || RV.cam !== 'pov';
+    if (RV.cine) {
+      cineCamera(o, i);
+      const m = RV.cine.list[RV.cine.k], live = m && RV.cine.phase !== 'outro' && i >= m.i - 10 && i <= m.i2 + 20, d = live ? sugDir(m, i) : null;
+      sug.visible = !!d; if (d) { sug.position.copy(hull.position); sug.setDirection(V3(d[0], d[1], d[2]).normalize()); }
+      $('#cine-meter').innerHTML = live && RV.cine.phase === 'play' ? cineMeter(m, i) : '';
+    }
+    else if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
     else if (RV.cam === 'chase') { cam.fov = 75; const back = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)); cam.position.copy(eye).add(back.multiplyScalar(-260)).add(new THREE.Vector3(0, 90, 0)); cam.lookAt(eye.clone().add(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(300))); }
     else if (RV.cam === 'orbit') { cam.fov = 60; const ob = RV.orbit; cam.position.set(o.x + ob.dist * Math.cos(ob.pitch) * Math.cos(ob.yaw), o.y + ob.dist * Math.sin(ob.pitch), o.z + ob.dist * Math.cos(ob.pitch) * Math.sin(ob.yaw)); cam.lookAt(o); }
     else { cam.fov = 60; cam.position.set(o.x, o.y + RV.orbit.dist * 4, o.z + 1); cam.lookAt(o); }
@@ -1301,6 +1515,115 @@ function initReplay() {
   $('#rv-slider').oninput = e => { S.cursor = +e.target.value; frame(); };
   document.querySelectorAll('[data-cam]').forEach(bn => bn.onclick = () => { RV.cam = bn.dataset.cam; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x === bn)); frame(); });
   $('#fileMap').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { S.mapGeo = await KSFBSP.loadMapFile(f); renderAll(); } catch (err) { $('#rv-msg').textContent = err.message; } };
+  // ---------- coach cinematic: slow motion through each moment with the advice on screen
+  const sug = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 170, 0xff3df0, 34, 18); sug.visible = false; scene.add(sug);
+  const COACH = coachAnalyse(A);
+  let cine = null, camPos = null;
+  function cineCamera(o, i) {
+    const m = cine.list[cine.k] || cine.list[cine.list.length - 1], slow = cine.slowMix;
+    const v = Math.hypot(F.vx[i], F.vy[i]) > 30 ? Math.atan2(F.vy[i], F.vx[i]) : F.yaw[i] * Math.PI / 180;
+    let a, dist, h;
+    if (m.kind === 'ramp' || m.kind === 'rampHold' || m.kind === 'slam') {
+      // look at the player against the ramp, from the open side of the surface
+      const r = (m.target && m.target.ramp) || R.ramps.find(r => m.focus >= r.a - 10 && m.focus <= r.b + 10);
+      a = (r ? Math.atan2(r.ny, r.nx) : v + Math.PI / 2) + 0.35 * Math.sin(cine.clock * 0.25); dist = 440 - 130 * slow; h = 140;
+    } else if (m.kind === 'pre') { a = v + Math.PI * 0.78 + cine.clock * 0.12; dist = 360 - 60 * slow; h = 170; }
+    else { a = v + Math.PI * 0.82 + 0.5 * Math.sin(cine.clock * 0.2); dist = 390 - 120 * slow; h = 130 + 40 * slow; }
+    const target = V3(F.x[i] + Math.cos(a) * dist, F.y[i] + Math.sin(a) * dist, F.z[i] + h);
+    if (!camPos || cine.cut) { camPos = target.clone(); cine.cut = false; } else camPos.lerp(target, 0.08);
+    cam.fov = 62; cam.position.copy(camPos);
+    cam.lookAt(V3(F.x[i] + F.vx[i] * 0.06, F.y[i] + F.vy[i] * 0.06, F.z[i] + 40));
+  }
+  // the direction the advice points at: the best strafe direction, or the new ramp face's riding direction
+  function sugDir(m, i) {
+    if (m.kind === 'yaw' || m.kind === 'afk') {
+      const vd = Math.atan2(F.vy[i], F.vx[i]), side = T.smE[i] < 0 ? 1 : T.smE[i] > 0 ? -1 : (m.target.dir || 1);
+      const th = vd + side * (isFinite(T.angOpt[i]) ? T.angOpt[i] : 90) * Math.PI / 180;
+      return [Math.cos(th), Math.sin(th), 0];
+    }
+    if (m.kind === 'ramp' && m.target.seam) return m.target.seam;
+    return null;
+  }
+  const cbar = (v, tgt, max, label) => `<div class="cm-bar"><i style="width:${Math.max(0, Math.min(100, v / max * 100))}%"></i><b style="left:${Math.min(100, tgt / max * 100)}%"></b></div><div class="cm-s">${label}</div>`;
+  function cineMeter(m, i) {
+    if (m.kind === 'pre') return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd[i])} u/s</div>` + (isFinite(m.target.exit) ? cbar(T.spd[i], m.target.exit, m.target.exit * 1.15, `fast runs leave at ${f0(m.target.exit)}`) : '');
+    if (m.target && m.target.yaw) {
+      let s = 0, n = 0; for (let k = Math.max(1, i - 4); k <= i; k++) { s += Math.abs(T.dyaw[k]); n++; }
+      const yr = s / n / R.opt.dt;
+      return `<div class="cm-l">Yaw speed</div><div class="cm-v">${f0(yr)}°/s</div>` + cbar(yr, m.target.yaw, Math.max(m.target.yaw * 2, yr * 1.1), `target ≈${f0(m.target.yaw)}°/s`);
+    }
+    return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd3[i])} u/s</div>`;
+  }
+  function cineCtl() {
+    $('#cine-ctl').innerHTML = `<button data-cact="prev" title="Previous (←)">⏮</button><button data-cact="pause" title="Pause (space)">${cine.paused ? '▶' : '❚❚'}</button><button data-cact="next" title="Next (→)">⏭</button>
+      <span class="cdots">${cine.list.map((m, k) => `<i class="${k === cine.k && cine.phase !== 'outro' ? 'on' : k < cine.k || cine.phase === 'outro' ? 'done' : ''}" data-cgo="${k}" title="${esc(m.title)}" style="--c:${COACH_KIND[m.kind][1]}"></i>`).join('')}</span><button data-cact="exit" title="Exit (Esc)">✕ Exit coach</button>`;
+  }
+  function showCard() {
+    const m = cine.list[cine.k];
+    $('#cine-card').innerHTML = `${coachTag(m.kind)}<div class="cc-h">${esc(m.title)}</div><div class="cc-b">${esc(m.body)}</div><div class="cc-try">Try this</div><ul>${m.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul><div class="cc-v"><span>+${f0(m.dv)} u/s</span>${m.worth >= 0.005 ? `<span>worth up to ≈${m.worth.toFixed(2)} s</span>` : ''}</div>`;
+    $('#cine-card').classList.add('on');
+  }
+  function cineGo(k) {
+    if (k >= cine.list.length) return cineOutro();
+    k = Math.max(0, k);
+    const m = cine.list[k];
+    Object.assign(cine, { k, phase: 'title', phaseT: 0, t: Math.max(0, m.focus - 75), slowA: Math.max(0, m.i - 15), slowB: m.i2 + 25, end: Math.min(N - 1, m.i2 + 70), cut: true, card: false, slowMix: 0 });
+    $('#cine-out').classList.remove('on'); $('#cine-card').classList.remove('on');
+    $('#cine-title').innerHTML = `<div class="ct-n">${k + 1} of ${cine.list.length} · ${esc(m.zone)} · ${tfmt(m.t)}</div>${coachTag(m.kind)}<div class="ct-h">${esc(m.title)}</div>`;
+    $('#cine-title').classList.add('on');
+    S.cursor = Math.round(cine.t); cineCtl(); frame();
+  }
+  function cineOutro() {
+    cine.phase = 'outro'; cine.k = cine.list.length;
+    $('#cine-card').classList.remove('on'); $('#cine-title').classList.remove('on'); $('#cine-meter').innerHTML = '';
+    $('#cine-out').innerHTML = `<div class="ct-h">That’s the run</div><div class="co-s">${cine.list.length} thing${cine.list.length === 1 ? '' : 's'} to work on · ≈${f0(COACH.total)} u/s you could carry${COACH.worth >= 0.01 ? ` · worth up to ≈${COACH.worth.toFixed(2)} s` : ''}</div>
+      <ol>${cine.list.map((m, k) => `<li data-cgo="${k}">${coachTag(m.kind)} ${esc(m.title)} <span>+${f0(m.dv)} u/s</span></li>`).join('')}</ol><div class="co-b"><button class="btn on" data-cgo="0">Watch again</button><button class="btn" data-cact="exit">Close</button></div>`;
+    $('#cine-out').classList.add('on'); cineCtl();
+  }
+  function cineStep(now) {
+    if (!cine) return;
+    if (!document.body.contains(host)) { cine = null; return; }
+    const ms = Math.min(100, now - cine.last); cine.last = now;
+    if (!cine.paused) {
+      cine.clock += ms / 1000;
+      if (cine.phase === 'title') { cine.phaseT += ms; if (cine.phaseT > 1800) { cine.phase = 'play'; $('#cine-title').classList.remove('on'); } }
+      else if (cine.phase === 'play') {
+        const inSlow = cine.t >= cine.slowA && cine.t <= cine.slowB;
+        cine.slowMix += ((inSlow ? 1 : 0) - cine.slowMix) * Math.min(1, ms / 300);
+        cine.t = Math.min(N - 1, cine.t + ms / 1000 / R.opt.dt * (1 - 0.8 * cine.slowMix));   // 1× easing down to 0.2× around the moment
+        if (!cine.card && cine.t >= cine.slowA - 8) { cine.card = true; showCard(); }
+        if (cine.t >= cine.end) cineGo(cine.k + 1);
+      }
+      if (cine) { S.cursor = Math.round(cine.t); frame(); }
+    }
+    if (cine) cine.raf = requestAnimationFrame(cineStep);
+  }
+  function cineStart(k) {
+    if (!COACH.moments.length) { flash('Nothing to coach in this run: no big seam losses, idle air or yaw-speed problems'); return; }
+    if (RV.playing) play(false);
+    if (cine) cancelAnimationFrame(cine.raf);
+    cine = { list: COACH.moments, k: 0, clock: 0, last: performance.now(), paused: false, slowMix: 0 };
+    RV.cine = cine; host.classList.add('cine'); $('#rv-coach').textContent = '✕ Exit coach';
+    cineGo(k || 0);
+    cine.raf = requestAnimationFrame(cineStep);
+    host.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+  function cineStop() {
+    if (!cine) return;
+    cancelAnimationFrame(cine.raf); cine = null; RV.cine = null; camPos = null;
+    host.classList.remove('cine'); ['#cine-title', '#cine-card', '#cine-out'].forEach(s => $(s).classList.remove('on')); $('#cine-meter').innerHTML = ''; $('#cine-ctl').innerHTML = '';
+    $('#rv-coach').textContent = '🎬 Coach this run'; sug.visible = false; frame();
+  }
+  host.addEventListener('click', e => {
+    if (!cine) return;
+    const g = e.target.closest('[data-cgo]'), act = e.target.closest('[data-cact]');
+    if (g) { cine.paused = false; cine.phase = 'title'; cineGo(+g.dataset.cgo); }
+    else if (act) { const a = act.dataset.cact; if (a === 'exit') cineStop(); else if (a === 'pause') { cine.paused = !cine.paused; cineCtl(); } else if (a === 'next') cineGo(cine.k + 1); else if (a === 'prev') cineGo(cine.k - 1); }
+  });
+  RV.cineStart = cineStart;
+  RV.cineKey = key => { if (!cine) return false; if (key === 'Escape') cineStop(); else if (key === ' ') { cine.paused = !cine.paused; cineCtl(); } else if (key === 'ArrowRight') cineGo(cine.k + 1); else if (key === 'ArrowLeft') cineGo(cine.k - 1); else return false; return true; };
+  $('#rv-coach').onclick = () => cine ? cineStop() : cineStart(0);
+  document.querySelectorAll('[data-cine]').forEach(tr => tr.onclick = () => cineStart(+tr.dataset.cine));
   let dr = null; const cvs = renderer.domElement; cvs.style.touchAction = 'none';
   cvs.onpointerdown = e => { dr = { x: e.clientX, y: e.clientY }; cvs.setPointerCapture(e.pointerId); };
   cvs.onpointermove = e => { if (!dr) return; RV.orbit.yaw += (e.clientX - dr.x) * .008; RV.orbit.pitch = Math.max(-1.4, Math.min(1.5, RV.orbit.pitch + (e.clientY - dr.y) * .008)); dr = { x: e.clientX, y: e.clientY }; if (RV.cam !== 'orbit' && RV.cam !== 'top') { RV.cam = 'orbit'; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x.dataset.cam === 'orbit')); } frame(); };
@@ -1310,6 +1633,7 @@ function initReplay() {
 }
 addEventListener('keydown', e => {
   if (S.mode !== 'replay' || !RV || /INPUT|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
+  if (RV.cine && RV.cineKey && RV.cineKey(e.key)) { e.preventDefault(); return; }
   if (e.key === ' ') { e.preventDefault(); $('#rv-play').click(); }
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); RV.seek(Math.max(0, Math.min(S.A.rec.n - 1, S.cursor + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 66 : 1)))); }
 });
@@ -1468,6 +1792,22 @@ function playerIdLine(pid) {
   const st = /^STEAM_/.test(pid) ? pid : null, kp = st ? PLAYER_BY_STEAM.get(st) : /^id:\d+$/.test(pid) ? PLAYER_BY_ID.get(+pid.slice(3)) : null, s64 = steam64(st);
   return [st ? esc(st) : '', kp ? 'KSF ID ' + kp.id : '', st ? `<a href="https://ksf.surf/players/${enc(st)}" target="_blank" rel="noopener">ksf.surf profile ↗</a>` : '', s64 ? `<a href="https://steamcommunity.com/profiles/${s64}" target="_blank" rel="noopener">Steam ↗</a>` : ''].filter(Boolean).join(' · ') || 'Uploaded logs';
 }
+// profile map table: columns sort within each tier; tiers can be collapsed or hidden (remembered in this browser)
+const PF_COLS = [
+  ['map', 'Map', x => x.mn, 1], ['best', 'Best %', x => logFlag(x.best) ? -1 : x.lp.time.p, -1], ['time', 'Fastest', x => x.best.time, 1],
+  ['rank', 'Rank', x => logFlag(x.best) ? 1e12 : (x.lp.time.rank || x.lp.time.est || 1e9), 1], ['logs', 'Logs', x => x.n, -1],
+  ['skill', 'Skill', x => x.sk, -1], ['sync', 'Sync', x => x.best.s && x.best.s.sync, -1]];
+const PF_TIERS = (() => { try { return JSON.parse(localStorage.getItem('ksflogs.pfTiers') || '{}'); } catch (e) { return {}; } })(); // tier -> 'collapsed' | 'hidden'
+const savePfTiers = () => { try { localStorage.setItem('ksflogs.pfTiers', JSON.stringify(PF_TIERS)); } catch (e) { /* ignore */ } };
+function pfSort(rows) {
+  const c = PF_COLS.find(c => c[0] === S.pf.sort) || PF_COLS[0], dir = S.pf.dir || c[3];
+  return rows.slice().sort((x, y) => {
+    const a = c[2](x), b = c[2](y);
+    if (typeof a === 'string') return dir * a.localeCompare(b);
+    const fa = isFinite(a), fb = isFinite(b); if (fa !== fb) return fa ? -1 : 1;   // missing values last either way
+    return fa ? dir * (a - b) || x.mn.localeCompare(y.mn) : x.mn.localeCompare(y.mn);
+  });
+}
 PAGES.player = pg => {
   let P = idx().players.get(pg.pid);
   if (!P) {
@@ -1495,8 +1835,21 @@ PAGES.player = pg => {
   const logCard = x => { const r = x.best || x, lp = logParse(r); return `<div class="lcard">${mapThumb(MAPS.get(r.map), 44)}<div class="lc-b"><div>${mapLink(r.map)}</div><div class="lc-s">${tfmt(r.time)} · ${lp.time.rank ? 'rank #' + lp.time.rank : isFinite(lp.time.est) && !lp.time.upper ? 'rank ≈#' + lp.time.est.toLocaleString() : agoShort(recDate(r.file))}${flagIcon(r)}</div><div>${hasRec(r) ? openLink(r, 'tables', 'Report') + ' · ' + openLink(r, 'replay', '▶ Replay') : reportCell(r)}</div></div><div class="lc-p" style="color:${QCOL(lp.time.p)}"${tipAttr(lp.time.tip)}>${isFinite(lp.time.p) ? Math.floor(lp.time.p) : '—'}</div></div>`; };
   const top = clean.slice().sort((a, b) => (b.lp.time.p - a.lp.time.p) || (a.lp.time.rank || 1e9) - (b.lp.time.rank || 1e9)).slice(0, 6);
   const recent = P.runs.slice().sort((a, b) => recDate(b.file) - recDate(a.file)).slice(0, 6);
-  const tiers = [...new Set(rows.map(x => x.map.tier))];
-  const body = tiers.map(t => { const tr = rows.filter(x => x.map.tier === t), trc = tr.filter(x => !logFlag(x.best) && !x.best.unv); return `<tr class="tierhdr"><td colspan=8><span style="color:${tierCol(t)}">Tier ${t}</span> <span style="font-weight:normal;color:#aaa;margin-left:8px">best perf. avg</span> <span style="color:${QCOL(mean(trc.map(x => x.lp.time.p)))}">${isFinite(mean(trc.map(x => x.lp.time.p))) ? f1(mean(trc.map(x => x.lp.time.p))) : '—'}</span></td></tr>` + tr.map(x => `<tr${rowFlagCls(x.best)}><td><a href="#map/${enc(x.mn)}/${enc(P.pid)}" class="mlink">${mapThumb(x.map, 22)}${esc(x.mn)}</a> <span style="color:#777;font-size:10px">${x.map.linear ? 'linear' : 'staged'}</span>${flagIcon(x.best)}${x.best.unv ? ` <span style="color:#ffb100;font-size:10px"${tipAttr('Uploaded by a player, not yet verified against KSF’s replays. Unverified logs don’t count in rankings.')}>unverified</span>` : ''}</td><td class="r">${logFlag(x.best) ? '<span style="color:#666">—</span>' : parseCell(x.lp.time.p, x.lp.time.tip, x.lp.time.n)}</td><td class="r num">${tfmt(x.best.time)}</td><td class="r">${rankCell(x.best)}</td><td class="r num">${x.n}</td><td class="r">${parseCell(x.sk, skillTip(x.skObj))}</td><td class="r">${metricCell(x.best, 'sync')}</td><td>${reportCell(x.best)}</td></tr>`).join(''); }).join('');
+  const tiers = [...new Set(rows.map(x => x.map.tier))], hiddenTiers = tiers.filter(t => PF_TIERS[t] === 'hidden');
+  const body = tiers.filter(t => PF_TIERS[t] !== 'hidden').map(t => { const tr = pfSort(rows.filter(x => x.map.tier === t)), trc = tr.filter(x => !logFlag(x.best) && !x.best.unv), col = PF_TIERS[t] === 'collapsed';
+    return `<tr class="tierhdr"><td colspan=8><span class="tgl" data-tier="${t}" title="${col ? 'Expand' : 'Collapse'} tier ${t}">${col ? '▸' : '▾'}</span> <span style="color:${tierCol(t)}">Tier ${t}</span> <span style="font-weight:normal;color:#aaa;margin-left:8px">${tr.length} map${tr.length === 1 ? '' : 's'} · best perf. avg</span> <span style="color:${QCOL(mean(trc.map(x => x.lp.time.p)))}">${isFinite(mean(trc.map(x => x.lp.time.p))) ? f1(mean(trc.map(x => x.lp.time.p))) : '—'}</span><span class="thide" data-hide="${t}" title="Hide tier ${t}">hide</span></td></tr>` + (col ? '' : tr.map(x => `<tr${rowFlagCls(x.best)}><td><a href="#map/${enc(x.mn)}/${enc(P.pid)}" class="mlink">${mapThumb(x.map, 22)}${esc(x.mn)}</a> <span style="color:#777;font-size:10px">${x.map.linear ? 'linear' : 'staged'}</span>${flagIcon(x.best)}${x.best.unv ? ` <span style="color:#ffb100;font-size:10px"${tipAttr('Uploaded by a player, not yet verified against KSF’s replays. Unverified logs don’t count in rankings.')}>unverified</span>` : ''}</td><td class="r">${logFlag(x.best) ? '<span style="color:#666">—</span>' : parseCell(x.lp.time.p, x.lp.time.tip, x.lp.time.n)}</td><td class="r num">${tfmt(x.best.time)}</td><td class="r">${rankCell(x.best)}</td><td class="r num">${x.n}</td><td class="r">${parseCell(x.sk, skillTip(x.skObj))}</td><td class="r">${metricCell(x.best, 'sync')}</td><td>${reportCell(x.best)}</td></tr>`).join('')); }).join('');
+  const sortTh = (k, l, r) => `<th class="${r ? 'r ' : ''}sortable${S.pf.sort === k ? ' on' : ''}" data-psort="${k}" title="Sort by ${l} within each tier">${l}${S.pf.sort === k ? (S.pf.dir === 1 ? ' ▲' : ' ▼') : ''}</th>`;
+  const pfMount = mount('m-pf', el => {
+    const tbl = el.nextElementSibling; if (!tbl) return;
+    tbl.addEventListener('click', e => {
+      const th = e.target.closest('[data-psort]'), tg = e.target.closest('[data-tier]'), hd = e.target.closest('[data-hide]'), sh = e.target.closest('[data-show]');
+      if (th) { const c = PF_COLS.find(c => c[0] === th.dataset.psort); S.pf.dir = S.pf.sort === c[0] ? -S.pf.dir : c[3]; S.pf.sort = c[0]; renderAll(); }
+      else if (tg) { const t = tg.dataset.tier; PF_TIERS[t] = PF_TIERS[t] === 'collapsed' ? undefined : 'collapsed'; if (!PF_TIERS[t]) delete PF_TIERS[t]; savePfTiers(); renderAll(); }
+      else if (hd) { PF_TIERS[hd.dataset.hide] = 'hidden'; savePfTiers(); renderAll(); }
+      else if (sh) { if (sh.dataset.show === 'all') Object.keys(PF_TIERS).forEach(k => delete PF_TIERS[k]); else delete PF_TIERS[sh.dataset.show]; savePfTiers(); renderAll(); }
+    });
+  });
+  const hiddenBar = hiddenTiers.length || Object.values(PF_TIERS).includes('collapsed') ? `<div class="hidbar">${hiddenTiers.length ? 'Hidden: ' + hiddenTiers.map(t => `<span class="chip" data-show="${t}" title="Show tier ${t} again">T${t} ×</span>`).join(' ') : ''}<span class="chip" data-show="all">Show all tiers</span></div>` : '';
   return `<div class="phead"><div class="pav" style="border-color:${QCOL(best)};color:${QCOL(best)}${isMe(P.pid) && ME.avatar ? ';padding:0;overflow:hidden' : ''}">${isMe(P.pid) && ME.avatar ? avatarHtml(64) : esc(((P.name.match(/[\p{L}\p{N}]/u) || ['?'])[0]).toUpperCase())}</div><div class="pid"><div class="big" style="color:${QCOL(best)}">${esc(P.name)}${isMe(P.pid) ? ' <span class="youtag" style="font-size:11px;vertical-align:middle">you</span>' : ''}</div><div class="sub">${playerIdLine(P.pid)}</div></div>
       <div class="ptiles">${tile('Linear maps', lin, 'linear')}${tile('Staged maps', stg, 'staged')}<div class="ptile"><div class="pt-h">World records</div><div class="pt-v" style="color:${wrs ? '#e5cc80' : '#555'}">${wrs}</div><div class="pt-s">${clean.length} maps · ${logs} logs</div></div></div></div>
     <div class="grid2" style="grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)">
@@ -1505,7 +1858,7 @@ PAGES.player = pg => {
     </div>
     <div class="grid2">${panel('Best logs', '', `<div class="lcards">${top.map(logCard).join('') || '<div style="color:#888">No clean logs yet.</div>'}</div>`)}${panel('Recent logs', '', `<div class="lcards">${recent.map(logCard).join('')}</div>`)}</div>` +
     panel(`<span style="margin-right:auto">Map parses</span>`, '', `<div class="frow" style="padding-top:0">${pills('pf', 'type', [['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']])}${pills('pf', 'tier', [[0, 'All tiers']].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => [t, 'T' + t])))}<span style="color:#888;margin-left:auto">${rowsClean.length} maps · best perf. avg <b style="color:${QCOL(mean(rowsClean.map(x => x.lp.time.p)))}">${isFinite(mean(rowsClean.map(x => x.lp.time.p))) ? f1(mean(rowsClean.map(x => x.lp.time.p))) : '—'}</b></span></div>
-      ${rows.length ? `<div class="scroll"><table><thead><tr><th>Map</th><th class="r">Best %</th><th class="r">Fastest</th><th class="r">Rank</th><th class="r">Logs</th><th class="r">Skill</th><th class="r">Sync</th><th>Log</th></tr></thead><tbody>${body}</tbody></table></div>` : '<div style="color:#888">No logs match these filters.</div>'}`);
+      ${rows.length ? `${pfMount}<div class="scroll pftab">${hiddenBar}<table><thead><tr>${sortTh('map', 'Map')}${sortTh('best', 'Best %', 1)}${sortTh('time', 'Fastest', 1)}${sortTh('rank', 'Rank', 1)}${sortTh('logs', 'Logs', 1)}${sortTh('skill', 'Skill', 1)}${sortTh('sync', 'Sync', 1)}<th>Log</th></tr></thead><tbody>${body}</tbody></table></div>` : '<div style="color:#888">No logs match these filters.</div>'}`);
 };
 // players ranked by points (sum of best time parses), cached per data set
 function rankedPlayers(type) {
