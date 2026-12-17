@@ -63,5 +63,7 @@ After that:
 - Large imports, such as the KSF replay dump, go faster from the command line and can resume after a stop:
   `KSF_API=<api address> KSF_ADMIN_TOKEN=<admin key> node tools/bulk-upload.js /path/to/recs`
 - With `api` empty in `site/config.js`, uploads stay in the uploader's browser (IndexedDB).
+- The API's routes are listed at the top of `worker/src/index.js`. `node tests/worker_test.mjs` runs its routes, auth
+  and limits against in-memory stand-ins for R2, D1 and the rate limiters (Node 22+, no Cloudflare account needed).
 
 Player names and Steam IDs come from `data/players.csv` and map IDs from `data/maps-by-id.csv`, built into `site/ids.js` by `node tools/build-ids.js`.
