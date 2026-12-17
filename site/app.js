@@ -1753,16 +1753,18 @@ function coachAnalyse(A) {
         let n = null; for (let k = s0 - 10; k <= s1 + 5 && !n; k++) if (T.kind[k] === K.RAMP) n = [T.nx[k], T.ny[k], T.nz[k]];
         const capX = Math.abs(F.vx[s0]) >= Math.abs(F.vy[s0]), nb = n ? (capX ? n[1] : n[0]) : 0, hl = n ? Math.hypot(n[0], n[1]) : 0;
         if (n && hl > 0.1 && Math.abs(nb) / hl >= 0.35) {
-          const vSide = Math.sqrt(2 * E), gain = Math.sqrt(mv * mv + vSide * vSide) - mv, axis = capX ? 'X' : 'Y', other = capX ? 'Y' : 'X';
+          // only part of it can really be turned sideways: calibrated on surf_the_gloaming, where the same waste on t doggy's
+          // run (≈650 u/s worth) is what .x turned into ≈100 u/s by using the incline
+          const vSide = Math.sqrt(2 * E), raw = Math.sqrt(mv * mv + vSide * vSide) - mv, gain = raw * 0.15, axis = capX ? 'X' : 'Y', other = capX ? 'Y' : 'X';
           // up the slope (level part), and the 45° line to ride back up on
           const up = [-n[0] / hl, -n[1] / hl], along = capX ? [Math.sign(F.vx[s0]), 0] : [0, Math.sign(F.vy[s0])];
           const d = [along[0] + (capX ? 0 : up[0]), along[1] + (capX ? up[1] : 0)], dl = Math.hypot(d[0], d[1]) || 1;
           const diag = Math.atan2(d[1] / dl, d[0] / dl) * 180 / Math.PI;
           if (gain >= 15) push({ kind: 'incline', i: Math.max(a0, s0 - 60), i2: s1, focus: s0, dv: gain, target: { diag, grid: 0 },
-            title: `Maxvel incline: ${f0(gain)} u/s thrown away by the cap`,
-            body: `For ${(len * dt).toFixed(2)} s you sat at the ${mv} cap on ${axis} with almost no ${other} speed while the ramp kept pushing into ${axis}; the cap deleted that push (about ${f0(vSide)} u/s of ${other} speed it could have been). The ramp slopes across ${other}, so it can feed ${other} instead.`,
+            title: `Maxvel incline: ≈${f0(gain)} u/s to take here`,
+            body: `For ${(len * dt).toFixed(2)} s you sat at the ${mv} cap on ${axis} with almost no ${other} speed while the ramp kept pushing into ${axis}, so the cap deleted that push (energy worth ${f0(raw)} u/s). The ramp slopes across ${other}, so riding it at an angle lets it feed ${other} instead; on surf_the_gloaming that turned the same kind of waste into ≈100 u/s, so ≈${f0(gain)} u/s here.`,
             tips: [`Drop lower on this ramp before the cap kicks in, then ride back up it at an angle (toward the pink arrow): the slope turns your height into ${other} speed, which isn’t capped, while ${axis} stays at ${mv}`,
-              `Done fully that’s up to ≈${f0(mv + gain)} u/s here instead of ${mv}. The usual rule “stay as high as possible at maxvel” throws this away`,
+              `That’s ≈${f0(mv + gain)} u/s here instead of ${mv}. The usual rule “stay as high as possible at maxvel” throws this away`,
               'It trades height for speed: check the next ramp is still reachable from lower down. This is the incline off-grid tech .x uses on surf_the_gloaming (13–15 s)'] });
         }
       }
