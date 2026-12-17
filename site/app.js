@@ -1327,18 +1327,29 @@ function coachAnalyse(A) {
       const delta = Math.min(psi, 6), sin2 = d => Math.sin(d * Math.PI / 180) ** 2;
       const save = psi > 0.5 && psi <= 50 ? x.dv * (1 - sin2(psi - delta) / sin2(psi)) : 0;
       const held = T.smE[i0] < 0 ? 'A' : T.smE[i0] > 0 ? 'D' : null, need = dir > 0 ? 'A' : 'D';
-      return Object.assign(x, { psi, dir, delta, save, held, need, at: (r1.a - first.a) * dt, seam: [ex, ey, ez] });
+      // how far the riding direction (along the face, level) turns across the seam: curved ramps turn it every face
+      const ride = r => { const a = Math.atan2(r.nx, -r.ny), b = a + Math.PI; return Math.cos(a) * vx + Math.sin(a) * vy >= Math.cos(b) * vx + Math.sin(b) * vy ? a : b; };
+      const dRide = wrapD((ride(r1) - ride(r0)) * 180 / Math.PI);
+      return Object.assign(x, { psi, dir, delta, save, held, need, dRide, at: (r1.a - first.a) * dt, seam: [ex, ey, ez] });
     });
-    const turnSum = seams.reduce((p, x) => p + x.turn, 0), sameWay = seams.filter(x => Math.abs(x.turn) > 0.5).every(x => Math.sign(x.turn) === Math.sign(turnSum));
-    const headOn = seams.filter(x => x.psi > 50 && x.dv >= 8), tappable = seams.filter(x => x.save >= 3);
+    const curve = seams.reduce((p, x) => p + x.dRide, 0), curving = seams.filter(x => Math.abs(x.dRide) >= 0.5), sameWay = curving.length && curving.every(x => Math.sign(x.dRide) === Math.sign(curve));
+    const headOn = seams.filter(x => x.psi > 50 && x.dv >= 8 && Math.abs(x.dRide) < 0.5), tappable = seams.filter(x => x.save >= 3 && Math.abs(x.dRide) < 0.5);
     const bends = seams.map(x => x.bend.toFixed(1) + '°').join(', ');
     const tips = []; let dv, tech, target;
-    if (seams.length >= 4 && sameWay && Math.abs(turnSum) > 1) {
-      const rate = Math.abs(turnSum) / dur, side = turnSum > 0 ? 'left' : 'right', key = turnSum > 0 ? 'A' : 'D';
-      tech = 'hold a yaw'; dv = dvSum * 0.6;
-      tips.push(`Hold +${side} at cl_yawspeed ${yawspd(rate)} for the whole ${dur.toFixed(1)} s ride: a steady turn follows all ${seams.length} bends without strafing each one`);
-      tips.push(`Keep ${key} held through it so the key and the turn agree`);
-      target = { yaw: rate, dir: Math.sign(turnSum) };
+    if (sameWay && curving.length >= 2 && Math.abs(curve) >= 1) {
+      // a curved ramp: every face turns the riding direction the same way, so turn with it at the ramp's own rate
+      const span = Math.max(dt, (curving[curving.length - 1].r1.a - curving[0].r0.b) * dt + 0.15), rate = Math.abs(curve) / span, side = curve > 0 ? 'left' : 'right', key = curve > 0 ? 'A' : 'D';
+      let done = 0; for (let i = curving[0].r0.b; i <= curving[curving.length - 1].r1.a; i++) done += T.dyaw[i] || 0;
+      tech = 'hold a yaw through the curve'; dv = curving.reduce((p, x) => p + x.dv, 0) * 0.6;
+      tips.push(`The ramp curves ${Math.abs(curve).toFixed(0)}° ${side} over ${span.toFixed(2)} s: hold +${side} at cl_yawspeed ${yawspd(rate)} from ${curving[0].at.toFixed(2)} s in, so your aim turns with the faces instead of running into each seam`);
+      tips.push(Math.abs(done) < Math.abs(curve) * 0.7 ? `You only turned ${Math.abs(done).toFixed(0)}° through it, so each new face clipped you` : `You turned about as much (${Math.abs(done).toFixed(0)}°) but not steadily: a held yaw spreads it evenly across the faces`);
+      tips.push(`Keep ${key} held while you turn so the key and the turn agree`);
+      target = { yaw: rate, dir: Math.sign(curve) };
+    } else if (curving.length === 1) {
+      const x = curving[0], side = x.dRide > 0 ? 'left' : 'right', rate = Math.abs(x.dRide) / (8 * dt);
+      tech = 'a yaw tap at the bend'; dv = x.dv * 0.6;
+      tips.push(`${x.at.toFixed(2)} s into the ramp the face turns ${Math.abs(x.dRide).toFixed(1)}° ${side}: tap +${side} at cl_yawspeed ${yawspd(rate)} for ~0.12 s as you reach it` + (x.held && x.held !== (x.dRide > 0 ? 'A' : 'D') ? `, with a 3–5 tick ${x.dRide > 0 ? 'A' : 'D'} tap (counter-strafe) so the key doesn't fight the turn` : ''));
+      target = { yaw: rate, dir: Math.sign(x.dRide) };
     } else if (tappable.length) {
       tech = tappable.length === 1 ? 'one yaw tap' : `${tappable.length} yaw taps`; dv = tappable.reduce((p, x) => p + x.save, 0);
       for (const x of tappable.slice(0, 4)) {
@@ -1351,11 +1362,11 @@ function coachAnalyse(A) {
       tech = 'line'; dv = headOn.reduce((p, x) => p + x.dv, 0) * 0.5;
       target = { ramp: headOn[0].r1 };
     } else continue;
-    for (const x of headOn.slice(0, 2)) tips.push(`${x.at.toFixed(2)} s in you cross a ${x.bend.toFixed(1)}° bend nearly head-on (${x.psi.toFixed(0)}° to the seam): a strafe can’t fix that, but boarding a little higher or lower lets you meet it more along the seam`);
+    for (const x of headOn.slice(0, 2)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
     const fx = tappable[0] || headOn[0] || seams[0];
     push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target,
       title: `Bumpy ramp (${seams.length} face change${seams.length === 1 ? '' : 's'}): ${tech}`,
-      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. ${tech === 'hold a yaw' ? 'The bends all turn the same way, so one steady yaw rides them all.' : tech === 'line' ? 'You meet the seams head-on, so it’s the line into the ramp that decides it.' : 'Turning slightly into each seam line just before it keeps most of that speed.'}`,
+      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. ${/curve|bend/.test(tech) ? 'The faces turn the riding direction, so your aim has to turn with them.' : tech === 'line' ? 'You meet the seams head-on, so it’s the line into the ramp that decides it.' : 'Turning slightly into each seam line just before it keeps most of that speed.'}`,
       tips });
   }
 
