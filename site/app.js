@@ -1368,7 +1368,8 @@ function coachAnalyse(A) {
     const turnKey = isCurve && curveSign ? (curveSign > 0 ? -400 : 400) : null;
     const bInto = searchKey(key), bTurn = turnKey !== null && turnKey !== key ? searchKey(turnKey) : null;
     let best = bInto, useKey = key, alt = null;
-    if (bTurn && (!best || bTurn.v >= best.v - 2)) {   // a tie goes to strafing into the turn, the usual curve technique alt = best ? { v: best.v, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
+    // a tie goes to strafing into the turn, the usual curve technique
+    if (bTurn && (!best || bTurn.v >= best.v - 2)) { alt = best ? { v: best.v, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
     else if (bTurn) alt = { v: bTurn.v, rate: bTurn.rate, key: turnKey };
     if (!best) return null;
     return { best, mine, key: useKey, into: key, alt, keyName: useKey > 0 ? 'D' : 'A', intoName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
