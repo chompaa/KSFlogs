@@ -3,8 +3,10 @@ main = "src/index.js"
 compatibility_date = "2026-11-01"
 
 [vars]
-# Sites allowed to upload. Downloads are open to everyone.
-ALLOWED_ORIGINS = "https://etuckerman.github.io,http://localhost:8765"
+# Sites allowed to upload and to receive Steam sign-in tokens. Downloads are open to everyone.
+# Keep local addresses out of production (a sign-in could be sent back to whatever listens on that port); for local
+# development put ALLOWED_ORIGINS=http://localhost:8765 (or similar) in worker/.dev.vars instead.
+ALLOWED_ORIGINS = "https://etuckerman.github.io"
 MAX_REC_BYTES = "16000000"
 # Uploads stop once stored replays reach this size (R2 free tier is 10 GB). Raise it only if you accept R2 charges.
 STORAGE_CAP_BYTES = "9500000000"
@@ -28,3 +30,10 @@ simple = { limit = 120, period = 60 }
 name = "RL_UP"
 namespace_id = "1002"
 simple = { limit = 30, period = 60 }
+
+# Optional: a separate, tighter budget for /api/mapzip (each one streams a 15–150 MB zip from ksf.surf). Without it the
+# worker charges each zip 6 units of RL_UP under its own key, i.e. 5 zips a minute per IP.
+# [[ratelimits]]
+# name = "RL_ZIP"
+# namespace_id = "1003"
+# simple = { limit = 4, period = 60 }
