@@ -1302,7 +1302,7 @@ function* coachSteps(A) {
   const geoM = S.mapGeo && A.map && S.mapGeo.name.toLowerCase() === A.map.name.toLowerCase() ? S.mapGeo : null;
   if (geoM) { const b = mapIndexBuild(geoM); while (!b.step(8)) yield; }
   const geo = geoM ? geoM._ix : null;
-  const faceMemo = new Map();
+  const faceMemo = new Map(), knownMemo = new Map();
   A._coachGeo = !!geo;
   const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, a0 = R.startI, a1 = R.endI, K = R.KIND, N = R.rec.n;
   const out = [];
@@ -1349,7 +1349,7 @@ function* coachSteps(A) {
   // (a generator: it yields every few dozen re-rides so the search runs in slices)
   function* rideSim(A0, B0, segs, isCurve, curveSign) {
     const g = R.opt.gravity || 800, hg = g * dt * 0.5, aa = R.opt.aa || 150, cap = R.opt.cap || 30, maxs = R.opt.maxspeed || 250;
-    const seamT = segs.slice(1).map(x => x.a);
+    const seamT = segs.slice(1).map(x => x.a), faceGeo = facesKnown(A0, B0);
     // which key pushes into the ramp: the one pointing against the face's level normal
     const y0 = F.yaw[A0] * Math.PI / 180, rx = Math.sin(y0), ry = -Math.cos(y0), n0 = segs[0];
     const intoRight = rx * -n0.nx + ry * -n0.ny > 0, key = intoRight ? 400 : -400;
@@ -1370,7 +1370,7 @@ function* coachSteps(A) {
           else if (sd > 24 && ++off > 4) return null;   // left the ramp: the real run was still on it
           // up/down the face from where you rode: the real face when the map is loaded, otherwise within 64 u
           const hl = Math.hypot(nx, ny) || 1, ux = -ny / hl, uy = nx / hl, wwx = -nz * uy, wwy = nz * ux, wwz = nx * uy - ny * ux;
-          if (geo ? ((k - A0) % 3 === 0 && !onRealFace([x - 16 * Math.sign(nx), y - 16 * Math.sign(ny), z], [nx, ny, nz])) : Math.abs((x - F.x[k]) * wwx + (y - F.y[k]) * wwy + (z - F.z[k]) * wwz) > 64) band++;
+          if (faceGeo ? ((k - A0) % 3 === 0 && !onRealFace([x - 16 * Math.sign(nx), y - 16 * Math.sign(ny), z], [nx, ny, nz])) : Math.abs((x - F.x[k]) * wwx + (y - F.y[k]) * wwy + (z - F.z[k]) * wwz) > 64) band++;
           if (band > 2) return null;
         }
         vz -= hg;
@@ -1678,6 +1678,16 @@ function* coachSteps(A) {
     });
     return ok;
   }
+  // Are the faces you really rode in the map model? An older model (before prop ramps were read), a prop over the
+  // budget or a stock model leaves them out; then the face checks fall back to the distance from your own line
+  // instead of rejecting every suggestion on that ramp.
+  function facesKnown(a, b) {
+    if (!geo) return false;
+    const mk = a + ':' + b; if (knownMemo.has(mk)) return knownMemo.get(mk);
+    let n = 0, ok = 0;
+    for (let k = a; k <= b; k += Math.max(1, (b - a) >> 3)) if (T.kind[k] === K.RAMP) { n++; if (onRealFace([F.x[k] - 16 * Math.sign(T.nx[k]), F.y[k] - 16 * Math.sign(T.ny[k]), F.z[k]], [T.nx[k], T.ny[k], T.nz[k]])) ok++; }
+    const r = n > 0 && ok >= n * 0.75; knownMemo.set(mk, r); return r;
+  }
   function nextBoard(f) {
     const end = T.kind[f] === K.RAMP ? (rideEnd(f) ?? f) : f;
     return R.ramps.find(r => r.a > end + 1 && r.a <= a1) || null;
@@ -1689,7 +1699,7 @@ function* coachSteps(A) {
     const pts = [[x, y, z]], face = [n], spd = [Math.hypot(vx, vy)];
     const nN = nb ? [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]] : null, Q = nb ? [F.x[nb.a], F.y[nb.a], F.z[nb.a]] : null;
     const stop = nb ? Math.min(a1, nb.a + 40) : Math.min(a1, f + 220);
-    let cross = null, maxDw = 0, offFace = false;
+    let cross = null, maxDw = 0, offFace = false; const faceGeo = n && facesKnown(f, rideEnd(f) ?? f);
     for (let k = f + 1; k <= stop; k++) {
       // the real ride decides which face you're on; once it leaves the ramp the simulated one flies too
       if (rode && T.kind[k] === K.RAMP && (!nb || k < nb.a)) { const nn = [T.nx[k], T.ny[k], T.nz[k]]; if (!n || nn[0] * n[0] + nn[1] * n[1] + nn[2] * n[2] < 0.9995) { n = nn; pd = n[0] * x + n[1] * y + n[2] * z; } off = 0; }
@@ -1705,7 +1715,7 @@ function* coachSteps(A) {
       pts.push([x, y, z]); face.push(n); spd.push(Math.hypot(vx, vy));
       // how far up/down the face the line has drifted from where you rode it (a face is only so tall)
       if (n && T.kind[k] === K.RAMP) {
-        if (geo) { if (!offFace && (k - f) % 3 === 0 && !onRealFace([x - 16 * Math.sign(n[0]), y - 16 * Math.sign(n[1]), z], n)) offFace = true; }
+        if (faceGeo) { if (!offFace && (k - f) % 3 === 0 && !onRealFace([x - 16 * Math.sign(n[0]), y - 16 * Math.sign(n[1]), z], n)) offFace = true; }
         else {
           const hl = Math.hypot(n[0], n[1]) || 1, ux = -n[1] / hl, uy = n[0] / hl, wx = -n[2] * uy, wy = n[2] * ux, wz = n[0] * uy - n[1] * ux;
           maxDw = Math.max(maxDw, Math.abs((x - F.x[k]) * wx + (y - F.y[k]) * wy + (z - F.z[k]) * wz));
@@ -1761,9 +1771,10 @@ function* coachSteps(A) {
       spd.push(T.spd[q] + spdAt(k));
     }
     // the part on the ramp stays on the face you rode: the real face when the map is loaded, else within ~64 u of your line
+    const faceGeo = onRamp && facesKnown(f, f + exitK);
     for (let k = 0; k <= exitK && onRamp; k += 2) {
       const nn = face[k]; if (!nn) continue;
-      if (geo) { if (!onRealFace([pts[k][0] - 16 * Math.sign(nn[0]), pts[k][1] - 16 * Math.sign(nn[1]), pts[k][2]], nn)) return { ok: false, why: 'off face' }; }
+      if (faceGeo) { if (!onRealFace([pts[k][0] - 16 * Math.sign(nn[0]), pts[k][1] - 16 * Math.sign(nn[1]), pts[k][2]], nn)) return { ok: false, why: 'off face' }; }
       else {
         const hl = Math.hypot(nn[0], nn[1]) || 1, ux = -nn[1] / hl, uy = nn[0] / hl, wx = -nn[2] * uy, wy = nn[2] * ux, wz = nn[0] * uy - nn[1] * ux, q = f + k;
         if (Math.abs((pts[k][0] - F.x[q]) * wx + (pts[k][1] - F.y[q]) * wy + (pts[k][2] - F.z[q]) * wz) > 64) return { ok: false, why: 'drift' };
