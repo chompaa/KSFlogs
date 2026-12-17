@@ -54,7 +54,17 @@ let LOCAL = []; try { LOCAL = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'
 // ---------- log integrity: red = physically impossible (suspected cheat), yellow = bad or outdated.
 // Flagged logs stay visible but are left out of parse pools, rank numbers and leaderboards.
 const FLAG_CACHE = new WeakMap();
+// flags set by moderators (from /api/flags) override the automatic checks: 'red' cheated / banned tech, 'yellow' outdated,
+// 'ok' reviewed clean
+let MANUAL_FLAGS = {};
+const isMod = () => !!(typeof adminToken === 'function' && adminToken()) || !!(ME && ME.mod);
 function logFlag(r) {
+  const mf = r && r.file && MANUAL_FLAGS[r.file];
+  if (mf) {
+    if (mf.l === 'ok') return null;
+    return { level: mf.l, manual: true, title: mf.l === 'red' ? 'Flagged by a moderator: cheated / banned tech' : 'Flagged by a moderator: outdated',
+      why: [mf.why || (mf.l === 'red' ? 'uses a banned technique' : 'run on an older version of the map')] };
+  }
   const s = r && r.s; if (!s) return null;
   let f = FLAG_CACHE.get(s); if (f !== undefined) return f;
   const map = MAPS.get(r.map), why = [];
@@ -75,8 +85,8 @@ function logFlag(r) {
   }
   FLAG_CACHE.set(s, f); return f;
 }
-const flagTip = f => `<div class="tt-h" style="color:${f.level === 'red' ? '#ff5a5a' : '#ffcc33'}">${f.level === 'red' ? '⚑ ' : ''}${f.title}</div>${f.why.map(w => '• ' + esc(w)).join('<br>')}<div class="tt-n">${f.level === 'red' ? 'Flagged automatically from the replay’s physics. It may be a false positive, but it doesn’t count towards parses or rankings.' : 'Doesn’t count towards parses or rankings.'}</div>`;
-const flagIcon = r => { const f = logFlag(r); return f ? ` <span class="flag ${f.level}"${tipAttr(flagTip(f))}>${f.level === 'red' ? '⚑' : '!'}</span>` : ''; };
+const flagTip = f => `<div class="tt-h" style="color:${f.level === 'red' ? '#ff5a5a' : '#ffcc33'}">${f.level === 'red' ? '⚑ ' : ''}${f.title}</div>${f.why.map(w => '• ' + esc(w)).join('<br>')}<div class="tt-n">${f.manual ? 'Flagged by a moderator after review. It doesn’t count towards parses, rankings or coaching comparisons.' : f.level === 'red' ? 'Flagged automatically from the replay’s physics. It may be a false positive, but it doesn’t count towards parses or rankings.' : 'Doesn’t count towards parses or rankings.'}</div>`;
+const flagIcon = r => { const f = logFlag(r); return (f ? ` <span class="flag ${f.level}"${tipAttr(flagTip(f))}>${f.level === 'red' ? '⚑' : '!'}</span>` : '') + (r && r.file && isMod() ? ` <span class="flagctl${MANUAL_FLAGS[r.file] ? ' set' : ''}" data-flagfile="${esc(r.file)}" role="button" tabindex="0" title="Moderator: flag this log" aria-label="Flag this log">⚐</span>` : ''); };
 const rowFlagCls = r => { const f = logFlag(r); return f ? ' class="fl-' + f.level + '"' : ''; };
 
 // ---------- log sources: bundled record runs, the hosted API, and this browser's own uploads
@@ -117,9 +127,35 @@ function mapsArrived() {
   document.querySelectorAll('[data-getmap]').forEach(el => { const n = el.dataset.getmap; if (!map3d(n)) return; if (!map3dOld(n)) { if (el.classList.contains('getrec')) el.outerHTML = '<span style="color:#2bdd66" title="Replays of this map show the real map">3D map ✓</span>'; } else el.outerHTML = mapGetBtn(n, el.classList.contains('getrec') ? 'getrec' : 'btn'); });
   if (RV && RV.mapReady) RV.mapReady();
 }
+async function loadFlags() {
+  try { const r = await fetch(`${API}/api/flags`); if (r.ok) MANUAL_FLAGS = (await r.json()).flags || {}; } catch (e) { /* no flags: the automatic checks still apply */ }
+}
+async function setFlag(file, level, why) {
+  const tok = adminToken() || (ME && ME.tok);
+  try {
+    const r = await fetch(`${API}/api/flags/${encodeURIComponent(file)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ level, why }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+    if (j.flag) MANUAL_FLAGS[file] = j.flag; else delete MANUAL_FLAGS[file];
+    dataChanged(); renderAll();
+    flash(level === 'red' ? 'Flagged as cheated: left out of parses, rankings and coaching' : level === 'yellow' ? 'Flagged as outdated: left out of parses, rankings and coaching' : level === 'ok' ? 'Marked as reviewed clean' : 'Manual flag removed');
+  } catch (e) { flash('Couldn’t flag the log: ' + e.message, true); }
+}
+function flagMenu(anchor, file) {
+  const cur = MANUAL_FLAGS[file], ask = (level, def) => { const why = prompt('Reason (optional, shown in the flag tooltip):', def); if (why !== null) setFlag(file, level, why.trim()); };
+  openMenu(anchor, [
+    { label: '<span style="color:#ff4d4d">⚑</span> Cheated / banned tech', on: cur && cur.l === 'red', act: () => ask('red', cur && cur.l === 'red' ? cur.why : 'banned technique') },
+    { label: '<span style="color:#ffb100">!</span> Outdated (old map version)', on: cur && cur.l === 'yellow', act: () => ask('yellow', cur && cur.l === 'yellow' ? cur.why : 'run on an older version of the map') },
+    { label: '<span style="color:#2bdd66">✓</span> Reviewed clean (clear the automatic flag)', on: cur && cur.l === 'ok', act: () => setFlag(file, 'ok', '') },
+    ...(cur ? [{ label: 'Remove my flag', act: () => setFlag(file, null, '') }] : []),
+  ]);
+}
+document.addEventListener('click', e => { const g = e.target.closest('[data-flagfile]'); if (g) { e.preventDefault(); e.stopPropagation(); flagMenu(g, g.dataset.flagfile); } }, true);
+document.addEventListener('keydown', e => { const g = e.target.closest && e.target.closest('[data-flagfile]'); if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); flagMenu(g, g.dataset.flagfile); } });
 async function loadHosted() {
   if (!API) return;
   loadMaps3D();
+  await loadFlags();
   let after = 0;
   try {
     for (;;) {
@@ -701,7 +737,8 @@ function renderTitle() {
   const fi = A.rec.fileInfo;
   $('#rtitle').innerHTML = `Report: <b>${esc(A.map ? A.map.name : 'Unknown map')}</b> — ${runPlayerLink(A)} · ${esc(A.name)}${fi ? ' · recorded ' + esc(fi.date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })) : ''} · ${A.rec.n.toLocaleString()} ticks` +
     (canShare(A) ? ` · <span class="dd" id="shareLnk" style="color:#3db0ff">Copy report link</span>` : '') +
-    (S.runs.length > 1 ? ` · <span class="dd" id="runPick" style="color:#3db0ff">Switch log</span>` : '');
+    (S.runs.length > 1 ? ` · <span class="dd" id="runPick" style="color:#3db0ff">Switch log</span>` : '') +
+    (isMod() ? ` · <span class="dd" data-flagfile="${esc(A.name)}" style="color:#e5cc80">⚐ ${MANUAL_FLAGS[A.name] ? { red: 'Flagged: cheated', yellow: 'Flagged: outdated', ok: 'Reviewed clean' }[MANUAL_FLAGS[A.name].l] + ' (change)' : 'Flag this log'}</span>` : '');
   const sl = $('#shareLnk'); if (sl) sl.onclick = async () => { const l = shareLink(A); try { await navigator.clipboard.writeText(l); flash('Report link copied'); } catch (e) { flash(l); } };
   const rp = $('#runPick'); if (rp) rp.onclick = e => openMenu(e.currentTarget, S.runs.map(r => ({ label: `${esc(r.meta.player)} · ${esc(r.map ? r.map.name : '?')} · ${tfmt(r.sum.ticks * .015)}`, on: r === S.A, act: () => { S.A = r; S.seg = 0; S.range = null; S.cursor = r.R.startI; renderAll(); } })));
 }
@@ -3086,7 +3123,7 @@ function acceptSignIn(tok) {
 function signOut() { ME = null; try { localStorage.removeItem(ACCT_KEY); } catch (e) { /* ignore */ } renderAcct(); renderAll(); flash('Signed out'); }
 async function checkSession() {
   if (!ME || !API) return;
-  try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + ME.tok } }); if (r.status === 401) { ME = null; try { localStorage.removeItem(ACCT_KEY); } catch (e) { /* ignore */ } renderAcct(); renderAll(); flash('Your Steam sign-in expired. Sign in again to upload logs.', true); } }
+  try { const r = await fetch(API + '/api/me', { headers: { Authorization: 'Bearer ' + ME.tok } }); if (r.ok) { const j = await r.json().catch(() => ({})); if (!!j.mod !== !!ME.mod) { ME.mod = !!j.mod; if (ME.mod) renderAll(); } } if (r.status === 401) { ME = null; try { localStorage.removeItem(ACCT_KEY); } catch (e) { /* ignore */ } renderAcct(); renderAll(); flash('Your Steam sign-in expired. Sign in again to upload logs.', true); } }
   catch (e) { /* offline: keep the session */ }
 }
 const STEAM_ICON = '<svg width="16" height="16" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#fff"/><circle cx="20.5" cy="11.5" r="4.2" fill="none" stroke="#171a21" stroke-width="2"/><circle cx="20.5" cy="11.5" r="1.8" fill="#171a21"/><circle cx="11" cy="21" r="3.2" fill="none" stroke="#171a21" stroke-width="2"/><path d="M2 17l8 3.4M13.5 19.5l5-5.5" stroke="#171a21" stroke-width="2.2"/></svg>';

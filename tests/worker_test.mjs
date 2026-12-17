@@ -341,5 +341,24 @@ await t('server errors are generic and never leak the admin key', async () => {
   assert.ok(errors.length >= 1); assert.ok(errors.every(e => !e.includes(ADMIN)));
 });
 
+await t('manual flags: only moderators can set them, anyone can read them', async () => {
+  const F = 'replay_css_300_0_400_1700000111.rec';
+  let r = await call('PUT', '/api/flags/' + F, { body: JSON.stringify({ level: 'red', why: 'banned tech' }) }); assert.equal(r.status, 403);
+  r = await call('PUT', '/api/flags/' + F, { body: JSON.stringify({ level: 'red' }), headers: { Authorization: 'Bearer ' + userTok } }); assert.equal(r.status, 403);   // signed in but not a moderator
+  r = await call('PUT', '/api/flags/' + F, { body: JSON.stringify({ level: 'purple' }), headers: admin }); assert.equal(r.status, 400);
+  r = await call('PUT', '/api/flags/' + F, { body: JSON.stringify({ level: 'red', why: 'banned tech' }), headers: admin }); assert.equal(r.status, 200);
+  r = await call('GET', '/api/flags'); assert.equal(r.data.flags[F].l, 'red'); assert.equal(r.data.flags[F].why, 'banned tech');
+  // a Steam session listed in MODERATORS can flag too
+  const me = await call('GET', '/api/me', { headers: { Authorization: 'Bearer ' + userTok } });
+  env.MODERATORS = String(me.data.sid);
+  r = await call('GET', '/api/me', { headers: { Authorization: 'Bearer ' + userTok } }); assert.equal(r.data.mod, true);
+  r = await call('PUT', '/api/flags/' + F, { body: JSON.stringify({ level: 'yellow', why: 'old map version' }), headers: { Authorization: 'Bearer ' + userTok } }); assert.equal(r.status, 200);
+  r = await call('GET', '/api/flags'); assert.equal(r.data.flags[F].l, 'yellow'); assert.equal(r.data.flags[F].by, String(me.data.sid));
+  r = await call('PUT', '/api/flags/' + F, { body: JSON.stringify({ level: null }), headers: admin }); assert.equal(r.data.status, 'cleared');
+  r = await call('GET', '/api/flags'); assert.equal(r.data.flags[F], undefined);
+  r = await call('PUT', '/api/flags/not_a_rec', { body: JSON.stringify({ level: 'red' }), headers: admin }); assert.equal(r.status, 400);
+  delete env.MODERATORS;
+});
+
 console.error = origError;
 console.log(`\n${passed} tests passed`);

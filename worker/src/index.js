@@ -3,6 +3,8 @@
 //                           Authorization: Bearer <ADMIN_TOKEN> stores the log verified; Bearer <Steam session token>
 //                           stores it unverified, up to UPLOADS_PER_DAY per Steam account. Signed-out uploads are refused.
 // Every caller except the admin is rate limited per IP (RL binding: GETs, RL_UP binding: uploads).
+//   GET  /api/flags                manual moderator flags {flags:{file:{l,why,by,at}}}
+//   PUT  /api/flags/<file>         JSON {level:'red'|'yellow'|'ok'|null, why}; admin key or a Steam session listed in MODERATORS
 //   PUT  /api/logs/<file>/meta   JSON {map,time,ticks,summary}; admin only. Replaces a stored log's summary
 //                           (used to re-analyse logs after the analysis engine changes).
 //   GET  /api/logs          every log (summaries, no bytes), served from a snapshot in R2 so a page visit costs
@@ -372,7 +374,8 @@ async function steamCallback(req, env, url) {
 }
 async function me(req, env) {
   const p = await userFrom(req, env);
-  return p ? json(req, env, { sid: p.sid, name: p.name, avatar: p.avatar, exp: p.exp }, 200, { 'Cache-Control': 'private, no-store' }) : json(req, env, { error: 'Not signed in' }, 401);
+  const mods = String(env.MODERATORS || '').split(',').map(s => s.trim());
+  return p ? json(req, env, { sid: p.sid, name: p.name, avatar: p.avatar, exp: p.exp, mod: mods.includes(String(p.sid)) }, 200, { 'Cache-Control': 'private, no-store' }) : json(req, env, { error: 'Not signed in' }, 401);
 }
 
 // ---------------------------------------------------------------- replays straight from ksf.surf
@@ -489,6 +492,39 @@ async function mapPut(req, env, map) {
 }
 
 const seg = s => { try { return decodeURIComponent(s); } catch (e) { throw new HttpError(400, 'Bad path'); } };
+// ---------------------------------------------------------------- manual flags (moderators)
+// One small R2 object, index/flags.json: { "<file>": { l: 'red'|'yellow'|'ok', why, by, at } }. 'red' = cheated / banned tech,
+// 'yellow' = outdated, 'ok' = reviewed clean (overrides an automatic flag). No D1 reads or writes at all.
+const FLAGS = 'index/flags.json', FLAG_LEVELS = new Set(['red', 'yellow', 'ok']), FLAGS_MEMO_MS = 30_000;
+let flagsMemo = null;
+// moderators: the admin key, or a Steam session whose SteamID64 is listed in the MODERATORS variable (comma separated)
+async function moderator(req, env) {
+  if (isAdmin(req, env)) return 'admin';
+  const u = await userFrom(req, env);
+  const mods = String(env.MODERATORS || '').split(',').map(s => s.trim()).filter(Boolean);
+  return u && mods.includes(String(u.sid)) ? u.sid : null;
+}
+async function flagsList(req, env) {
+  if (!flagsMemo || Date.now() - flagsMemo.at > FLAGS_MEMO_MS) { const o = await env.RECS.get(FLAGS); flagsMemo = { at: Date.now(), body: JSON.stringify({ flags: o ? await o.json() : {} }) }; }
+  return new Response(flagsMemo.body, { headers: cors(req, env, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=30' }) });
+}
+async function flagSet(req, env, file) {
+  if (!NAME.test(file)) return json(req, env, { error: 'Bad filename' }, 400);
+  const by = await moderator(req, env);
+  if (!by) return json(req, env, { error: 'Only moderators can flag logs' }, 403);
+  const body = await readJson(req, 4000);
+  const level = body && body.level == null ? null : String(body && body.level || '');
+  if (level !== null && !FLAG_LEVELS.has(level)) return json(req, env, { error: 'level must be red, yellow, ok or null' }, 400);
+  const why = String(body && body.why || '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 300);
+  // compare-and-swap on the ETag so two moderators flagging at once don't drop each other's flags
+  for (let i = 0; i < 6; i++) {
+    const o = await env.RECS.get(FLAGS), all = o ? await o.json() : {};
+    if (level === null) delete all[file]; else all[file] = { l: level, why, by: String(by), at: Math.floor(Date.now() / 1000) };
+    const done = await env.RECS.put(FLAGS, JSON.stringify(all), { httpMetadata: { contentType: 'application/json' }, ...(o ? { onlyIf: { etagMatches: o.etag } } : {}) });
+    if (done) { flagsMemo = null; return json(req, env, { status: level === null ? 'cleared' : 'flagged', flag: all[file] || null }); }
+  }
+  return json(req, env, { error: 'Busy, try again' }, 503);
+}
 async function route(req, env, url) {
   const p = url.pathname, GET = req.method === 'GET', POST = req.method === 'POST';
   let m;
@@ -500,6 +536,8 @@ async function route(req, env, url) {
   if ((m = /^\/api\/ksf\/([^/]+)$/.exec(p)) && GET) return await ksfRelay(req, env, seg(m[1]));
   if ((m = /^\/api\/import\/([^/]+)$/.exec(p)) && POST) return await importKsf(req, env, seg(m[1]));
   if (p === '/api/maps' && GET) return await mapsList(req, env);
+  if (p === '/api/flags' && GET) return await flagsList(req, env);
+  if ((m = /^\/api\/flags\/([^/]+)$/.exec(p)) && req.method === 'PUT') return await flagSet(req, env, seg(m[1]));
   if ((m = /^\/api\/mapzip\/([^/]+)$/.exec(p)) && GET) return await mapZip(req, env, seg(m[1]));
   if ((m = /^\/api\/map\/([^/]+)$/.exec(p)) && GET) return await mapGet(req, env, seg(m[1]));
   if ((m = /^\/api\/map\/([^/]+)$/.exec(p)) && POST) return await mapPut(req, env, seg(m[1]));
