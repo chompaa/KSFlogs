@@ -2023,12 +2023,18 @@ function bindGhostBar() {
 let RVT = null;
 function initReplay() {
   const A = S.A, R = A.R, F = R.rec.frames, T = R.T, N = R.rec.n, host = $('#rv');
-  if (!window.THREE) { $('#rv-msg').textContent = 'The 3D library could not load; the timeline still works.'; return; }
+  // without 3D (library blocked, no WebGL) the coach list and the timeline still work
+  const no3D = msg => {
+    $('#rv-msg').textContent = msg;
+    coachAnalyseAsync(A).then(C => { const box = S.A === A && $('#coachbox'); if (box) box.innerHTML = coachPanel(C).replace(/ · click one to watch it/, ''); }).catch(e => console.warn('coach', e));
+  };
+  if (!window.THREE) return no3D('The 3D library could not load; the coach and the timeline still work.');
   const THREE = window.THREE;
-  const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+  let renderer; try { renderer = new THREE.WebGLRenderer({ antialias: true }); } catch (e) { return no3D('WebGL isn’t available in this browser, so there is no 3D view; the coach and the timeline still work.'); }
+  renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
   host.prepend(renderer.domElement);
   const scene = new THREE.Scene(); scene.background = new THREE.Color(0x05070d);
-  const cam = new THREE.PerspectiveCamera(90, 1, 2, 200000);
+  const cam = new THREE.PerspectiveCamera(90, 1, 4, 200000);   // near 4 (the eye is 64 u up the hull): twice the depth precision of 2 on big maps
   scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x202020, .85)); const dl = new THREE.DirectionalLight(0xffffff, .55); dl.position.set(.4, 1, .25); scene.add(dl);
   const V3 = (x, y, z) => new THREE.Vector3(x, z, -y); // Source (z-up) → three (y-up)
   // path coloured by speed
