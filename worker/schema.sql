@@ -14,5 +14,5 @@ CREATE TABLE IF NOT EXISTS logs (
   verified    INTEGER NOT NULL DEFAULT 0,-- 1 = uploaded with the admin key (e.g. the KSF dump)
   uploaded_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS logs_map ON logs(map);
-CREATE INDEX IF NOT EXISTS logs_player ON logs(player_id);
+-- no secondary indexes: every query goes by file (the primary key) or reads the whole table for the snapshot,
+-- and each index would add a row write per upload against D1's free 100k writes a day

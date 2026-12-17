@@ -110,9 +110,9 @@ async function upload(req, env, file) {
   await env.DB.batch([
     env.DB.prepare('INSERT INTO logs (file, map_id, zone, player_id, recorded_at, map, time, ticks, version, size, summary, verified, uploaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .bind(file, +m[1], +m[2], +m[3], +m[4], map, time, ticks, chk.version, u8.length, summary, admin ? 1 : 0, Date.now()),
-    env.DB.prepare("UPDATE kv SET v = v + ? WHERE k = 'bytes'").bind(u8.length),
-    env.DB.prepare("UPDATE kv SET v = v + 1 WHERE k = 'logs'"),
-    bumpVer(env)]);
+    // 2 row writes per upload (D1 free tier: 100k writes a day): the log row and the byte counter. The byte counter
+    // also marks the snapshot as stale, and the log count comes from the snapshot.
+    env.DB.prepare("UPDATE kv SET v = v + ? WHERE k = 'bytes'").bind(u8.length)]);
   return json(req, env, { status: 'stored', verified: !!admin }, 201);
 }
 
@@ -132,7 +132,7 @@ async function updateMeta(req, env, file) {
 async function rebuildSnapshot(env, ver) {
   const { results } = await env.DB.prepare('SELECT rowid AS id, file, map, time, verified, summary FROM logs ORDER BY rowid').all();
   const body = '{"logs":[' + results.map(r => JSON.stringify({ id: r.id, file: r.file, map: r.map, time: r.time, v: r.verified, s: null }).replace(/"s":null}$/, '"s":' + (r.summary || 'null') + '}')).join(',') + '],"next":null}';
-  await env.RECS.put(SNAP, body, { httpMetadata: { contentType: 'application/json' }, customMetadata: { ver: String(ver), built: String(Date.now()) } });
+  await env.RECS.put(SNAP, body, { httpMetadata: { contentType: 'application/json' }, customMetadata: { ver: String(ver), built: String(Date.now()), n: String(results.length) } });
   return body;
 }
 // Every log in one response. Pages past the first are empty, so older clients that page with ?after= still work.
@@ -143,7 +143,9 @@ async function list(req, env, url) {
   let body = null;
   if (age > CHECK_MS) {
     try {
-      const ver = await kvGet(env, 'ver');
+      await ensureKv(env);
+      const kv = (await env.DB.prepare("SELECT k, v FROM kv WHERE k IN ('ver', 'bytes')").all()).results || [];
+      const ver = kv.map(r => r.k + r.v).sort().join(':');   // changes on every upload (bytes) and every re-analysis (ver)
       if (!head || (String(ver) !== meta.ver && age > REBUILD_MS)) body = await rebuildSnapshot(env, ver);
     } catch (e) { if (!head) throw e; /* D1 unavailable: serve the last snapshot */ }
   }
@@ -237,7 +239,7 @@ export default {
     }
     try {
       if (p === '/api/health') return json(req, env, { ok: true });
-      if (p === '/api/usage') return json(req, env, { logs: await kvGet(env, 'logs'), bytes: await kvGet(env, 'bytes'), cap: +env.STORAGE_CAP_BYTES || 9.5e9 }, 200, { 'Cache-Control': 'public, max-age=60' });
+      if (p === '/api/usage') { const h = await env.RECS.head(SNAP); return json(req, env, { logs: h ? +h.customMetadata.n || null : null, bytes: await kvGet(env, 'bytes'), cap: +env.STORAGE_CAP_BYTES || 9.5e9 }, 200, { 'Cache-Control': 'public, max-age=60' }); }
       if (p === '/api/auth/steam') return steamLogin(req, env, url);
       if (p === '/api/auth/steam/callback') return await steamCallback(req, env, url);
       if (p === '/api/me') return await me(req, env);
