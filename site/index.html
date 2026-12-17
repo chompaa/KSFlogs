@@ -7,6 +7,7 @@
 <meta name="description" content="Warcraft Logs-style reports for KSF Counter-Strike: Source surf replays. Parses against the full leaderboard, stage splits, sync and strafe analysis, and a 3D replay viewer.">
 <meta name="theme-color" content="#0b1626">
 <meta name="color-scheme" content="dark">
+<link rel="preconnect" href="https://ksflogs-api.ksflogs.workers.dev" crossorigin><!-- the API in config.js: the log list is the first thing the page fetches -->
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2040%2040%22%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%3E%3Ccircle%20cx%3D%2220%22%20cy%3D%2220%22%20r%3D%2218%22%20fill%3D%22%231a1a1a%22%20stroke%3D%22%23cfcfcf%22%20stroke-width%3D%222%22/%3E%3Cpath%20d%3D%22M8%2028%20L19%2010%20L23%2010%20L13%2028Z%22%20fill%3D%22%23e8e8e8%22/%3E%3Cpath%20d%3D%22M17%2028%20L26%2014%20L30%2014%20L22%2028Z%22%20fill%3D%22%233db0ff%22/%3E%3C/svg%3E">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="KSFlogs">
@@ -315,8 +316,7 @@ svg{flex-shrink:0}
   <nav><a href="#about">About &amp; FAQ</a><a href="#privacy">Privacy</a><a href="#uploads">Upload logs</a><a href="#players">Rankings</a><a href="https://github.com/etuckerman/KSFlogs" target="_blank" rel="noopener">GitHub</a><a href="https://ksf.surf" target="_blank" rel="noopener">ksf.surf</a></nav>
   <div class="muted small">KSFlogs is a fan project and is not affiliated with KSF, Valve Corporation or Warcraft Logs. Steam and the Steam logo are trademarks of Valve Corporation. Leaderboard data from ksf.surf.</div>
 </div></footer>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<!-- three.js and JSZip are loaded by app.js when the replay viewer or a .zip upload first needs them -->
 <script src="engine.js"></script>
 <script src="maps.js"></script>
 <script src="refdata_raw.js"></script>

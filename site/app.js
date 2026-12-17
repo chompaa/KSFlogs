@@ -11,7 +11,9 @@ const f2 = v => isFinite(v) ? v.toFixed(2) : '—';
 const f3 = v => isFinite(v) ? v.toFixed(3) : '—';
 const pc = v => isFinite(v) ? (v * 100).toFixed(1) + '%' : '—';
 const sgn = (v, f = f1) => isFinite(v) ? (v > 0 ? '+' : '') + f(v) : '—';
-const kE = v => isFinite(v) ? (v / 1000).toLocaleString('en-US', { maximumFractionDigits: 0 }) + 'k' : '—';
+const NF_K = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }), NF_LOC = new Intl.NumberFormat(); // cached: toLocaleString builds a formatter per call
+const nloc = v => NF_LOC.format(v); // same text as v.toLocaleString()
+const kE = v => isFinite(v) ? NF_K.format(v / 1000) + 'k' : '—';
 const tfmt = s => { if (!isFinite(s)) return '—'; if (s < 0) return '−' + tfmt(-s); const m = Math.floor(s / 60), r = s - m * 60; return (m ? m + ':' + (r < 10 ? '0' : '') : '') + r.toFixed(3); };
 const mmss = s => { if (s < 0) return '-' + mmss(-s); const m = Math.floor(s / 60), r = Math.floor(s - m * 60); return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r; };
 // Warcraft Logs parse colours (percentile → item quality)
@@ -22,7 +24,7 @@ const parseCell = (p, tip, n) => isFinite(p) ? `<span class="parse${n !== undefi
 // WCL-style hover card: the counts behind a parse live here, never in the page text
 function ptip(title, p, scope, n, more, unit) {
   unit = unit || 'parses';
-  return `<div class="tt-h">${esc(title)}</div><div><b style="color:${QCOL(p)}">${isFinite(p) ? Math.floor(p) + '%' : 'No parse'}</b> for all <span style="color:#3db0ff">${esc(scope)}</span> <span style="color:#aaa">(${(n || 0).toLocaleString()} ${n === 1 ? unit.replace(/s$/, '') : unit})</span></div>${more ? `<div class="tt-n">${more}</div>` : ''}`;
+  return `<div class="tt-h">${esc(title)}</div><div><b style="color:${QCOL(p)}">${isFinite(p) ? Math.floor(p) + '%' : 'No parse'}</b> for all <span style="color:#3db0ff">${esc(scope)}</span> <span style="color:#aaa">(${nloc(n || 0)} ${n === 1 ? unit.replace(/s$/, '') : unit})</span></div>${more ? `<div class="tt-n">${more}</div>` : ''}`;
 }
 const KC = { W: 'W', A: 'A', S: 'S', D: 'D' };
 
@@ -297,18 +299,34 @@ function poolFor(map, self) {
 // a map's stages (staged) or start/checkpoint/end legs (linear); logs with another count can't be compared split by split
 const expectedZones = map => map ? Math.max(1, map.cps || 1) : 0;
 const zonesOk = (s, map) => !map || s.zones.length === expectedZones(map);
+// per zone of a map's comparable logs: sorted times, and the fastest two (as the loop in skillParses picks them)
+function zoneStat(same, peers, k) {
+  const C = same.zoneStat || (same.zoneStat = []); if (C[k]) return C[k];
+  const vals = peers.map(r => r.s.zones[k][0]), finite = vals.every(isFinite);
+  const pick = skip => { let best = NaN, by = null; peers.forEach(r => { if (r !== skip && !(r.s.zones[k][0] >= best)) { best = r.s.zones[k][0]; by = r; } }); return [best, by]; };
+  const [b1, by1] = pick(null), [b2, by2] = pick(by1);
+  return (C[k] = { finite, sorted: Float64Array.from(vals).sort(), b1, by1, b2, by2 });
+}
 function skillParses(s, map, self) {
-  const { same, pool, scope, selfInPool, selfInSame } = poolFor(map, self), ds = derive(s);
+  const { same, pool, scope, selfInPool, selfInSame } = poolFor(map, self), ds = dv(s);
   const metrics = {};
   for (const m of METRICS) { const arr = pool.sorted[m.k]; const selfHere = selfInPool && isFinite(ds[m.k]); metrics[m.k] = { v: ds[m.k], p: pctlSorted(ds[m.k], arr, m.hi, selfHere), n: arr.length - (selfHere ? 1 : 0), scope }; }
   const avgSelf = selfInSame && isFinite(ds.avg);
   metrics.avg = { v: ds.avg, p: pctlSorted(ds.avg, same.sorted.avg, true, avgSelf), n: same.sorted.avg.length - (avgSelf ? 1 : 0), scope: same.scope };
   const ok = zonesOk(s, map);
-  const peersAll = ok ? (same.zonePeers || (same.zonePeers = same.runs.filter(r => zonesOk(r.s, map)))).filter(r => r.file !== self) : [];
+  const peers = ok ? same.zonePeers || (same.zonePeers = same.runs.filter(r => zonesOk(r.s, map))) : [];
+  let peersAll = null; const peersX = () => peersAll || (peersAll = peers.filter(r => r.file !== self));
+  const selfPeer = ok ? (same.zonePeerOf || (same.zonePeerOf = new Map(peers.map(r => [r.file, r])))).get(self) : null;
   const zones = s.zones.map((z, k) => {
     if (!ok) return { ticks: z[0], p: NaN, n: 0, best: NaN, bestBy: null, bad: true };
-    const arr = peersAll.map(r => r.s.zones[k][0]);
-    let best = NaN, bestBy = null; peersAll.forEach(r => { if (!(r.s.zones[k][0] >= best)) { best = r.s.zones[k][0]; bestBy = r; } });
+    // fast path: each zone's sorted times and two fastest are kept on the pool, so a zone parse is a binary search
+    const Z = zoneStat(same, peers, k), sv = selfPeer ? selfPeer.s.zones[k][0] : NaN;
+    if (Z.finite && (!selfPeer || sv === z[0])) {
+      const B = selfPeer && selfPeer === Z.by1 ? [Z.b2, Z.by2] : [Z.b1, Z.by1];
+      return { ticks: z[0], p: peers.length - (selfPeer ? 1 : 0) ? pctlSorted(z[0], Z.sorted, false, !!selfPeer) : NaN, n: peers.length - (selfPeer ? 1 : 0), best: B[0], bestBy: B[1] };
+    }
+    const pa = peersX(), arr = pa.map(r => r.s.zones[k][0]);
+    let best = NaN, bestBy = null; pa.forEach(r => { if (!(r.s.zones[k][0] >= best)) { best = r.s.zones[k][0]; bestBy = r; } });
     return { ticks: z[0], p: pctl(z[0], arr, false), n: arr.length, best, bestBy };
   });
   const ps = METRICS.map(m => metrics[m.k].p).filter(isFinite).sort((x, y) => x - y);
@@ -341,8 +359,31 @@ function lbCurve() {
   const med = v => { const x = v.slice().sort((p, q) => p - q); return x.length ? x[x.length >> 1] : NaN; };
   return (CURVE = { a: med(as), b: med(bs), nRef: med(ns), n: bs.length });
 }
+// per-map values timeParse needs for every log: the sorted top-20 times and the fit of their curve never change, and the
+// sorted logged times change only with the data (they live on the map's parse pool, which dataChanged() drops)
+const LB_SORTED = new Map(), LB_FIT = new Map();
+const lbSorted = name => { let a = LB_SORTED.get(name); if (!a) { a = (REF.recs[name] || []).slice().sort((x, y) => x - y); LB_SORTED.set(name, a); } return a; };
+function lbFit(map, lb, wr) {
+  let F = LB_FIT.get(map.name); if (F && F.wr === wr) return F;
+  const pts = lb.map((x, i) => [Math.log(x - wr), Math.log(i + 1)]).filter(([gx], i) => i > 0 && isFinite(gx));
+  F = { wr, n: pts.length, mx: NaN, my: NaN, b: NaN };
+  if (pts.length >= 4) { F.mx = mean(pts.map(q => q[0])); F.my = mean(pts.map(q => q[1])); F.b = pts.reduce((a, q) => a + (q[0] - F.mx) * (q[1] - F.my), 0) / pts.reduce((a, q) => a + (q[0] - F.mx) ** 2, 0); }
+  LB_FIT.set(map.name, F); return F;
+}
+function mapPool(name) { // the map's parse pool (same key and scope as poolFor), built once per data version
+  const I = idx(); if (I.pools !== POOLS) { POOLS = new Map(); I.pools = POOLS; }
+  return POOLS.get('m:' + name) || buildPool('m:' + name, I.byMap.get(name) || [], name + ' logs');
+}
+function loggedTimesPctl(map, t, self) { // = pctl(t, times of the map's other logs, false), via binary search
+  const P = mapPool(map.name);
+  if (!P.times) { P.times = Float64Array.from(P.runs.map(r => r.time).filter(isFinite)).sort(); P.timeOf = new Map(P.runs.map(r => [r.file, r.time])); }
+  const has = P.timeOf.has(self), st = P.timeOf.get(self), n = P.runs.length - (has ? 1 : 0);
+  if (!n) return { p: NaN, n };
+  if (has && isFinite(st) && st !== t) return { p: pctl(t, P.runs.filter(r => r.file !== self).map(r => r.time), false), n }; // stored time differs from this one
+  return { p: pctlSorted(t, P.times, false, has && isFinite(st)), n };
+}
 function timeParse(map, t, rank, self) {
-  const lb = (REF.recs[map.name] || []).slice().sort((x, y) => x - y), k0 = lb.length, eps = 0.0015;
+  const lb = lbSorted(map.name), k0 = lb.length, eps = 0.0015;
   let N = Math.max(map.completions || 0, lb.length, 1);
   const selfPid = pidOf(self);
   if (!rank && map.wr && t <= map.wr + eps) rank = 1;
@@ -356,10 +397,9 @@ function timeParse(map, t, rank, self) {
     // (rank grows as a power of the gap to the WR) says it lands; with few logged players the curve counts for more
     const wr = map.wr > 0 ? map.wr : lb[0];
     let fit = NaN;
-    const pts = lb.map((x, i) => [Math.log(x - wr), Math.log(i + 1)]).filter(([gx], i) => i > 0 && isFinite(gx));
-    if (pts.length >= 4 && t - wr > 0) {
-      const mx = mean(pts.map(q => q[0])), my = mean(pts.map(q => q[1]));
-      const b = pts.reduce((a, q) => a + (q[0] - mx) * (q[1] - my), 0) / pts.reduce((a, q) => a + (q[0] - mx) ** 2, 0);
+    const F = lbFit(map, lb, wr);
+    if (F.n >= 4 && t - wr > 0) {
+      const { mx, my, b } = F;
       if (b > 0) fit = Math.exp(my + b * (Math.log(t - wr) - mx));
     }
     if (!isFinite(fit) && wr > 0 && t > wr && N > 20) { const C = lbCurve(); if (isFinite(C.b)) fit = Math.exp(C.a + C.b * Math.log((t - wr) / wr)) * Math.min(1, Math.sqrt(N / C.nRef)); }
@@ -375,17 +415,19 @@ function timeParse(map, t, rank, self) {
   const place = rank || est;
   N = Math.max(N, place || 1); // a time slower than a complete snapshot leaderboard adds a place (never a negative parse)
   const p = place === 1 ? 100 : N > 1 ? 100 * (N - place) / (N - 1) : 100;
-  const others = (idx().byMap.get(map.name) || []).filter(r => r.file !== self).map(r => r.time);
-  const logP = others.length ? pctl(t, others, false) : NaN;
-  const rankTxt = rank ? '#' + rank : upper ? 'outside the top ' + k0 : '≈#' + est.toLocaleString();
-  const note = rank === 1 ? 'World record' : rank ? 'Rank #' + rank : upper ? 'Outside the top ' + k0 : 'Rank ≈#' + est.toLocaleString();
+  const LT = loggedTimesPctl(map, t, self), logP = LT.p, others = { length: LT.n };
+  const rankTxt = rank ? '#' + rank : upper ? 'outside the top ' + k0 : '≈#' + nloc(est);
+  const note = rank === 1 ? 'World record' : rank ? 'Rank #' + rank : upper ? 'Outside the top ' + k0 : 'Rank ≈#' + nloc(est);
+  // the hover text is built only when something shows it: building it for every log was most of a full parse pass
+  let tip = null; const makeTip = () => {
   const topPct = 100 * place / N, topTxt = topPct < 1 ? topPct.toFixed(2) : topPct.toFixed(1);
   const how = rank ? `Leaderboard rank <b>#${rank}</b> of ${N.toLocaleString()} players who have completed ${esc(map.name)} (top ${topTxt}%)`
     : upper ? `Outside the top ${k0} of ${N.toLocaleString()} players. No logged players below the top ${k0} yet, so this is the best it could be`
     : `Estimated rank <b>≈#${est.toLocaleString()}</b> of ${N.toLocaleString()} players (top ${topTxt}%). ${k0 ? `Below the top ${k0} the place is estimated from the shape of the top ${k0} times` : 'Estimated from the gap to the WR, the completion count and the typical shape of KSF leaderboards'}, and it is never better than the number of logged players with a faster time allows`;
-  const tip = ptip('Time Performance Comparison', p, map.name + ' leaderboard', N, `${how} · WR ${tfmt(map.wr || (lb[0] ?? NaN))}` + (isFinite(logP) ? `<br>Faster than ${Math.floor(logP)}% of the ${others.length.toLocaleString()} other logged runs` : ''), 'players');
+  return ptip('Time Performance Comparison', p, map.name + ' leaderboard', N, `${how} · WR ${tfmt(map.wr || (lb[0] ?? NaN))}` + (isFinite(logP) ? `<br>Faster than ${Math.floor(logP)}% of the ${others.length.toLocaleString()} other logged runs` : ''), 'players');
+  };
   // n: how much the parse rests on – the full leaderboard when the place is exact, the logged sample when it is estimated
-  return { p, rank, est, upper, rankTxt, note, tip, comp: N, n: rank || N <= k0 + 1 ? N : k0 + sample, logP, logN: others.length };
+  return { p, rank, est, upper, rankTxt, note, get tip() { return tip === null ? (tip = makeTip()) : tip; }, comp: N, n: rank || N <= k0 + 1 ? N : k0 + sample, logP, logN: others.length };
 }
 function logParse(r) {
   const I = idx(); let o = I.parse.get(r.file); if (o) return o;
@@ -410,9 +452,20 @@ function addRun(run, makeActive) {
   else if (!S.B) S.B = run;
   renderAll();
 }
+// CDN libraries load on first use instead of blocking every page: three.js for the 3D replay viewer, JSZip for .zip uploads
+const LIBS = { three: ['https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js', 'THREE'], jszip: ['https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js', 'JSZip'] };
+const LIBP = {}, LIBDONE = {};
+const needLib = k => LIBP[k] || (LIBP[k] = new Promise(res => {
+  const done = () => { LIBDONE[k] = true; res(); };
+  if (window[LIBS[k][1]]) return done();
+  const el = document.createElement('script'); el.src = LIBS[k][0]; el.onload = el.onerror = done; document.head.appendChild(el);
+}));
+// the replay view waits for three.js (it shows its own message if the library can't load)
+const waitLib = k => { needLib(k).then(() => { if (!S.page && S.mode === 'replay') renderAll(); }); return '<div style="padding:40px;color:#aaa;text-align:center">Loading the 3D viewer…</div>'; };
 // ---------- uploads: single files open their report; batches run through the upload queue
 async function expandFiles(files) {
   const out = [];
+  if (files.some(f => /\.zip$/i.test(f.name))) await needLib('jszip');
   for (const f of files) {
     if (/\.zip$/i.test(f.name) && window.JSZip) {
       try { const z = await JSZip.loadAsync(f); for (const e of Object.values(z.files)) if (!e.dir && /\.rec$/i.test(e.name)) out.push({ name: e.name.replace(/^.*\//, ''), read: () => e.async('arraybuffer') }); }
@@ -790,10 +843,10 @@ function zoneMarkers() { const R = S.A.R; return R.stages.map(s => ({ i: s.a, la
 function rampBands(alpha = .16) { return S.A.R.ramps.map(r => ({ a: r.a, b: r.b, color: r.slam ? `rgba(235,98,99,${alpha + .1})` : `rgba(0,168,136,${alpha})` })); }
 function barCell(v, max, col, label) { const w = max > 0 ? Math.max(0, Math.min(100, Math.abs(v) / max * 100)) : 0; return `<div class="bar"><span style="width:${w}%;background:${col}"></span><em class="num">${label}</em></div>`; }
 function sortable(tableEl, rows, cols, onRow) {
-  let key = null, dir = -1;
+  let key = null, dir = -1; const at = new Map(rows.map((r, i) => [r, i])); // row -> index (indexOf per row was O(n²))
   const paint = () => {
     const rs = rows.slice(); if (key !== null) rs.sort((p, q2) => { const x = cols[key].v(p), y = cols[key].v(q2); return ((isFinite(x) ? x : -1e18) - (isFinite(y) ? y : -1e18)) * dir; });
-    tableEl.innerHTML = `<thead><tr>${cols.map((c, k) => `<th class="${c.r ? 'r' : ''}" data-k="${k}" title="${esc(c.t || '')}">${c.h}${key === k ? (dir < 0 ? ' ▾' : ' ▴') : ''}</th>`).join('')}</tr></thead><tbody>${rs.map(r => `<tr class="hl" data-n="${rows.indexOf(r)}">${cols.map(c => `<td class="${c.r ? 'r num' : ''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody>`;
+    tableEl.innerHTML = `<thead><tr>${cols.map((c, k) => `<th class="${c.r ? 'r' : ''}" data-k="${k}" title="${esc(c.t || '')}">${c.h}${key === k ? (dir < 0 ? ' ▾' : ' ▴') : ''}</th>`).join('')}</tr></thead><tbody>${rs.map(r => `<tr class="hl" data-n="${at.get(r)}">${cols.map(c => `<td class="${c.r ? 'r num' : ''}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody>`;
   };
   tableEl.addEventListener('click', e => { const th = e.target.closest('th'); if (th) { const k = +th.dataset.k; if (key === k) dir = -dir; else { key = k; dir = -1; } paint(); return; } const tr = e.target.closest('tr[data-n]'); if (tr && onRow) onRow(rows[+tr.dataset.n]); });
   paint();
@@ -829,7 +882,7 @@ function renderAll() {
   try {
     if (S.mode === 'rankings') html = V.rankings();
     else if (S.mode === 'compare') html = V.compare();
-    else if (S.mode === 'replay') html = V.replay();
+    else if (S.mode === 'replay') html = window.THREE || LIBDONE.three ? V.replay() : waitLib('three');
     else if (S.view === 'timelines') html = V.timelines();
     else if (S.view === 'events') html = V.events();
     else if (S.view === 'queries') html = V.format();
@@ -837,6 +890,7 @@ function renderAll() {
   } catch (err) { console.error(err); html = errPanel(err); }
   $('#filters').innerHTML = filterRow();
   el.innerHTML = html; flushMounts(); setDocTitle();
+  if (!LIBP.three) (window.requestIdleCallback || setTimeout)(() => needLib('three')); // a report is open: get the 3D viewer ready
 }
 const errPanel = err => panel('Error', 'something went wrong showing this page', `<div style="margin-bottom:6px">Reload to try again. If it keeps happening, please <a href="https://github.com/etuckerman/KSFlogs/issues" target="_blank" rel="noopener">report it</a> with the details below.</div><pre style="white-space:pre-wrap;color:#999;font-size:11px;margin:0">${esc(err && (err.stack || err.message) || err)}</pre>`);
 // browser tab / history title for the current page
@@ -2954,9 +3008,9 @@ BOARDS.forEach(B => { if (!B.m) return; const M = METRICS.find(m => m.k === B.m)
 // Leaderboard averages are confidence-adjusted: everyone starts with ADJ_K phantom maps at an average result, so a
 // player with one or two great maps can't top a board, while players with many maps converge on their real average.
 const ADJ_K = 5, adjAvg = (vals, prior) => { const v = vals.filter(isFinite); return v.length ? (v.reduce((p, x) => p + x, 0) + ADJ_K * prior) / (v.length + ADJ_K) : NaN; };
-function playerStats(type) {
-  const f = { type, tier: 0 };
-  return [...idx().players.values()].map(P => {
+function playerStats(type) { // cached per data version (home cards and the rankings page ask for it on every render)
+  const f = { type, tier: 0 }, I = idx(); I.pstats = I.pstats || {}; if (I.pstats[type]) return I.pstats[type];
+  return I.pstats[type] = [...I.players.values()].map(P => {
     const rows = playerRows(P, f); if (!rows.length) return null;
     const mv = {}, mp = {};
     const ma = {};
@@ -2974,10 +3028,12 @@ function card(B, list, type) {
   const top = rankBoard(list, B).slice(0, 3);
   return `<div class="hcard"><h4${tipAttr(esc(B.d))}>${B.n}</h4>${top.map((x, k) => `<div class="hrow">${medal(k)}<div style="flex:1"><a class="plink" href="#player/${enc(x.P.pid)}" style="color:${QCOL(B.par(x))}">${esc(x.P.name)}</a><div class="hsub">${x.n} map${x.n === 1 ? '' : 's'} · ${x.logs} log${x.logs === 1 ? '' : 's'}</div></div><div class="num">${B.fmt(B.val(x))}</div></div>`).join('') || `<div class="hsub" style="padding:8px 0">${B.k === 'airEff' ? 'Fills in as logs are re-analysed with the current engine' : 'No logs yet'}</div>`}<a class="hmore" href="#players/${B.k}/${type}">View More…</a></div>`;
 }
-const recDate = f => { const m = /_(\d{9,11})\.rec$/.exec(f || ''); return m ? +m[1] : 0; };
+const RECDATE = new Map(); // file name -> date, memoized: list pages sort thousands of logs by it
+const recDate = f => { let d = RECDATE.get(f); if (d === undefined) { const m = /_(\d{9,11})\.rec$/.exec(f || ''); d = m ? +m[1] : 0; RECDATE.set(f, d); } return d; };
 const ago = t => { if (!t) return ''; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? 'today' : d < 2 ? 'yesterday' : d < 30 ? Math.floor(d) + ' days ago' : d < 365 ? pl(Math.floor(d / 30.4), 'month') : pl(Math.floor(d / 365), 'year'); };
 const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's') + ' ago';
-const shortDate = t => t ? new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' }) : '';
+const DF_SHORT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: '2-digit' }); // cached: toLocaleDateString with options is slow per call
+const shortDate = t => t ? DF_SHORT.format(new Date(t * 1000)) : '';
 function logRow(r) { const lp = logParse(r); return `<tr${rowFlagCls(r)}><td class="ell">${logNameLink(r, QCOL(lp.time.p))}${flagIcon(r)}</td><td class="ell">${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${logFlag(r) ? '<span style="color:#666">—</span>' : parseCell(lp.time.p, lp.time.tip, lp.time.n)}</td><td class="r" style="color:#888;white-space:nowrap" title="${esc(shortDate(recDate(r.file)))}">${agoShort(recDate(r.file))}</td></tr>`; }
 const agoShort = t => { if (!t) return ''; const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? 'today' : d < 30 ? Math.floor(d) + 'd ago' : d < 365 ? Math.floor(d / 30.4) + 'mo ago' : Math.floor(d / 365) + 'y ago'; };
 const logTable = rows => `<table class="ltab"><colgroup><col style="width:27%"><col style="width:35%"><col style="width:14%"><col style="width:10%"><col style="width:14%"></colgroup><thead><tr><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">When</th></tr></thead><tbody>${rows.map(logRow).join('')}</tbody></table>`;
