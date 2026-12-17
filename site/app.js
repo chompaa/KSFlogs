@@ -646,7 +646,7 @@ addEventListener('hashchange', () => { readHash(); renderAll(); scrollTo(0, 0); 
 function renderTitle() {
   const A = S.A; if (!A) return;
   const fi = A.rec.fileInfo;
-  $('#rtitle').innerHTML = `Report: <b>${esc(A.map ? A.map.name : 'Unknown map')}</b> — ${esc(A.meta.player)} · ${esc(A.name)}${fi ? ' · recorded ' + esc(fi.date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })) : ''} · ${A.rec.n.toLocaleString()} ticks` +
+  $('#rtitle').innerHTML = `Report: <b>${esc(A.map ? A.map.name : 'Unknown map')}</b> — ${runPlayerLink(A)} · ${esc(A.name)}${fi ? ' · recorded ' + esc(fi.date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })) : ''} · ${A.rec.n.toLocaleString()} ticks` +
     (canShare(A) ? ` · <span class="dd" id="shareLnk" style="color:#3db0ff">Copy report link</span>` : '') +
     (S.runs.length > 1 ? ` · <span class="dd" id="runPick" style="color:#3db0ff">Switch log</span>` : '');
   const sl = $('#shareLnk'); if (sl) sl.onclick = async () => { const l = shareLink(A); try { await navigator.clipboard.writeText(l); flash('Report link copied'); } catch (e) { flash(l); } };
@@ -678,6 +678,7 @@ $('#zoneSel').onclick = e => segMenu(e.currentTarget);
 $('#boss').onclick = e => { const m = S.A.map; openMenu(e.currentTarget, (m ? [{ label: 'Map rankings · ' + esc(m.name), act: () => go('#map/' + encodeURIComponent(m.name)) }] : []).concat([{ label: m ? 'Wrong map? Pick another…' : 'Pick the map this replay was run on…', act: prompt2 }])); };
 function prompt2() { S.pickMapFor = S.A; q.placeholder = 'Type the map this replay was run on…'; q.focus(); }
 const runPid = run => pidOf(run.name) || (run.ref && run.ref.pid) || null;
+const runPlayerLink = run => { const pid = runPid(run); return pid ? `<a href="#player/${enc(pid)}">${esc(run.meta.player)}</a>` : esc(run.meta.player); };
 function cur() { const R = S.A.R; if (S.range) return S.range; const s = R.segments[S.seg]; return [s.a, s.b]; }
 const relT = i => S.A.R.T.t[i] - S.A.R.T.t[S.A.R.startI];
 function setRange(a, b) { if (b - a < 2) return; S.range = [a, b]; renderAll(); }
@@ -1192,7 +1193,7 @@ V.rankings = () => {
   rows.push(`<tr><td>Skill (median)</td><td class="r">${parseCell(P.skill, skillTip(P.sk))}</td><td class="r num"></td><td>median of the parses below</td></tr>`);
   rows.push(`<tr><td>Average speed</td><td class="r">${parseCell(P.metrics.avg.p, ptip('Average Speed Performance Comparison', P.metrics.avg.p, P.metrics.avg.scope, P.metrics.avg.n))}</td><td class="r num">${f0(P.metrics.avg.v)}</td><td></td></tr>`);
   METRICS.forEach(m => rows.push(`<tr><td>${m.n}</td><td class="r">${parseCell(P.metrics[m.k].p, metricTip(m, P.metrics[m.k]))}</td><td class="r num">${m.f(P.metrics[m.k].v)}</td><td style="white-space:normal;color:#999">${m.d}</td></tr>`));
-  return `<div class="grid2">${panel('Parses', `${esc(A.meta.player)} · hover a parse for the comparison`, `<table><thead><tr><th>Metric</th><th class="r">Parse</th><th class="r">Value</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>`)}
+  return `<div class="grid2">${panel('Parses', `${runPlayerLink(A)} · hover a parse for the comparison`, `<table><thead><tr><th>Metric</th><th class="r">Parse</th><th class="r">Value</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>`)}
     ${map ? panel(`${mapLink(map.name)} — rankings`, 'click a player for their breakdown on this map', mapBoard(map, 10, A)) : panel('Rankings', '', 'This replay has no map set. Click the map name above to pick one.')}</div>`;
 };
 // ------------------------------------------------------------------ compare
