@@ -1172,7 +1172,7 @@ function bindB() {
 
 // ------------------------------------------------------------------ replay (3D viewer + synced timeline)
 let RV = null;
-function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.raf); if (RV.renderer) { RV.renderer.dispose(); } RV = null; } }
+function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.raf); if (RV.dispose) RV.dispose(); else if (RV.renderer) RV.renderer.dispose(); RV = null; } }
 // ------------------------------------------------------------------ coach: humanly viable improvements, played as a cinematic
 // Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
 // counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
@@ -2002,7 +2002,7 @@ function initReplay() {
     const grid = new THREE.GridHelper(40000, 80, 0x1a2a40, 0x101826); let minZ = Infinity; for (let i = 0; i < N; i++) minZ = Math.min(minZ, F.z[i]); grid.position.y = minZ - 200; fallback.push(grid);
     fallback.forEach(o => scene.add(o));
   }
-  let mapMesh = null, texMats = null, flatMat = null, faceHi = null;
+  let mapMesh = null, texMats = null, flatMat = null, faceHi = null, allTex = [], mapErr = null, dead = false;
   // keep cameras out of the walls: pull the camera in front of the first map surface between the player and it
   const ray = new THREE.Raycaster(), _d = new THREE.Vector3();
   function unblock(from, to) {
@@ -2015,7 +2015,8 @@ function initReplay() {
   const mapMsg = () => {
     const el = $('#rv-msg'); if (!el) return;
     if (mapMesh) el.textContent = `${S.mapGeo.name}: ${Math.round(S.mapGeo.tris).toLocaleString()} triangles${MAPVIEW.tex ? ` · ${S.mapGeo.tex.length ? S.mapGeo.tex.length + ' textures from the map, other surfaces in their average colour' : 'surfaces in their average texture colour (this map ships no textures of its own)'}` : ' · teal = surfable ramps'}`;
-    else el.innerHTML = A.map && MAPS3D[A.map.name.toLowerCase()] ? 'Loading the map…' : `Ramp surfaces rebuilt from the replay (where the player touched them).${A.map ? ' <b>⬇ Download map</b> above adds the real map for everyone.' : ''}`;
+    else if (mapErr) el.textContent = `Couldn’t load the 3D map (${mapErr}): showing the ramp surfaces rebuilt from the replay instead.`;
+    else el.innerHTML = A.map && MAPS3D[A.map.name.toLowerCase()] ? 'Loading the map…' :`Ramp surfaces rebuilt from the replay (where the player touched them).${A.map ? ' <b>⬇ Download map</b> above adds the real map for everyone.' : ''}`;
   };
   function applyMapView() {
     for (const o of fallback) o.visible = !mapMesh || !MAPVIEW.geo;
@@ -2066,6 +2067,7 @@ function initReplay() {
     return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .4, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
   }
   function buildMap(M) {
+    if (mapMesh) return;
     const nV = M.pos.length / 3, pos = new Float32Array(nV * 3), nr = new Float32Array(nV * 3), cl = new Float32Array(nV * 3);
     const KC2 = [[.42, .42, .44], [.22, .55, .62], [.3, .3, .33], [.2, .2, .22]];
     for (let v = 0; v < nV; v++) {
@@ -2080,12 +2082,16 @@ function initReplay() {
     flatMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     const texs = M.tex.map(() => null);
     texMats = M.groups.map(gr => new THREE.MeshLambertMaterial({ color: new THREE.Color(gr.c[0] / 255, gr.c[1] / 255, gr.c[2] / 255), side: THREE.DoubleSide, transparent: gr.a === 2, opacity: gr.a === 2 ? .6 : 1, depthWrite: gr.a !== 2, alphaTest: gr.a === 1 ? .5 : 0 }));
-    M.tex.forEach((t, k) => createImageBitmap(t.blob).then(bmp => {
+    // decoded once per model (kept on it), uploaded once per viewer
+    const bmps = M._bmp || (M._bmp = M.tex.map(t => createImageBitmap(t.blob)));
+    bmps.forEach((p, k) => p.then(bmp => {
+      if (dead) return;
       const tx = new THREE.Texture(bmp); tx.flipY = false; tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.anisotropy = 4;
       if ('colorSpace' in tx && THREE.SRGBColorSpace) tx.colorSpace = THREE.SRGBColorSpace; tx.needsUpdate = true; texs[k] = tx;
       M.groups.forEach((gr, j) => { if (gr.t === k) { texMats[j].map = tx; texMats[j].color.setRGB(1, 1, 1); texMats[j].needsUpdate = true; } });
-      if (RV && !RV.playing && !RV.cine) frame();
+      if (!RV.playing && !RV.cine) frame();
     }).catch(() => {}));
+    allTex = texs;
     mapMesh = new THREE.Mesh(g, texMats); scene.add(mapMesh);
     try { faceHi = touchedFaces(M); if (faceHi) scene.add(faceHi); } catch (e) { console.warn('touched faces', e); }
     applyMapView();
@@ -2094,12 +2100,12 @@ function initReplay() {
   if (S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) buildMap(S.mapGeo);
   const RV_mapReady = () => { if (!mapMesh && !mapLoading && mapName && MAPS3D[mapName]) fetchMap(); };
   let mapLoading = false;
-  function fetchMap() { mapLoading = true; mapMsg(); fetch(`${API}/api/map/${encodeURIComponent(mapName)}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))).then(b => KSFBSP.unpack(b)).then(M => {
-    if (S.A !== A || !document.body.contains(host)) return;
-    S.mapGeo = M;
+  function fetchMap() { mapLoading = true; mapMsg(); getMapModel(mapName).then(M => {
+    if (S.A && S.A.map && S.A.map.name.toLowerCase() === mapName) S.mapGeo = M;
+    if (dead || S.A !== A) return;
     if (!A._coachGeo) { A._coach = null; renderAll(); return; }   // redo the coach with the walls known (rebuilds the viewer from the cached map)
-    buildMap(M); const c = $('#rv-mapctl'); if (c) c.innerHTML = mapCtl(); bindMapTog(); if (RV && !RV.playing && !RV.cine) frame();
-  }).catch(e => { const el = $('#rv-msg'); if (el) el.textContent = 'Couldn’t load the map: ' + e.message; }); }
+    buildMap(M); const c = $('#rv-mapctl'); if (c) c.innerHTML = mapCtl(); bindMapTog(); if (!RV.playing && !RV.cine) frame();
+  }).catch(e => { if (dead) return; mapErr = e.message; mapMsg(); }); }
   if (!(S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) && mapName && MAPS3D[mapName]) fetchMap();
   mapMsg();
   // player hull + ghost
@@ -2108,7 +2114,7 @@ function initReplay() {
   const wArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 90, 0xffb100); scene.add(wArrow);
   RV = { renderer, playing: false, speed: 1, cam: 'chase', orbit: { yaw: .8, pitch: .45, dist: 900 }, acc: 0, last: 0, raf: 0, mapReady: () => RV_mapReady() };
   const resize = () => { const w = host.clientWidth, h = host.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); };
-  new ResizeObserver(resize).observe(host); resize();
+  const ro = new ResizeObserver(resize); ro.observe(host); resize();
   const IN = KSF.IN;
   // positions are drawn between ticks (RV.tf is the fractional tick), so slow motion and slow playback stay smooth
   const lerpA = (A, i, f) => i + 1 < A.length && f > 0 ? A[i] + (A[i + 1] - A[i]) * f : A[i];
@@ -2165,7 +2171,12 @@ function initReplay() {
   $('#rv-speed').onchange = e => RV.speed = +e.target.value;
   $('#rv-slider').oninput = e => { S.cursor = +e.target.value; frame(); };
   document.querySelectorAll('[data-cam]').forEach(bn => bn.onclick = () => { RV.cam = bn.dataset.cam; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x === bn)); frame(); });
-  $('#fileMap').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { S.mapGeo = (await KSFBSP.loadMapFile(f)).model; renderAll(); } catch (err) { $('#rv-msg').textContent = err.message; } };
+  $('#fileMap').onchange = async e => { const f = e.target.files[0]; if (!f) return; try {
+    const M = (await KSFBSP.loadMapFile(f)).model;
+    // the file is picked for this replay: use it even when its name differs (e.g. a _fix build)
+    if (A.map && M.name.toLowerCase() !== A.map.name.toLowerCase()) { flash(`Showing ${M.name} as ${A.map.name}`); M.name = A.map.name; }
+    S.mapGeo = M; A._coach = null; renderAll();
+  } catch (err) { const el = $('#rv-msg'); if (el) el.textContent = err.message; } e.target.value = ''; };
   function bindMapTog() { document.querySelectorAll('[data-rvtog]').forEach(bn => bn.onclick = () => { const k = bn.dataset.rvtog; MAPVIEW[k] = !MAPVIEW[k]; try { localStorage.setItem('ksflogs.mapview', JSON.stringify(MAPVIEW)); } catch (e) {} bn.classList.toggle('on', MAPVIEW[k]); applyMapView(); frame(); }); }
   bindMapTog();
   // ---------- coach cinematic: slow motion through each moment with the advice on screen
@@ -2200,7 +2211,7 @@ function initReplay() {
     coachCompare(A).then(list => {
       COACH.cmpPending = false;
       if (list.length) { COACH.moments.push(...list); COACH.moments.sort((p, q) => p.focus - q.focus); }
-      if (S.A !== A || cine) return;
+      if (dead || S.A !== A || cine) return;
       const box = $('#coachbox'); if (box) { box.innerHTML = coachPanel(); box.querySelectorAll('[data-cine]').forEach(tr => tr.onclick = () => cineStart(+tr.dataset.cine)); }
     }).catch(e => { COACH.cmpPending = false; console.warn('compare', e); });
   }
@@ -2324,6 +2335,17 @@ function initReplay() {
   cvs.onpointermove = e => { if (!dr) return; RV.orbit.yaw += (e.clientX - dr.x) * .008; RV.orbit.pitch = Math.max(-1.4, Math.min(1.5, RV.orbit.pitch + (e.clientY - dr.y) * .008)); dr = { x: e.clientX, y: e.clientY }; if (RV.cam !== 'orbit' && RV.cam !== 'top') { RV.cam = 'orbit'; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x.dataset.cam === 'orbit')); } frame(); };
   cvs.onpointerup = () => dr = null;
   cvs.addEventListener('wheel', e => { e.preventDefault(); RV.orbit.dist = Math.max(80, Math.min(60000, RV.orbit.dist * (e.deltaY < 0 ? .87 : 1.15))); frame(); }, { passive: false });
+  // leaving the viewer (any re-render): stop every loop and free the GPU memory, including the WebGL context itself
+  RV.dispose = () => {
+    if (dead) return; dead = true;
+    if (cine) { cancelAnimationFrame(cine.raf); cine = null; }
+    ro.disconnect();
+    const mats = new Set([flatMat, ...(texMats || [])]);
+    scene.traverse(o => { if (o.geometry) o.geometry.dispose(); for (const m of [].concat(o.material || [])) mats.add(m); });
+    for (const m of mats) if (m) m.dispose();
+    for (const t of allTex) if (t) t.dispose();
+    renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove();
+  };
   frame();
 }
 addEventListener('keydown', e => {
@@ -2435,6 +2457,13 @@ async function requestLog(file) {
   finally { GETTING.delete(file); }
 }
 // ---------- maps: download from ksf.surf once, keep the compact 3D model on KSFlogs for everyone
+// one download of a stored map model per page, shared by every viewer of that map (a failed one can be retried later)
+const MAPGET = new Map();
+function getMapModel(name) {
+  const key = name.toLowerCase();
+  if (!MAPGET.has(key)) MAPGET.set(key, fetch(`${API}/api/map/${encodeURIComponent(key)}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))).then(b => KSFBSP.unpack(b)).catch(e => { MAPGET.delete(key); throw e; }));
+  return MAPGET.get(key);
+}
 const map3d = name => !!name && !!MAPS3D[name.toLowerCase()];
 // stored by an older map reader (e.g. before models were drawn): anyone signed in can rebuild it
 const map3dOld = name => { const e = name && MAPS3D[name.toLowerCase()]; return !!e && (Array.isArray(e) ? e[1] : 1) < KSFBSP.MODEL_VER; };
@@ -2462,7 +2491,7 @@ async function downloadMap(name) {
     const up = await fetch(`${API}/api/map/${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Model-Version': String(KSFBSP.MODEL_VER), Authorization: 'Bearer ' + (adminToken() || ME.tok) }, body: gz });
     const j = await up.json().catch(() => ({}));
     if (!up.ok) throw new Error(j.error || 'HTTP ' + up.status);
-    MAPS3D[key] = [gz.byteLength, KSFBSP.MODEL_VER]; S.mapGeo = model; if (S.A) S.A._coach = null;
+    MAPS3D[key] = [gz.byteLength, KSFBSP.MODEL_VER]; MAPGET.set(key, Promise.resolve(model)); S.mapGeo = model; if (S.A) S.A._coach = null;
     flash(`${name} is on KSFlogs now: ${Math.round(model.tris).toLocaleString()} triangles, ${model.tex.length} textures, ${(gz.byteLength / 1e6).toFixed(1)} MB`);
   } catch (err) { flash('Couldn’t add the map: ' + err.message, true); }
   finally { GETTINGMAP.delete(key); renderAll(); }
