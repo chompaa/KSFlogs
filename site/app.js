@@ -1335,7 +1335,7 @@ function* coachSteps(A) {
   const quiet = [];
   for (let i = a0; i <= a1; i++) if (T.kind[i] === K.TELEPORT) quiet.push([i - 20, i + 30]);
   if (R.staged) R.stages.forEach((z, k) => { quiet.push([z.b - 12, z.b + 12]); if (k > 0) quiet.push([R.stages[k - 1].b, z.a + Math.round(0.8 / dt)]); });
-  quiet.push([a0 - 5, a0 + Math.round(0.4 / dt)]);
+  quiet.push([a0 - 5, a0 + Math.round(0.4 / dt)], [a1 - 12, a1 + 12]);   // the drop out of the start, and landing in the end zone
   const inQuiet = (a, b) => quiet.some(([q0, q1]) => a <= q1 && b >= q0);
   const push = m => {
     m.focus = m.focus ?? m.i;
@@ -1503,24 +1503,25 @@ function* coachSteps(A) {
     tech = best.taps === 'strafe' ? `rampstrafe ${best.m === 1 ? 'every face change' : best.m === 2 ? 'every 2nd face change' : 'every 3rd face change'}` : best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? `hold ${keyName} and a yaw` : `hold ${keyName} the whole ramp`;
     dv = gain;
     const keyLead = keyName !== intoName ? `The ramp is on your ${sideName}, but on this curve strafing into the turn wins: hold ${keyName} (not ${intoName})` : `The ramp is on your ${sideName}: hold ${keyName} (into the ramp)`;
-    tips.push(`${keyLead} for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps below' : ' and keep your view still'}. Holding the other key for long would take you off the ramp`);
-    { let kin = 0, kout = 0, none = 0; for (let i = A0; i < B0; i++) { const sm = F.sm[i]; if (sm * key > 0) kin++; else if (sm * key < 0) kout++; else none++; }
-      const n = Math.max(1, B0 - A0), pc = v => Math.round(v / n * 100) + '%';
-      tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`); }
+    // (the taps below interrupt the key, and on a curve the other key is the one into the ramp: say so, don't contradict it)
+    tips.push(`${keyLead} for the whole ${((B0 - A0) * dt).toFixed(2)} s ride${best.taps === 'none' || best.taps === 'strafe' && best.tk === key ? '' : ' apart from the taps below'}${rTxt ? `, turning ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps' : ', view still'}${keyName === intoName ? '. Holding the other key for long would take you off the ramp' : ''}`);
+    tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`);
     if (best.taps === 'strafe') {
       const kn = best.tk === key ? keyName : best.tk === 0 ? 'no key' : (keyName === 'A' ? 'D' : 'A'), side = best.sg > 0 ? 'left' : 'right';
-      const when = segs.slice(1).filter((_, j) => j % best.m === best.ph).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 6).join(', ');
-      tips.push(`Rampstrafe ${best.m === 1 ? 'every face change' : `every ${best.m === 2 ? '2nd' : '3rd'} face change`} (${best.n}×, at ${when} into the ramp): tap +${side} at cl_yawspeed ${yawspd(best.th / (best.L * dt))} for ${best.L} ticks (${(best.L * dt).toFixed(3)} s ≈ ${best.th}°) ${best.o < 0 ? `ending ${-best.o} ticks before` : `ending ${best.o} tick${best.o === 1 ? '' : 's'} after`} the seam, holding ${kn} during the tap, then back to ${keyName}`);
+      const at = segs.slice(1).filter((_, j) => j % best.m === best.ph), when = at.slice(0, 6).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').join(', ') + (at.length > 6 ? ', …' : '');
+      tips.push(`Rampstrafe ${best.m === 1 ? 'every face change' : `every ${best.m === 2 ? '2nd' : '3rd'} face change`} (${best.n}×, at ${when} into the ramp): tap +${side} at cl_yawspeed ${yawspd(best.th / (best.L * dt))} for ${best.L} ticks (${(best.L * dt).toFixed(3)} s ≈ ${best.th}°) ${best.o < 0 ? `ending ${-best.o} ticks before` : `ending ${best.o} tick${best.o === 1 ? '' : 's'} after`} the seam, ${best.tk === key ? `keeping ${keyName} held` : `holding ${kn} during the tap, then back to ${keyName}`}`);
     }
-    if (best.taps === 'opp') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) tap ${keyName === 'A' ? 'D' : 'A'} for 5 ticks (0.075 s) and go straight back to ${keyName}: the short counter-strafe lets the new face take you without clipping`);
-    if (best.taps === 'release') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) let go of ${keyName} for 3 ticks so you don’t press into the new face`);
+    const seamWhen = segs.slice(1, 6).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').join(', ') + (segs.length > 6 ? ', …' : '');
+    if (best.taps === 'opp') tips.push(`At each face change (${seamWhen} into the ramp) tap ${keyName === 'A' ? 'D' : 'A'} for 5 ticks (0.075 s) and go straight back to ${keyName}: the short counter-strafe lets the new face take you without clipping`);
+    if (best.taps === 'release') tips.push(`At each face change (${seamWhen} into the ramp) let go of ${keyName} for 3 ticks so you don’t press into the new face`);
     let turned = 0; for (let i = A0 + 1; i <= B0; i++) turned += T.dyaw[i] || 0;
-    if (alt) tips.push(`For comparison, holding ${alt.key > 0 ? 'D' : 'A'} instead (best turn ${Math.abs(alt.rate) < 1 ? 'none' : `+${alt.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(alt.rate))}`}) leaves at ${f0(alt.v)} u/s`);
+    if (alt) tips.push(`For comparison, the best with ${alt.key > 0 ? 'D' : 'A'} held instead (${Math.abs(alt.rate) < 1 ? 'view still' : `+${alt.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(alt.rate))}`}) leaves at ${f0(alt.v)} u/s`);
     if (isCurve) {
       // how much you climbed the ramp, and the turn rate the curve itself asks for
       let climbed = 0; for (let i = A0 + 1; i <= B0; i++) if (T.kind[i] === K.RAMP && F.vz[i] > 0) climbed += F.vz[i] * dt;
       const span = Math.max(dt, (curving[curving.length - 1].r1.a - curving[0].r0.b) * dt), geom = Math.abs(curve) / span, side = curve > 0 ? 'left' : 'right';
-      tips.unshift(`This ramp curves ${Math.abs(curve).toFixed(0)}° ${side} over ${span.toFixed(2)} s, about ${f0(geom)}°/s. ${best.rise <= 8 ? `The level line is +${best.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(best.rate))} with ${keyName} held: it climbs ${f0(best.rise)} u` : `No steady turn stays fully level here; the best climbs ${f0(best.rise)} u`}, you climbed ${f0(climbed)} u up the ramp (turning ${Math.abs(turned).toFixed(0)}° in ${((B0 - A0) * dt).toFixed(2)} s, ≈${f0(Math.abs(turned) / ((B0 - A0) * dt))}°/s)`);
+      const lvl = best.rise > 8 ? `No steady turn stays fully level here; the best climbs ${f0(best.rise)} u` : Math.abs(best.rate) < 1 ? `The level line keeps the view still with ${keyName} held: it climbs ${f0(best.rise)} u` : `The level line is +${best.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(best.rate))} with ${keyName} held: it climbs ${f0(best.rise)} u`;
+      tips.unshift(`This ramp curves ${Math.abs(curve).toFixed(0)}° ${side} over ${span.toFixed(2)} s (following it takes about cl_yawspeed ${yawspd(geom)}). ${lvl}; you climbed ${f0(climbed)} u up the ramp, turning ${Math.abs(turned).toFixed(0)}° in ${((B0 - A0) * dt).toFixed(2)} s (about cl_yawspeed ${yawspd(Math.abs(turned) / ((B0 - A0) * dt))})`);
       if (tech && !/rampstrafe/.test(tech)) tech = 'level yaw through the curve';
     }
     tips.push(`You turned ${Math.abs(turned).toFixed(0)}° ${turned >= 0 ? 'left' : 'right'} over the ride${rTxt ? ` (the suggestion turns ${Math.abs(r * (B0 - A0) * dt).toFixed(0)}° ${r > 0 ? 'left' : 'right'})` : ''}: simulated on the faces you rode, your inputs leave at ${f0(mine.v)} u/s (real ${f0(T.spd3[B0])}), this leaves at ${f0(best.v)}`);
@@ -1529,7 +1530,7 @@ function* coachSteps(A) {
     const fx = seams[0];
     push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target, ride: [A0, B0],
       title: `Bumpy ramp (${seams.length} face change${seams.length === 1 ? '' : 's'}): ${tech}`,
-      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. Re-riding these faces with the game’s movement physics, the inputs below leave the ramp ${f0(dv)} u/s faster than yours, on the same exit line.`,
+      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(2)} s and the seams cost ${f0(dvSum)} u/s together. Re-riding these faces with the game’s movement physics, the inputs below leave the ramp ${f0(dv)} u/s faster than yours, on the same exit line.`,
       tips });
   }
 
@@ -1799,8 +1800,8 @@ function* coachSteps(A) {
         const now = mv / Math.cos(th * Math.PI / 180), better = mv / Math.cos((th + delta) * Math.PI / 180), dv = better - now;
         if (line && dv >= 25) push({ kind: 'grid', i: s0, i2: Math.min(i - 1, s0 + 60), focus: f, dv, target: { grid: th + delta, diag, line },
           title: `Off-grid maxvel: ${f0(now)} → ${f0(better)} u/s`,
-          body: `You held the ${mv} cap on the ${axis} axis for ${(len * dt).toFixed(1)} s, riding close to the grid (${f0(now)} u/s). The cap is per axis, so the more diagonal you ride, the more speed you keep: ${delta}° more off-grid here is worth ≈${f0(dv)} u/s${nb ? ' and still lands on the next ramp' : ''}.`,
-          tips: [`Follow the pink line on the ramp: this ride with ${delta}° more toward the diagonal${nb ? ', ending where it boards the next ramp (pink ring)' : ''}. The pink dot is where you would be`, `Ease ${dir} as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'At the cap, slamming a ramp to stay high is fine: the speed it takes is speed the cap would remove anyway'] });
+          body: `You held the ${f0(mv)} cap on the ${axis} axis for ${(len * dt).toFixed(1)} s, riding close to the grid (${f0(now)} u/s). The cap is per axis, so the more diagonal you ride, the more speed you keep: ${delta}° more off-grid here is worth ≈${f0(dv)} u/s${nb ? ' and still lands on the next ramp' : ''}.`,
+          tips: [`Follow the pink line on the ramp: this ride with ${delta}° more toward the diagonal${nb ? ', ending where it boards the next ramp (pink ring)' : ''}. The pink dot is where you would be`, `Ease ${dir} as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'While you’re at the cap a harder board costs little: most of the speed it takes would be removed by the cap anyway'] });
       }
       s0 = -1;
     }
@@ -1840,10 +1841,10 @@ function* coachSteps(A) {
           const diag = Math.atan2(d[1] / dl, d[0] / dl) * 180 / Math.PI;
           if (gain >= 15) push({ kind: 'incline', i: Math.max(a0, s0 - 60), i2: s1, focus: s0, dv: gain, target: { diag, grid: 0 },
             title: `Maxvel incline: ≈${f0(gain)} u/s to take here`,
-            body: `For ${(len * dt).toFixed(2)} s you sat at the ${mv} cap on ${axis} with almost no ${other} speed while the ramp kept pushing into ${axis}, so the cap deleted that push (energy worth ${f0(raw)} u/s). The ramp slopes across ${other}, so riding it at an angle lets it feed ${other} instead; on surf_the_gloaming that turned the same kind of waste into ≈100 u/s, so ≈${f0(gain)} u/s here.`,
-            tips: [`Drop lower on this ramp before the cap kicks in, then ride back up it at an angle (toward the pink arrow): the slope turns your height into ${other} speed, which isn’t capped, while ${axis} stays at ${mv}`,
-              `That’s ≈${f0(mv + gain)} u/s here instead of ${mv}. The usual rule “stay as high as possible at maxvel” throws this away`,
-              'It trades height for speed: check the next ramp is still reachable from lower down. This is the incline off-grid tech .x uses on surf_the_gloaming (13–15 s)'] });
+            body: `For ${(len * dt).toFixed(2)} s you sat at the ${f0(mv)} cap on ${axis} with almost no ${other} speed while the ramp kept pushing into ${axis}, so the cap deleted that push (energy worth ${f0(raw)} u/s). The ramp also slopes across ${other}: riding it at an angle lets the slope feed ${other} instead. Top runs that use this keep about 15% of such waste, so ≈${f0(gain)} u/s here.`,
+            tips: [`Drop lower on this ramp before the cap kicks in, then ride back up it at an angle (toward the pink arrow): the slope turns your height into ${other} speed, which isn’t capped, while ${axis} stays at ${f0(mv)}`,
+              `That’s ≈${f0(mv + gain)} u/s here instead of ${f0(mv)}. The usual rule “stay as high as possible at maxvel” misses this`,
+              'It trades height for speed: check the next ramp is still reachable from lower down (for an example of the tech, watch .x’s surf_the_gloaming WR at 13–15 s)'] });
         }
       }
       s0 = -1;
