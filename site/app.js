@@ -1828,9 +1828,10 @@ function* coachSteps(A) {
         // it needs a maxvel downhill feeding into a maxvel uphill on the same ride: the drop builds the speed the cap
         // throws away, and the climb back up is where the incline keeps it on the other axis
         const onR = k => T.kind[k] === K.RAMP || T.kind[k] === K.OTHER, vaOf = k => Math.max(Math.abs(F.vx[k]), Math.abs(F.vy[k]));
-        let down = false, upHill = false;
-        for (let k = Math.max(a0, s0 - 40); k <= s1 && !down; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] <= -300) down = true;
-        for (let k = s0; k <= Math.min(a1, s1 + 60) && !upHill; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] >= 100) upHill = true;
+        let kd = -1, upHill = false;   // the climb has to come after the drop
+        for (let k = Math.max(a0, s0 - 40); k <= s1 && kd < 0; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] <= -300) kd = k;
+        const down = kd >= 0;
+        for (let k = Math.max(s0, kd + 1); down && k <= Math.min(a1, s1 + 60) && !upHill; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] >= 100) upHill = true;
         if (n && hl > 0.1 && Math.abs(nb) / hl >= 0.35 && down && upHill) {
           // only part of it can really be turned sideways: calibrated on surf_the_gloaming, where the same waste on t doggy's
           // run (≈650 u/s worth) is what .x turned into ≈100 u/s by using the incline
