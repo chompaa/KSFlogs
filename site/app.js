@@ -1755,7 +1755,7 @@ function coachAnalyse(A) {
         if (n && hl > 0.1 && Math.abs(nb) / hl >= 0.35) {
           // only part of it can really be turned sideways: calibrated on surf_the_gloaming, where the same waste on t doggy's
           // run (≈650 u/s worth) is what .x turned into ≈100 u/s by using the incline
-          const vSide = Math.sqrt(2 * E), raw = Math.sqrt(mv * mv + vSide * vSide) - mv, gain = raw * 0.15, axis = capX ? 'X' : 'Y', other = capX ? 'Y' : 'X';
+          const vSide = Math.sqrt(2 * E), raw = Math.sqrt(mv * mv + vSide * vSide) - mv, gain = Math.min(raw * 0.15, mv * 0.04), axis = capX ? 'X' : 'Y', other = capX ? 'Y' : 'X';
           // up the slope (level part), and the 45° line to ride back up on
           const up = [-n[0] / hl, -n[1] / hl], along = capX ? [Math.sign(F.vx[s0]), 0] : [0, Math.sign(F.vy[s0])];
           const d = [along[0] + (capX ? 0 : up[0]), along[1] + (capX ? up[1] : 0)], dl = Math.hypot(d[0], d[1]) || 1;
