@@ -58,8 +58,7 @@ addEventListener('keydown', e => {
     else if (e.key === 'Tab') closeBox(box, null);
     return;
   }
-// from a search box, arrow down into its suggestions
-  if (e.key === 'ArrowDown' && a && (a.id === 'q' || a.id === 'hq') && shown(sugg)) { e.preventDefault(); suggFrom = a; focusItem(sugg, 0); return; }
+// arrow keys from the search boxes are handled by app.js (it highlights suggestions while focus stays in the box)
   if (e.key === 'Escape') { if (shown(menu)) { closeBox(menu, opener && document.contains(opener) ? opener : null); } if (shown(sugg)) sugg.style.display = 'none'; gtip.style.display = 'none'; }
 });
 
