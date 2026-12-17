@@ -1414,7 +1414,7 @@ function coachAnalyse(A) {
     const r = best.rate, rTxt = Math.abs(r) < 1 ? null : `+${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))}`;
     tech = best.taps === 'strafe' ? `rampstrafe ${best.m === 1 ? 'every face change' : best.m === 2 ? 'every 2nd face change' : 'every 3rd face change'}` : best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? `hold ${keyName} and a yaw` : `hold ${keyName} the whole ramp`;
     dv = gain;
-    tips.push(`The ramp is on your ${sideName}: hold ${keyName} (into the ramp) for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : ' and keep your view still'}. Holding the other key would take you off the ramp`);
+    tips.push(`The ramp is on your ${sideName}: hold ${keyName} (into the ramp) for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps below' : ' and keep your view still'}. Holding the other key for long would take you off the ramp`);
     { let kin = 0, kout = 0, none = 0; for (let i = A0; i < B0; i++) { const sm = F.sm[i]; if (sm * key > 0) kin++; else if (sm * key < 0) kout++; else none++; }
       const n = Math.max(1, B0 - A0), pc = v => Math.round(v / n * 100) + '%';
       tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`); }
