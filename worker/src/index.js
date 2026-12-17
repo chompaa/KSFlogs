@@ -42,7 +42,7 @@ const bumpVer = env => env.DB.prepare("UPDATE kv SET v = v + 1 WHERE k = 'ver'")
 function cors(req, env, extra = {}) {
   const origin = req.headers.get('Origin') || '';
   const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-  const h = { 'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '86400', Vary: 'Origin', ...extra };
+  const h = { 'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Model-Version', 'Access-Control-Max-Age': '86400', Vary: 'Origin', ...extra };
   h['Access-Control-Allow-Origin'] = req.method === 'GET' ? '*' : (allowed.includes(origin) ? origin : 'null');
   return h;
 }
@@ -304,8 +304,10 @@ async function mapPut(req, env, map) {
   const admin = isAdmin(req, env);
   const user = admin ? null : await readToken(env, (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')).catch(() => null);
   if (!admin && !user) return json(req, env, { error: 'Sign in through Steam to add maps to KSFlogs' }, 401);
-  const key = 'maps/' + map.toLowerCase() + '.ksfm';
-  if (!admin && await env.RECS.head(key)) return json(req, env, { status: 'exists' });
+  const key = 'maps/' + map.toLowerCase() + '.ksfm', ver = Math.max(1, Math.min(99, +req.headers.get('X-Model-Version') || 1));
+  // anyone signed in may replace a map built by an older version of the map reader (e.g. one without models)
+  const prev = await env.RECS.head(key);
+  if (!admin && prev && ver <= (+(prev.customMetadata || {}).v || 1)) return json(req, env, { status: 'exists' });
   const len = +req.headers.get('Content-Length') || 0; if (len > MAP_MAX) return json(req, env, { error: 'Too large' }, 413);
   const u8 = new Uint8Array(await req.arrayBuffer());
   if (u8.length > MAP_MAX || u8.length < 64) return json(req, env, { error: 'Bad size' }, 413);
@@ -317,9 +319,9 @@ async function mapPut(req, env, map) {
   }
   const cap = +env.STORAGE_CAP_BYTES || 9.5e9, used = await kvGet(env, 'bytes');
   if (used + u8.length > cap) return json(req, env, { error: 'Storage is full' }, 507);
-  const old = await env.RECS.head(key);
-  await env.RECS.put(key, u8, { httpMetadata: { contentType: 'application/octet-stream' }, customMetadata: { by: user ? user.sid : 'admin' } });
-  const idx = await mapsIndex(env); idx[map.toLowerCase()] = u8.length;
+  const old = prev;
+  await env.RECS.put(key, u8, { httpMetadata: { contentType: 'application/octet-stream' }, customMetadata: { by: user ? user.sid : 'admin', v: String(ver) } });
+  const idx = await mapsIndex(env); idx[map.toLowerCase()] = [u8.length, ver];
   await env.RECS.put(MAPS_INDEX, JSON.stringify(idx), { httpMetadata: { contentType: 'application/json' } });
   await caches.default.delete(new Request('https://ksflogs-cache/maps-index'));
   await env.DB.prepare("UPDATE kv SET v = v + ? WHERE k = 'bytes'").bind(u8.length - (old ? old.size : 0)).run();

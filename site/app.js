@@ -110,7 +110,7 @@ const GETTINGMAP = new Map();
 async function loadMaps3D() { if (!API) return; try { const r = await fetch(`${API}/api/maps`); if (r.ok) { MAPS3D = (await r.json()).maps || {}; mapsArrived(); } } catch (e) { /* the viewer still works without */ } }
 // the list arrives after the first render: update badges and the open viewer in place (a full re-render would lose the route)
 function mapsArrived() {
-  document.querySelectorAll('.getrec[data-getmap]').forEach(el => { if (map3d(el.dataset.getmap)) el.outerHTML = '<span style="color:#2bdd66" title="Replays of this map show the real map">3D map ✓</span>'; });
+  document.querySelectorAll('[data-getmap]').forEach(el => { const n = el.dataset.getmap; if (!map3d(n)) return; if (!map3dOld(n)) { if (el.classList.contains('getrec')) el.outerHTML = '<span style="color:#2bdd66" title="Replays of this map show the real map">3D map ✓</span>'; } else el.outerHTML = mapGetBtn(n, el.classList.contains('getrec') ? 'getrec' : 'btn'); });
   if (RV && RV.mapReady) RV.mapReady();
 }
 async function loadHosted() {
@@ -2099,14 +2099,17 @@ async function requestLog(file) {
 }
 // ---------- maps: download from ksf.surf once, keep the compact 3D model on KSFlogs for everyone
 const map3d = name => !!name && !!MAPS3D[name.toLowerCase()];
+// stored by an older map reader (e.g. before models were drawn): anyone signed in can rebuild it
+const map3dOld = name => { const e = name && MAPS3D[name.toLowerCase()]; return !!e && (Array.isArray(e) ? e[1] : 1) < KSFBSP.MODEL_VER; };
 function mapCtl() {
   const A = S.A, name = A && A.map ? A.map.name : null, have = S.mapGeo && (!name || S.mapGeo.name.toLowerCase() === name.toLowerCase());
   const touch = `<button class="btn ${MAPVIEW.touch ? 'on' : ''}" data-rvtog="touch" title="Ramp surfaces you touched (red where a board was too steep)">Touched</button>`;
+  if (name && map3dOld(name) && (ME || adminToken())) return mapGetBtn(name, 'btn') + `<button class="btn ${MAPVIEW.geo ? 'on' : ''}" data-rvtog="geo" title="Show or hide the map">Geometry</button><button class="btn ${MAPVIEW.tex ? 'on' : ''}" data-rvtog="tex">Textures</button>` + touch;
   if (have || map3d(name)) return `<button class="btn ${MAPVIEW.geo ? 'on' : ''}" data-rvtog="geo" title="Show or hide the map">Geometry</button><button class="btn ${MAPVIEW.tex ? 'on' : ''}" data-rvtog="tex" title="Textures from the map (stock surfaces in their average colour), or flat colours with teal ramps">Textures</button>` + touch;
   return (name ? mapGetBtn(name, 'btn') : '') + touch;
 }
-function mapGetBtn(name, cls) { const st = GETTINGMAP.get(name.toLowerCase()); return `<span class="${cls || 'getrec'}" data-getmap="${esc(name)}" title="Downloads ${esc(name)} from ksf.surf and keeps its 3D model on KSFlogs, so every replay of this map shows it">${st ? esc(st) + '…' : '⬇ Download map'}</span>`; }
-function mapBadge(map) { return map3d(map.name) ? ' · <span style="color:#2bdd66" title="Replays of this map show the real map">3D map ✓</span>' : ' · ' + mapGetBtn(map.name); }
+function mapGetBtn(name, cls) { const st = GETTINGMAP.get(name.toLowerCase()); const old = map3dOld(name); return `<span class="${cls || 'getrec'}" data-getmap="${esc(name)}" title="${old ? 'This map was stored before models (prop ramps) were drawn: rebuild it from ksf.surf' : `Downloads ${esc(name)} from ksf.surf and keeps its 3D model on KSFlogs, so every replay of this map shows it`}">${st ? esc(st) + '…' : old ? '⟳ Update 3D map' : '⬇ Download map'}</span>`; }
+function mapBadge(map) { return map3d(map.name) && !map3dOld(map.name) ? ' · <span style="color:#2bdd66" title="Replays of this map show the real map">3D map ✓</span>' : ' · ' + mapGetBtn(map.name); }
 async function downloadMap(name) {
   const key = name.toLowerCase(); if (GETTINGMAP.has(key)) return;
   if (!ME && !adminToken()) { flash('Sign in through Steam (top right) to add maps to KSFlogs', true); return; }
@@ -2119,10 +2122,10 @@ async function downloadMap(name) {
     const { gz, model } = await KSFBSP.fromZipOrBsp(zip, name + '.zip', t => step(t[0].toUpperCase() + t.slice(1)));
     model.name = name;
     step('Saving');
-    const up = await fetch(`${API}/api/map/${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Authorization: 'Bearer ' + (adminToken() || ME.tok) }, body: gz });
+    const up = await fetch(`${API}/api/map/${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Model-Version': String(KSFBSP.MODEL_VER), Authorization: 'Bearer ' + (adminToken() || ME.tok) }, body: gz });
     const j = await up.json().catch(() => ({}));
     if (!up.ok) throw new Error(j.error || 'HTTP ' + up.status);
-    MAPS3D[key] = gz.byteLength; S.mapGeo = model;
+    MAPS3D[key] = [gz.byteLength, KSFBSP.MODEL_VER]; S.mapGeo = model; if (S.A) S.A._coach = null;
     flash(`${name} is on KSFlogs now: ${Math.round(model.tris).toLocaleString()} triangles, ${model.tex.length} textures, ${(gz.byteLength / 1e6).toFixed(1)} MB`);
   } catch (err) { flash('Couldn’t add the map: ' + err.message, true); }
   finally { GETTINGMAP.delete(key); renderAll(); }

@@ -12,6 +12,7 @@
   'use strict';
   const SURF_SKY2D = 0x2, SURF_SKY = 0x4, SURF_TRIGGER = 0x40, SURF_NODRAW = 0x80, SURF_HINT = 0x100, SURF_SKIP = 0x200;
   const TEX_MAX = 256, TEX_BUDGET = 4e6;
+  const MODEL_VER = 2;   // 2: models (props) included
 
   // ---------------------------------------------------------------- zip (map downloads and the BSP pakfile)
   function zipEntries(u8) {
@@ -378,7 +379,7 @@
   const pad4 = n => (n + 3) & ~3;
   async function pack(M) {
     let nIdx = 0; for (const g of M.groups) nIdx += g.idx.length;
-    const head = { v: 1, name: M.name, bsp: M.version, faces: M.faces, props: M.props, nV: M.pos.length / 3, nI: nIdx, bounds: M.bounds,
+    const head = { v: MODEL_VER, name: M.name, bsp: M.version, faces: M.faces, props: M.props, nV: M.pos.length / 3, nI: nIdx, bounds: M.bounds,
       groups: M.groups.map(g => ({ name: g.name, c: g.c, t: g.t, a: g.a, n: g.idx.length })), tex: M.textures.map(t => ({ w: t.w, h: t.h, type: t.type, len: t.u8.length })) };
     const hj = new TextEncoder().encode(JSON.stringify(head)), nV = head.nV;
     let size = 12 + pad4(hj.length) + nV * 12 + nV * 8 + pad4(nV * 3) + nIdx * 4; for (const t of M.textures) size += pad4(t.u8.length);
@@ -403,7 +404,7 @@
     const idx = new Uint32Array(u8.buffer, o, head.nI); o += head.nI * 4;
     const tex = head.tex.map(t => { const b = new Blob([u8.subarray(o, o + t.len)], { type: t.type }); o += pad4(t.len); return Object.assign({ blob: b }, t); });
     let s = 0; const groups = head.groups.map(g => { const r = Object.assign({ start: s }, g); s += g.n; return r; });
-    return { name: head.name, pos, uv, nrm, idx, groups, tex, bounds: head.bounds, faces: head.faces, props: head.props, tris: head.nI / 3, bytes: gz.byteLength };
+    return { ver: head.v || 1, name: head.name, pos, uv, nrm, idx, groups, tex, bounds: head.bounds, faces: head.faces, props: head.props, tris: head.nI / 3, bytes: gz.byteLength };
   }
 
   // ---------------------------------------------------------------- whole pipeline: map zip (or .bsp) → package
@@ -425,5 +426,5 @@
     if (/\.bz2$/i.test(file.name)) throw new Error('Please extract the .bsp.bz2 (e.g. with 7-Zip) and drop the .bsp');
     return fromZipOrBsp(new Uint8Array(await file.arrayBuffer()), file.name);
   }
-  root.KSFBSP = { buildModel, pack, unpack, fromZipOrBsp, loadMapFile, readVTF, zipEntries };
+  root.KSFBSP = { MODEL_VER, buildModel, pack, unpack, fromZipOrBsp, loadMapFile, readVTF, zipEntries };
 })(typeof window !== 'undefined' ? window : globalThis);
