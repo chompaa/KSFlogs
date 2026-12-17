@@ -264,12 +264,12 @@ function poolFor(map, self) {
   const sameRuns = (map && I.byMap.get(map.name)) || [];
   const same = POOLS.get('m:' + (map ? map.name : '')) || buildPool('m:' + (map ? map.name : ''), sameRuns, map ? map.name + ' logs' : 'logs');
   const others = P => P.runs.length - (P.files.has(self) ? 1 : 0);
-  let pool = same;
-  if (others(pool) < 5 && map) {
+  // skill parses only ever compare against the same map: boards, angles and speeds differ too much between maps
+  const pool = same;
+  if (false) {
     const key = `t:${map.tier}:${map.linear}`;
     pool = POOLS.get(key) || buildPool(key, allRefRuns().filter(r => { if (r.unv || logFlag(r)) return false; const m = MAPS.get(r.map); return m && m.linear === map.linear && Math.abs(m.tier - map.tier) <= 1; }), `tier ${Math.max(1, map.tier - 1)}–${map.tier + 1} ${map.linear ? 'linear' : 'staged'} map logs`);
   }
-  if (others(pool) < 20) pool = POOLS.get('all') || buildPool('all', allRefRuns().filter(r => !r.unv && !logFlag(r)), 'logs on all maps');
   return { same, pool, scope: pool.scope, selfInPool: pool.files.has(self), selfInSame: same.files.has(self) };
 }
 // a map's stages (staged) or start/checkpoint/end legs (linear); logs with another count can't be compared split by split
@@ -333,7 +333,8 @@ function logParse(r) {
   o = { time: map ? timeParse(map, r.time, r.rank, r.file) : { p: NaN, tip: '' }, skill: skillParses(r.s, map, r.file) };
   I.parse.set(r.file, o); return o;
 }
-const metricTip = (m, x) => ptip(m.n + ' Performance Comparison', x.p, x.scope, x.n, `${esc(m.d)}<br>Your value: ${m.f ? m.f(x.v) : f0(x.v)}`);
+const provNote = n => n < FEW ? `<div class="tt-n" style="color:#ffb100">Provisional: only ${n} other log${n === 1 ? '' : 's'} on this map to compare with.</div>` : '';
+const metricTip = (m, x) => ptip(m.n + ' Performance Comparison', x.p, x.scope, x.n, `${esc(m.d)}<br>Your value: ${m.f ? m.f(x.v) : f0(x.v)}${isFinite(x.p) ? '' : '<br>No other logs on this map to compare with yet.'}`) + (isFinite(x.p) ? provNote(x.n) : '');
 const skillTip = sk => ptip('Skill Performance Comparison', sk.skill, sk.scope, sk.metrics.sync.n, 'Median of these parses, each compared against the same logs:<br>' + METRICS.map(m => `${m.n}: <b style="color:${QCOL(sk.metrics[m.k].p)}">${isFinite(sk.metrics[m.k].p) ? Math.floor(sk.metrics[m.k].p) : '–'}</b> <span style="color:#777">(${m.f(sk.metrics[m.k].v)})</span>`).join('<br>'));
 const zoneTip = (z, name) => ptip(name + ' Performance Comparison', z.p, 'logs of this map with the same zones', z.n, isFinite(z.best) ? `Best ${tfmt(z.best * .015)}${z.bestBy ? ' by ' + esc(z.bestBy.player) : ''}` : '');
 function computeParses(run) {
@@ -1336,7 +1337,7 @@ const logNameLink = (r, color, cls) => hasRec(r) ? `<a href="#" class="${cls || 
 function metricCell(r, k) {
   const sk = logParse(r).skill, x = sk.metrics[k], m = METRICS.find(q => q.k === k);
   if (!x || !isFinite(x.v)) return '<span style="color:#555">—</span>';
-  return `<span class="num" style="color:${isFinite(x.p) ? QCOL(x.p) : '#ddd'}"${tipAttr(metricTip(m, x))}>${m.f(x.v)}</span>`;
+  return `<span class="num${isFinite(x.p) && x.n < FEW ? ' few' : ''}" style="color:${isFinite(x.p) ? QCOL(x.p) : '#ddd'}"${tipAttr(metricTip(m, x))}>${m.f(x.v)}</span>`;
 }
 const isSnapshot = r => !!r.rank && !r.hosted && !r.local && !HOSTED.has(r.file);
 const hasRec = r => S.runs.some(x => x.name === r.file) || HOSTED.has(r.file) || LOCALREC.has(r.file) || (LIB && LIB.some(e => e.file === r.file));
@@ -1534,7 +1535,8 @@ const BOARDS = [
   { k: 'sync', n: 'Sync', m: 'sync' }, { k: 'airEff', n: 'Gain', m: 'airEff' }, { k: 'acc', n: 'Strafe Angle %', m: 'acc' },
   { k: 'impMed', n: 'Boarding Angle', m: 'impMed' }, { k: 'keepPct', n: 'Speed Kept', m: 'keepPct' }, { k: 'logs', n: 'Most Logs', home: false, d: 'logs uploaded', val: x => x.logs, fmt: f0, par: x => x.best }
 ];
-BOARDS.forEach(B => { if (!B.m) return; const M = METRICS.find(m => m.k === B.m); B.d = M.d + ' · average over maps (5+ maps)'; B.min = 5; B.val = x => x.mv[B.m]; B.fmt = M.f; B.lo = !M.hi; B.par = x => x.mp[B.m]; });
+// skill boards rank the average parse (each run compared only with others on its own map), adjusted for map count like Performance
+BOARDS.forEach(B => { if (!B.m) return; const M = METRICS.find(m => m.k === B.m); B.d = `average ${M.n} parse: each of your best runs is compared only with other runs on the same map, so maps with harder boards or angles don’t hold you back. Adjusted for map count (everyone starts with 5 maps at 50) · ${M.d}`; B.min = 3; B.val = x => x.ma[B.m]; B.fmt = f1; B.lo = false; B.par = x => x.ma[B.m]; });
 // Leaderboard averages are confidence-adjusted: everyone starts with ADJ_K phantom maps at an average result, so a
 // player with one or two great maps can't top a board, while players with many maps converge on their real average.
 const ADJ_K = 5, adjAvg = (vals, prior) => { const v = vals.filter(isFinite); return v.length ? (v.reduce((p, x) => p + x, 0) + ADJ_K * prior) / (v.length + ADJ_K) : NaN; };
@@ -1543,11 +1545,12 @@ function playerStats(type) {
   return [...idx().players.values()].map(P => {
     const rows = playerRows(P, f); if (!rows.length) return null;
     const mv = {}, mp = {};
-    METRICS.forEach(m => { mv[m.k] = mean(rows.map(x => dv(x.best.s)[m.k])); mp[m.k] = mean(rows.map(x => x.lp.skill.metrics[m.k].p)); });
+    const ma = {};
+    METRICS.forEach(m => { mv[m.k] = mean(rows.map(x => dv(x.best.s)[m.k])); const ps = rows.map(x => x.lp.skill.metrics[m.k].p); mp[m.k] = mean(ps.filter(isFinite)); ma[m.k] = adjAvg(ps, 50); });
     const tp = rows.map(x => x.lp.time.p), sp = rows.map(x => x.lp.skill.skill), paces = rows.map(x => { const m = MAPS.get(x.best.map); return m && m.wr > 0 ? Math.min(1, m.wr / x.best.time) : NaN; });
     return { P, n: rows.length, logs: rows.reduce((p, x) => p + x.n, 0), perf: adjAvg(tp, 50), exec: adjAvg(sp, 50),
       pace: adjAvg(paces, 0.95), paceRaw: mean(paces.filter(isFinite)),
-      best: mean(rows.map(x => x.lp.time.p)), sk: mean(rows.map(x => x.lp.skill.skill)), wrs: rows.filter(x => x.lp.time.rank === 1).length, mv, mp };
+      best: mean(rows.map(x => x.lp.time.p)), sk: mean(rows.map(x => x.lp.skill.skill)), wrs: rows.filter(x => x.lp.time.rank === 1).length, mv, mp, ma };
   }).filter(Boolean);
 }
 function rankBoard(list, B) { return list.filter(x => x.n >= (B.min || 1) && isFinite(B.val(x)) && (B.k !== 'wrs' || x.wrs > 0)).sort((x, y) => B.lo ? B.val(x) - B.val(y) : B.val(y) - B.val(x)); }
@@ -1688,7 +1691,7 @@ PAGES.about = () => `<div class="doc"><h1>About KSFlogs</h1>
   <p>A parse is a number from 0 to 100 showing how a run compares with everyone else. The colours follow Warcraft Logs:
   <span class="qrow">${[[100, '100'], [99, '99'], [95, '95–98'], [75, '75–94'], [50, '50–74'], [25, '25–49'], [0, '0–24']].map(([p, l]) => `<b style="color:${QCOL(p)}">${l}</b>`).join(' ')}</span></p>
   <p><b>Time parse</b>: where the time would place on the map’s full leaderboard, out of every player who has completed it. A parse of 90 means the time beats 90% of them. The top 20 and the completion count come from ksf.surf; below the top 20 the place is estimated from logged players’ best times, and the hover says so. Estimates based on fewer than 10 players are underlined with dots and marked “provisional”.</p>
-  <p><b>Skill parses</b> (sync, gain, strafe angle, boarding and so on) compare the run with other logged runs on the same map, or similar maps when a map has few logs. The <b>Skill</b> number is the median of them.</p>
+  <p><b>Skill parses</b> (sync, gain, strafe angle, boarding and so on) compare the run only with other logged runs on the same map, because some maps have much harder boards and angles than others. With fewer than 10 other logs on a map they are marked provisional. The <b>Skill</b> number is the median of them, and the skill leaderboards rank each player’s average skill parse, adjusted for how many maps they have.</p>
   <p><b>Stage and checkpoint parses</b> compare each split with the same split in other logs of the map.</p>
   <h2>Flags</h2>
   <p><span class="flag fl-red">⚑</span> <b>Suspected cheat</b>: the replay shows something a player can’t do, such as speed gained in mid-air that strafing can’t explain, top speed above the map’s cap, or machine-perfect strafing. <span class="flag fl-yellow">!</span> <b>Bad or outdated</b>: usually a run on an older version of the map (faster than the current WR) or one whose stages don’t match the map. Flagged logs are shown but never count towards parses or rankings. Hover a flag to see why.</p>
