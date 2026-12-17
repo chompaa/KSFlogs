@@ -1368,7 +1368,7 @@ function coachAnalyse(A) {
     const turnKey = isCurve && curveSign ? (curveSign > 0 ? -400 : 400) : null;
     const bInto = searchKey(key), bTurn = turnKey !== null && turnKey !== key ? searchKey(turnKey) : null;
     let best = bInto, useKey = key, alt = null;
-    if (bTurn && (!best || bTurn.v > best.v)) { alt = best ? { v: best.v, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
+    if (bTurn && (!best || bTurn.v >= best.v - 2)) {   // a tie goes to strafing into the turn, the usual curve technique alt = best ? { v: best.v, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
     else if (bTurn) alt = { v: bTurn.v, rate: bTurn.rate, key: turnKey };
     if (!best) return null;
     return { best, mine, key: useKey, into: key, alt, keyName: useKey > 0 ? 'D' : 'A', intoName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
@@ -1440,7 +1440,8 @@ function coachAnalyse(A) {
     const r = best.rate, rTxt = Math.abs(r) < 1 ? null : `+${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))}`;
     tech = best.taps === 'strafe' ? `rampstrafe ${best.m === 1 ? 'every face change' : best.m === 2 ? 'every 2nd face change' : 'every 3rd face change'}` : best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? `hold ${keyName} and a yaw` : `hold ${keyName} the whole ramp`;
     dv = gain;
-    tips.push(keyName !== intoName ? `The ramp is on your ${sideName}, but on this curve strafing into the turn wins: hold ${keyName} (not ${intoName}) for the whole` : `The ramp is on your ${sideName}: hold ${keyName} (into the ramp) for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps below' : ' and keep your view still'}. Holding the other key for long would take you off the ramp`);
+    const keyLead = keyName !== intoName ? `The ramp is on your ${sideName}, but on this curve strafing into the turn wins: hold ${keyName} (not ${intoName})` : `The ramp is on your ${sideName}: hold ${keyName} (into the ramp)`;
+    tips.push(`${keyLead} for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps below' : ' and keep your view still'}. Holding the other key for long would take you off the ramp`);
     { let kin = 0, kout = 0, none = 0; for (let i = A0; i < B0; i++) { const sm = F.sm[i]; if (sm * key > 0) kin++; else if (sm * key < 0) kout++; else none++; }
       const n = Math.max(1, B0 - A0), pc = v => Math.round(v / n * 100) + '%';
       tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`); }
