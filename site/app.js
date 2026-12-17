@@ -1528,33 +1528,51 @@ function coachAnalyse(A) {
     const du = D[0] * u[0] + D[1] * u[1], dw = D[0] * w[0] + D[1] * w[1] + D[2] * w[2];
     return Math.abs(dw) <= 128 && Math.abs(du) <= 1200;
   }
+  // The suggested line as a change to YOUR ride. On the ramp: your ride plus the effect of easing toward the diagonal
+  // (simulated with and without the turn). After leaving it: you re-aim in the air, so the line ends exactly where you
+  // boarded the next ramp, and the re-aim has to be one you could make in the time you have in the air.
   function perturbed(f, L0, Ld, nb) {
-    const n = Math.min(L0.pts.length, Ld.pts.length), pts = [], face = [], spd = [];
-    for (let k = 0; k < n && f + k <= a1; k++) {
-      const q = f + k, o = [Ld.pts[k][0] - L0.pts[k][0], Ld.pts[k][1] - L0.pts[k][1], Ld.pts[k][2] - L0.pts[k][2]];
-      pts.push([F.x[q] + o[0], F.y[q] + o[1], F.z[q] + o[2]]); face.push(T.kind[q] === K.RAMP ? [T.nx[q], T.ny[q], T.nz[q]] : null); spd.push(T.spd[q] + Ld.spd[k] - L0.spd[k]);
+    const n = Math.min(L0.pts.length, Ld.pts.length);
+    const onRamp = T.kind[f] === K.RAMP, exitK = onRamp ? Math.min(n - 1, (rideEnd(f) ?? f) - f) : 0;
+    const endK = nb ? Math.min(n - 1, nb.a - f) : n - 1;
+    if (endK < 2) return { ok: false, why: 'too short' };
+    const off = k => [Ld.pts[k][0] - L0.pts[k][0], Ld.pts[k][1] - L0.pts[k][1], Ld.pts[k][2] - L0.pts[k][2]];
+    const dS = k => Ld.spd[k] - L0.spd[k];
+    let offAt, spdAt;
+    if (onRamp) {
+      const oe = off(exitK), se = dS(exitK), span = Math.max(1, endK - exitK);
+      offAt = k => k <= exitK ? off(k) : oe.map(v => v * (1 - (k - exitK) / span));
+      spdAt = k => k <= exitK ? dS(k) : se * (1 - (k - exitK) / span);
+      // can the air time absorb the re-aim? (~800 u/s² of sideways control from air strafing at speed)
+      const flightT = span * dt, need = Math.hypot(oe[0], oe[1]);
+      if (nb && need > 0.5 * 800 * flightT * flightT) return { ok: false, why: 'no room to re-aim' };
+    } else {
+      // turning in the air: ease toward the diagonal, then come back onto the line to the same board
+      const oe = off(endK);
+      offAt = k => { const o = off(k), s2 = k / endK; return [o[0] - oe[0] * s2, o[1] - oe[1] * s2, o[2] - oe[2] * s2]; };
+      spdAt = k => dS(k) * (1 - k / endK);
+      let bulge = 0; for (let k = 0; k <= endK; k += 3) bulge = Math.max(bulge, Math.hypot(...offAt(k).slice(0, 2)));
+      if (bulge > 160) return { ok: false, why: 'bulge' };
     }
-    const L = { f, pts, face, spd, cross: null, nN: null, ok: true };
-    // stays on the faces you rode: the real face when the map is loaded, otherwise within ~128 u up/down of your line
-    for (let k = 0; k < pts.length; k += 3) {
+    const pts = [], face = [], spd = [];
+    for (let k = 0; k <= endK; k++) {
+      const q = f + k, o = offAt(k);
+      pts.push([F.x[q] + o[0], F.y[q] + o[1], F.z[q] + o[2]]);
+      face.push(T.kind[q] === K.RAMP && (!onRamp || k <= exitK) ? [T.nx[q], T.ny[q], T.nz[q]] : null);
+      spd.push(T.spd[q] + spdAt(k));
+    }
+    // the part on the ramp stays on the face you rode: the real face when the map is loaded, else within ~64 u of your line
+    for (let k = 0; k <= exitK && onRamp; k += 2) {
       const nn = face[k]; if (!nn) continue;
       if (geo) { if (!onRealFace([pts[k][0] - 16 * Math.sign(nn[0]), pts[k][1] - 16 * Math.sign(nn[1]), pts[k][2]], nn)) return { ok: false, why: 'off face' }; }
       else {
         const hl = Math.hypot(nn[0], nn[1]) || 1, ux = -nn[1] / hl, uy = nn[0] / hl, wx = -nn[2] * uy, wy = nn[2] * ux, wz = nn[0] * uy - nn[1] * ux, q = f + k;
-        if (Math.abs((pts[k][0] - F.x[q]) * wx + (pts[k][1] - F.y[q]) * wy + (pts[k][2] - F.z[q]) * wz) > 128) return { ok: false, why: 'drift' };
-      }
-    }
-    // a short hop has to land on the next ramp where you boarded it; a long flight can be lined up again in the air
-    if (nb) {
-      const flight = (nb.a - (T.kind[f] === K.RAMP ? (rideEnd(f) ?? f) : f)) * dt, k = nb.a - f;
-      if (flight <= 0.5 && k < pts.length) {
-        const nN = [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]], D = [pts[k][0] - F.x[nb.a], pts[k][1] - F.y[nb.a], pts[k][2] - F.z[nb.a]];
-        const hl = Math.hypot(nN[0], nN[1]) || 1, u = [-nN[1] / hl, nN[0] / hl, 0], w = [nN[1] * u[2] - nN[2] * u[1], nN[2] * u[0] - nN[0] * u[2], nN[0] * u[1] - nN[1] * u[0]];
-        if (Math.abs(D[0] * w[0] + D[1] * w[1] + D[2] * w[2]) > 128 || Math.abs(D[0] * u[0] + D[1] * u[1]) > 1200) return { ok: false, why: 'misses next ramp' };
-        L.cross = { k, p: pts[k] }; L.nN = nN; pts.length = Math.min(pts.length, k + 1);
+        if (Math.abs((pts[k][0] - F.x[q]) * wx + (pts[k][1] - F.y[q]) * wy + (pts[k][2] - F.z[q]) * wz) > 64) return { ok: false, why: 'drift' };
       }
     }
     if (geo && pathBlocked(geo, pts, pts.map((_, k) => [F.x[f + k], F.y[f + k], F.z[f + k]]))) return { ok: false, why: 'wall' };
+    const L = { f, pts, face, spd, cross: null, nN: null, ok: true, exitK };
+    if (nb) { L.nN = [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]]; L.cross = { k: endK, p: pts[endK] }; }
     return L;
   }
   // ---- maxvel: the cap is per axis, so riding further off the grid (toward a diagonal) carries more speed at the cap
