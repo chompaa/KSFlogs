@@ -1287,7 +1287,7 @@ function coachAnalyse(A) {
     push({ kind: 'slam', i: r.a - 20, i2: r.a + 8, focus: r.a, dv,
       title: `Hard board: ${r.impact.toFixed(1)}° into the ramp`,
       body: `You met this ramp ${r.impact.toFixed(1)}° into its surface (clean boards stay under ${R.opt.slamDeg}°). The impact cost ${f0(dv)} u/s.`,
-      tips: [r.approachPitch > r.surfacePitch + 3 ? `You fell at ${r.approachPitch.toFixed(0)}° onto a ${r.surfacePitch.toFixed(0)}° slope: board higher up the ramp, or start the drop earlier so you arrive flatter` : `Line up with the ramp before landing: you came in ${Math.abs(90 - r.headingVsFall).toFixed(0)}° off its riding direction`, `Touch the ramp the way you’ll ride it, not across it`] });
+      tips: [r.approachPitch > Math.abs(r.surfacePitch) + 3 ? `You were falling at ${r.approachPitch.toFixed(0)}° while the ramp only drops ${Math.abs(r.surfacePitch).toFixed(0)}° along your path: board higher up the ramp, or start the drop earlier so you arrive flatter` : `Line up with the ramp before landing: you came in ${Math.abs(90 - r.headingVsFall).toFixed(0)}° off its riding direction`, `Touch the ramp the way you’ll ride it, not across it`] });
   }
 
   // ---- collisions
