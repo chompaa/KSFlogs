@@ -1632,6 +1632,8 @@ async function coachCompare(A) {
   }
   return A._cmp;
 }
+// developer hook for checking the coach from the browser console
+window.KSFDEBUG = () => ({ S, idx, coachAnalyse, coachCompare, bestPerPlayer, hasRec, logFlag, MAPS3D });
 function coachPanel() {
   const C = coachAnalyse(S.A);
   if (!C.moments.length) return panel('Coach', '', `<div style="color:#aaa">${C.cmpPending ? 'Comparing with the top runs on this map… ' : ''}Nothing stood out in the physics: no big seam losses, idle air, yaw-speed or off-grid maxvel problems in this run.${C.absorbed ? ` ${C.absorbed} speed loss${C.absorbed === 1 ? ' was' : 'es were'} ignored because you stayed at the maxvel cap through ${C.absorbed === 1 ? 'it' : 'them'}.` : ''}</div>`);
