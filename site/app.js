@@ -1321,14 +1321,30 @@ function coachAnalyse(A) {
     const mine = run(k => ({ yaw: F.yaw[k], fm: F.fm[k - 1], sm: F.sm[k - 1] }));
     if (!mine || Math.abs(mine.v - T.spd3[B0]) > Math.max(15, T.spd3[B0] * 0.02)) return null;   // the model doesn't match this ride: say nothing
     let best = null;
+    const consider = (res, c) => { if (res && res.ok && (!best || res.v > best.v + 0.5)) best = Object.assign({ v: res.v }, c); };
     for (let rate = -45; rate <= 45; rate += 2.5) for (const taps of ['none', 'opp', 'release']) {
-      const res = run(k => {
+      consider(run(k => {
         let sm = key;
         if (taps === 'opp' && seamT.some(t => k >= t - 3 && k <= t + 1)) sm = -key;
         if (taps === 'release' && seamT.some(t => k >= t - 2 && k <= t)) sm = 0;
         return { yaw: F.yaw[A0] + rate * (k - A0) * dt, fm: 0, sm };
-      });
-      if (res && res.ok && (!best || res.v > best.v + 0.5)) best = { v: res.v, rate, taps };
+      }), { rate, taps });
+    }
+    // rampstrafing: a short yaw burst timed to the face changes (every one, every 2nd or every 3rd), with your key,
+    // the opposite key or no key during the burst, on top of a still view or the best steady turn
+    if (seamT.length) {
+      const bases = [...new Set([0, best ? best.rate : 0])];
+      for (const base of bases) for (const m of [1, 2, 3]) for (let ph = 0; ph < m && ph < seamT.length; ph++) {
+        const pick = seamT.filter((_, j) => j % m === ph); if (!pick.length) continue;
+        for (const th of [1, 2, 3, 4, 6, 8]) for (const sg of [1, -1]) for (const L of [4, 6, 8]) for (const o of [-2, 1]) for (const tk of [key, -key, 0]) {
+          const starts = pick.map(t => t + o - L);
+          consider(run(k => {
+            let yaw = F.yaw[A0] + base * (k - A0) * dt, sm = key;
+            for (const st of starts) { if (k >= st) yaw += sg * th * Math.min(1, (k - st) / L); if (k >= st && k < st + L) sm = tk; }
+            return { yaw, fm: 0, sm };
+          }), { rate: base, taps: 'strafe', m, ph, th, sg, L, o, tk, n: pick.length });
+        }
+      }
     }
     if (!best) return null;
     return { best, mine, key, keyName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
@@ -1396,12 +1412,17 @@ function coachAnalyse(A) {
     const gain = best.v - mine.v;
     if (gain < 5) continue;
     const r = best.rate, rTxt = Math.abs(r) < 1 ? null : `+${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))}`;
-    tech = best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? `hold ${keyName} and a yaw` : `hold ${keyName} the whole ramp`;
+    tech = best.taps === 'strafe' ? `rampstrafe ${best.m === 1 ? 'every face change' : best.m === 2 ? 'every 2nd face change' : 'every 3rd face change'}` : best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? `hold ${keyName} and a yaw` : `hold ${keyName} the whole ramp`;
     dv = gain;
     tips.push(`The ramp is on your ${sideName}: hold ${keyName} (into the ramp) for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : ' and keep your view still'}. Holding the other key would take you off the ramp`);
     { let kin = 0, kout = 0, none = 0; for (let i = A0; i < B0; i++) { const sm = F.sm[i]; if (sm * key > 0) kin++; else if (sm * key < 0) kout++; else none++; }
       const n = Math.max(1, B0 - A0), pc = v => Math.round(v / n * 100) + '%';
-      if (kin < n * 0.95) tips.push(`What you held: ${keyName} ${pc(kin)} of the ride, ${keyName === 'A' ? 'D' : 'A'} ${pc(kout)}, nothing ${pc(none)}`); }
+      tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`); }
+    if (best.taps === 'strafe') {
+      const kn = best.tk === key ? keyName : best.tk === 0 ? 'no key' : (keyName === 'A' ? 'D' : 'A'), side = best.sg > 0 ? 'left' : 'right';
+      const when = segs.slice(1).filter((_, j) => j % best.m === best.ph).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 6).join(', ');
+      tips.push(`Rampstrafe ${best.m === 1 ? 'every face change' : `every ${best.m === 2 ? '2nd' : '3rd'} face change`} (${best.n}×, at ${when} into the ramp): tap +${side} at cl_yawspeed ${yawspd(best.th / (best.L * dt))} for ${best.L} ticks (${(best.L * dt).toFixed(3)} s ≈ ${best.th}°) ${best.o < 0 ? `ending ${-best.o} ticks before` : `ending ${best.o} tick${best.o === 1 ? '' : 's'} after`} the seam, holding ${kn} during the tap, then back to ${keyName}`);
+    }
     if (best.taps === 'opp') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) tap ${keyName === 'A' ? 'D' : 'A'} for 5 ticks (0.075 s) and go straight back to ${keyName}: the short counter-strafe lets the new face take you without clipping`);
     if (best.taps === 'release') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) let go of ${keyName} for 3 ticks so you don’t press into the new face`);
     let turned = 0; for (let i = A0 + 1; i <= B0; i++) turned += T.dyaw[i] || 0;
@@ -1409,7 +1430,7 @@ function coachAnalyse(A) {
     target = rTxt ? { yaw: Math.abs(r), dir: Math.sign(r) } : { ramp: segs[1] };
     for (const x of headOn.slice(0, 1)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
     const fx = seams[0];
-    push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target,
+    push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target, ride: [A0, B0],
       title: `Bumpy ramp (${seams.length} face change${seams.length === 1 ? '' : 's'}): ${tech}`,
       body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. Re-riding these faces with the game’s movement physics, the inputs below leave the ramp ${f0(dv)} u/s faster than yours, on the same exit line.`,
       tips });
@@ -1750,7 +1771,29 @@ async function coachCompareRun(A) {
       title: `${za.name}: ${name} gains ${(gw * dt).toFixed(2)} s on you here`,
       body: `Over this ${(W * dt).toFixed(1)} s ${name} (the fastest logged run through ${za.name}) pulls ${(gw * dt).toFixed(2)} s ahead of you; you lose ${Z.loss.toFixed(2)} s on them over the whole split.`, tips });
   }
+  // how the fastest logged run rides the same bumpy ramps
+  try {
+    const top = cands[0], C = coachAnalyse(A);
+    const W = S.runs.find(x => x.name === top.file) || S.ghosts.find(x => x.name === top.file) || loadRun(await fetchRec(top.file), top.file, { map: top.map, player: top.player });
+    const FW = W.R.rec.frames, TW = W.R.T;
+    for (const m of C.moments.filter(m => m.kind === 'rampTech' && m.ride)) {
+      const [a, b] = m.ride, near = i => { let bj = -1, bd = Infinity; for (let j = W.R.startI; j <= W.R.endI; j++) { const d = (FW.x[j] - F.x[i]) ** 2 + (FW.y[j] - F.y[i]) ** 2 + (FW.z[j] - F.z[i]) ** 2; if (d < bd) { bd = d; bj = j; } } return bd < 300 * 300 ? bj : -1; };
+      const ja = near(a), jb = near(b); if (ja < 0 || jb <= ja) continue;
+      if (!m.tips.some(t => t.startsWith('How ' + W.meta.player))) m.tips.push(`How ${W.meta.player} (fastest logged) rides it: ${inputPattern(FW, TW, ja, jb)}, leaving at ${f0(TW.spd3[jb])} u/s (you ${f0(T.spd3[b])})`);
+    }
+  } catch (e) { /* the comparison is a bonus */ }
   return A._cmp;
+}
+// a run's keys and turns over a stretch, e.g. "A 0.30 s → D 0.06 s (turned 4° right) → A 0.21 s"
+function inputPattern(F, T, a, b) {
+  const parts = []; let cur = null;
+  for (let i = a; i < b; i++) {
+    const sm = F.sm[i], k = sm < 0 ? 'A' : sm > 0 ? 'D' : '–';
+    if (!cur || cur.k !== k) { cur = { k, n: 0, turn: 0 }; parts.push(cur); }
+    cur.n++; cur.turn += T.dyaw[i + 1] || 0;
+  }
+  const txt = parts.slice(0, 9).map(p => `${p.k === '–' ? 'no key' : p.k} ${(p.n * 0.015).toFixed(2)} s${Math.abs(p.turn) >= 1 ? ` (turned ${Math.abs(p.turn).toFixed(0)}° ${p.turn > 0 ? 'left' : 'right'})` : ''}`);
+  return txt.join(' → ') + (parts.length > 9 ? ' → …' : '');
 }
 // developer hook for checking the coach from the browser console
 window.KSFDEBUG = () => ({ S, idx, coachAnalyse, coachCompare, bestPerPlayer, hasRec, logFlag, MAPS3D });
