@@ -272,6 +272,8 @@ main{min-height:calc(100vh - 330px)}
 img{max-width:100%}
 .ic{width:auto;min-width:16px;padding:0 2px}
 .qrow b{white-space:nowrap}
+svg{flex-shrink:0}
+[style^="display:flex"]>span[style^="color:#999"]:first-child{flex:none}
 /* lift the darkest inline greys to AA contrast on the near-black panels */
 [style^="color:#555"],[style*=";color:#555"],[style^="color:#666"],[style*=";color:#666"],[style^="color:#777"],[style*=";color:#777"]{color:#8f8f8f!important}
 @media (max-width:900px){
