@@ -1217,7 +1217,7 @@ function bindB() {
 
 // ------------------------------------------------------------------ replay (3D viewer + synced timeline)
 let RV = null;
-function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.raf); if (RV.renderer) { RV.renderer.dispose(); } RV = null; } }
+function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.raf); if (RV.dispose) RV.dispose(); else if (RV.renderer) RV.renderer.dispose(); RV = null; } }
 // ------------------------------------------------------------------ coach: humanly viable improvements, played as a cinematic
 // Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
 // counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
@@ -1236,18 +1236,41 @@ function triDist(q, A, B, C) {
   const segD = (P0, P1) => { const e = sub(P1, P0), t = Math.max(0, Math.min(1, dot(sub(q, P0), e) / (dot(e, e) || 1))); return Math.hypot(q[0] - P0[0] - e[0] * t, q[1] - P0[1] - e[1] * t, q[2] - P0[2] - e[2] * t); };
   return Math.min(segD(A, B), segD(B, C), segD(C, A));
 }
-function mapIndex(M) {
-  if (M._ix) return M._ix;
+// built in slices (step(ms) → true when done) so a big map never blocks the page for long; mapIndex(M) builds it at once
+function mapIndexBuild(M) {
+  if (M._ix) return { step: () => true };
+  if (M._ixb) return M._ixb;
   const C = 192, P = M.pos, I = M.idx, nT = I.length / 3, Nn = new Float32Array(nT * 3), cells = new Map(), big = [];
   const key = (x, y, z) => ((x + 2048) * 4096 + (y + 2048)) * 4096 + (z + 2048);
-  for (let t = 0; t < nT; t++) {
-    const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
-    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
-    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; Nn[t * 3] = nx / l; Nn[t * 3 + 1] = ny / l; Nn[t * 3 + 2] = nz / l;
-    const lo = [0, 1, 2].map(k => Math.floor(Math.min(P[a + k], P[b + k], P[c + k]) / C)), hi = [0, 1, 2].map(k => Math.floor(Math.max(P[a + k], P[b + k], P[c + k]) / C));
-    if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > 512) { big.push(t); continue; }
-    for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) { const k = key(x, y, z); let L = cells.get(k); if (!L) cells.set(k, L = []); L.push(t); }
-  }
+  const add = (k, t) => { let L = cells.get(k); if (!L) cells.set(k, L = []); L.push(t); };
+  let t = 0;
+  const step = ms => {
+    if (M._ix) return true;
+    const t0 = performance.now();
+    while (t < nT) {
+      const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+      const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l; Nn[t * 3] = nx; Nn[t * 3 + 1] = ny; Nn[t * 3 + 2] = nz;
+      const x0 = Math.floor(Math.min(P[a], P[b], P[c]) / C), x1 = Math.floor(Math.max(P[a], P[b], P[c]) / C), y0 = Math.floor(Math.min(P[a + 1], P[b + 1], P[c + 1]) / C), y1 = Math.floor(Math.max(P[a + 1], P[b + 1], P[c + 1]) / C), z0 = Math.floor(Math.min(P[a + 2], P[b + 2], P[c + 2]) / C), z1 = Math.floor(Math.max(P[a + 2], P[b + 2], P[c + 2]) / C);
+      const n = (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+      if (n <= 512) { for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) add(key(x, y, z), t); }
+      else if (n > 300000) big.push(t);
+      else {
+        // a big ramp or wall only passes through a thin slab of its bounding box: keep the cells its plane crosses
+        const pd = nx * P[a] + ny * P[a + 1] + nz * P[a + 2], r = C / 2 * (Math.abs(nx) + Math.abs(ny) + Math.abs(nz)) + 1;
+        for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) if (Math.abs(nx * (x + 0.5) * C + ny * (y + 0.5) * C + nz * (z + 0.5) * C - pd) <= r) add(key(x, y, z), t);
+      }
+      t++;
+      if (!(t & 1023) && performance.now() - t0 > ms) return false;
+    }
+    M._ix = mapIndexQuery(M, C, Nn, cells, big, key); M._ixb = null;
+    return true;
+  };
+  return (M._ixb = { step });
+}
+function mapIndex(M) { if (!M._ix) mapIndexBuild(M).step(Infinity); return M._ix; }
+function mapIndexQuery(M, C, Nn, cells, big, key) {
+  const P = M.pos, I = M.idx, nT = I.length / 3;
   const stamp = new Uint32Array(nT); let gen = 0;
   // triangles near a point (its cell and the neighbours)
   function near(p, r, fn) {
@@ -1258,7 +1281,7 @@ function mapIndex(M) {
   // first surface a segment crosses: { t, d (0..1), nz } or null (Möller–Trumbore)
   function seg(p, q) {
     const dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2], len = Math.hypot(dx, dy, dz); if (len < 1e-3) return null;
-    let best = null; const steps = Math.max(1, Math.ceil(len / (C / 2)));
+    let best = null;
     const test = t => {
       const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
       const e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2], e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
@@ -1268,15 +1291,20 @@ function mapIndex(M) {
       const d = (e2x * qx + e2y * qy + e2z * qz) * inv; if (d < 0 || d > 1) return;
       if (!best || d < best.d) best = { t, d, nz: Nn[t * 3 + 2] };
     };
-    gen++; const seen = new Set();
-    for (let k = 0; k <= steps; k++) {
-      const f = k / steps, x = Math.floor((p[0] + dx * f) / C), y = Math.floor((p[1] + dy * f) / C), z = Math.floor((p[2] + dz * f) / C), kk = key(x, y, z);
-      if (seen.has(kk)) continue; seen.add(kk); const L = cells.get(kk); if (L) for (const t of L) if (stamp[t] !== gen) { stamp[t] = gen; test(t); }
+    // walk the grid cells the segment passes through, in order (3D DDA), and stop once a hit is nearer than the next cell
+    gen++;
+    let x = Math.floor(p[0] / C), y = Math.floor(p[1] / C), z = Math.floor(p[2] / C);
+    const sx = Math.sign(dx), sy = Math.sign(dy), sz = Math.sign(dz);
+    const tdx = sx ? C / Math.abs(dx) : Infinity, tdy = sy ? C / Math.abs(dy) : Infinity, tdz = sz ? C / Math.abs(dz) : Infinity;
+    let tx = sx ? ((sx > 0 ? x + 1 : x) * C - p[0]) / dx : Infinity, ty = sy ? ((sy > 0 ? y + 1 : y) * C - p[1]) / dy : Infinity, tz = sz ? ((sz > 0 ? z + 1 : z) * C - p[2]) / dz : Infinity;
+    for (let n = 0, t0 = 0; n < 4096 && t0 <= 1 && !(best && best.d <= t0); n++) {
+      const L = cells.get(key(x, y, z)); if (L) for (const t of L) if (stamp[t] !== gen) { stamp[t] = gen; test(t); }
+      if (tx <= ty && tx <= tz) { t0 = tx; tx += tdx; x += sx; } else if (ty <= tz) { t0 = ty; ty += tdy; y += sy; } else { t0 = tz; tz += tdz; z += sz; }
     }
     for (const t of big) if (stamp[t] !== gen) { stamp[t] = gen; test(t); }
     return best;
   }
-  return (M._ix = { Nn, near, seg, nT });
+  return { Nn, near, seg, nT };
 }
 // would this path (origins, tick by tick) put the hull into a wall, ceiling or floor where the real path didn't?
 function pathBlocked(ix, pts, ref) {
@@ -1288,10 +1316,38 @@ function pathBlocked(ix, pts, ref) {
   for (let k = 1; k < pts.length; k++) if (hits(pts[k - 1], pts[k]) && !(ref && ref[k] && ref[k - 1] && hits(ref[k - 1], ref[k]))) return true;
   return false;
 }
+// The coach's physics search takes 0.1–0.5 s on a long run: coachAnalyseAsync runs it in ~10 ms slices so the page stays
+// responsive (the viewer shows straight away and the coach panel fills in); coachAnalyse runs it at once. Cached per run.
 function coachAnalyse(A) {
   if (A._coach) return A._coach;
+  const g = coachSteps(A); let r; do r = g.next(); while (!r.done);
+  return (A._coach = r.value);
+}
+function coachAnalyseAsync(A) {
+  if (A._coach) return Promise.resolve(A._coach);
+  if (A._coachP) return A._coachP;
+  const g = coachSteps(A), p = new Promise((res, rej) => {
+    const slice = () => {
+      if (A._coachP !== p) return res(coachAnalyseAsync(A));   // superseded (the map arrived): hand over to the new one
+      try {
+        const t0 = performance.now(); let r;
+        do r = g.next(); while (!r.done && performance.now() - t0 < 10);
+        if (!r.done) return void setTimeout(slice, 0);
+        A._coachP = null; res(A._coach || (A._coach = r.value));
+      } catch (e) { A._coachP = null; rej(e); }
+    };
+    setTimeout(slice, 0);
+  });
+  return (A._coachP = p);
+}
+// forget the analysis (e.g. the map's walls became known): the next call starts over
+function coachReset(A) { A._coach = null; A._coachP = null; }
+function* coachSteps(A) {
   // the map's geometry, when it's on KSFlogs and loaded: lets the coach check that advice fits between the walls
-  const geo = S.mapGeo && A.map && S.mapGeo.name.toLowerCase() === A.map.name.toLowerCase() ? mapIndex(S.mapGeo) : null;
+  const geoM = S.mapGeo && A.map && S.mapGeo.name.toLowerCase() === A.map.name.toLowerCase() ? S.mapGeo : null;
+  if (geoM) { const b = mapIndexBuild(geoM); while (!b.step(8)) yield; }
+  const geo = geoM ? geoM._ix : null;
+  const faceMemo = new Map(), knownMemo = new Map();
   A._coachGeo = !!geo;
   const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, a0 = R.startI, a1 = R.endI, K = R.KIND, N = R.rec.n;
   const out = [];
@@ -1324,7 +1380,7 @@ function coachAnalyse(A) {
   const quiet = [];
   for (let i = a0; i <= a1; i++) if (T.kind[i] === K.TELEPORT) quiet.push([i - 20, i + 30]);
   if (R.staged) R.stages.forEach((z, k) => { quiet.push([z.b - 12, z.b + 12]); if (k > 0) quiet.push([R.stages[k - 1].b, z.a + Math.round(0.8 / dt)]); });
-  quiet.push([a0 - 5, a0 + Math.round(0.4 / dt)]);
+  quiet.push([a0 - 5, a0 + Math.round(0.4 / dt)], [a1 - 12, a1 + 12]);   // the drop out of the start, and landing in the end zone
   const inQuiet = (a, b) => quiet.some(([q0, q1]) => a <= q1 && b >= q0);
   const push = m => {
     m.focus = m.focus ?? m.i;
@@ -1335,9 +1391,10 @@ function coachAnalyse(A) {
   };
 
   // ---- re-ride a stretch of ramp with other inputs (CS:S CGameMovement air move, as the engine reproduces it)
-  function rideSim(A0, B0, segs, isCurve, curveSign) {
+  // (a generator: it yields every few dozen re-rides so the search runs in slices)
+  function* rideSim(A0, B0, segs, isCurve, curveSign) {
     const g = R.opt.gravity || 800, hg = g * dt * 0.5, aa = R.opt.aa || 150, cap = R.opt.cap || 30, maxs = R.opt.maxspeed || 250;
-    const seamT = segs.slice(1).map(x => x.a);
+    const seamT = segs.slice(1).map(x => x.a), faceGeo = facesKnown(A0, B0);
     // which key pushes into the ramp: the one pointing against the face's level normal
     const y0 = F.yaw[A0] * Math.PI / 180, rx = Math.sin(y0), ry = -Math.cos(y0), n0 = segs[0];
     const intoRight = rx * -n0.nx + ry * -n0.ny > 0, key = intoRight ? 400 : -400;
@@ -1358,7 +1415,7 @@ function coachAnalyse(A) {
           else if (sd > 24 && ++off > 4) return null;   // left the ramp: the real run was still on it
           // up/down the face from where you rode: the real face when the map is loaded, otherwise within 64 u
           const hl = Math.hypot(nx, ny) || 1, ux = -ny / hl, uy = nx / hl, wwx = -nz * uy, wwy = nz * ux, wwz = nx * uy - ny * ux;
-          if (geo ? ((k - A0) % 3 === 0 && !onRealFace([x - 16 * Math.sign(nx), y - 16 * Math.sign(ny), z], [nx, ny, nz])) : Math.abs((x - F.x[k]) * wwx + (y - F.y[k]) * wwy + (z - F.z[k]) * wwz) > 64) band++;
+          if (faceGeo ? ((k - A0) % 3 === 0 && !onRealFace([x - 16 * Math.sign(nx), y - 16 * Math.sign(ny), z], [nx, ny, nz])) : Math.abs((x - F.x[k]) * wwx + (y - F.y[k]) * wwy + (z - F.z[k]) * wwz) > 64) band++;
           if (band > 2) return null;
         }
         vz -= hg;
@@ -1372,7 +1429,8 @@ function coachAnalyse(A) {
     }
     const mine = run(k => ({ yaw: F.yaw[k], fm: F.fm[k - 1], sm: F.sm[k - 1] }));
     if (!mine || Math.abs(mine.v - T.spd3[B0]) > Math.max(15, T.spd3[B0] * 0.02)) return null;   // the model doesn't match this ride: say nothing
-    const searchKey = key => {
+    let nRun = 0;
+    function* searchKey(key) {
       // on a curve you don't want to climb the ramp at all: prefer inputs that stay level (≤ 8 u of climbing), then speed
       let best = null, level = null;
       const consider = (res, c) => {
@@ -1389,6 +1447,7 @@ function coachAnalyse(A) {
           if (taps === 'release' && seamT.some(t => k >= t - 2 && k <= t)) sm = 0;
           return { yaw: F.yaw[A0] + rate * (k - A0) * dt, fm: 0, sm };
         }), { rate, taps });
+        if (!(++nRun & 31)) yield;
       }
       // rampstrafing: a short yaw burst timed to the face changes (every one, every 2nd or every 3rd), with your key,
       // the opposite key or no key during the burst, on top of a still view or the best steady turn
@@ -1403,15 +1462,16 @@ function coachAnalyse(A) {
               for (const st of starts) { if (k >= st) yaw += sg * th * Math.min(1, (k - st) / L); if (k >= st && k < st + L) sm = tk; }
               return { yaw, fm: 0, sm };
             }), { rate: base, taps: 'strafe', m, ph, th, sg, L, o, tk, n: pick.length });
+            if (!(++nRun & 31)) yield;
           }
         }
       }
       if (isCurve && level) best = level;
       return best;
-    };
+    }
     // on a curve, strafing into the turn (like air strafing) can beat holding into the ramp: try both keys
     const turnKey = isCurve && curveSign ? (curveSign > 0 ? -400 : 400) : null;
-    const bInto = searchKey(key), bTurn = turnKey !== null && turnKey !== key ? searchKey(turnKey) : null;
+    const bInto = yield* searchKey(key), bTurn = turnKey !== null && turnKey !== key ? yield* searchKey(turnKey) : null;
     let best = bInto, useKey = key, alt = null;
     // a tie goes to strafing into the turn, the usual curve technique
     if (bTurn && (!best || bTurn.v >= best.v - 2)) { alt = best ? { v: best.v, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
@@ -1424,6 +1484,7 @@ function coachAnalyse(A) {
   const chains = []; let ch = null;
   for (const r of ramps) { if (ch && r.a - ch[ch.length - 1].b <= 6) ch.push(r); else { ch = [r]; chains.push(ch); } }
   for (const c of chains) {
+    yield;
     // the faces of this ride, tick by tick (one ramp contact can cross several faces of a curved ramp)
     const segs = [];
     for (const r of c) for (let i = r.a; i <= r.b; i++) {
@@ -1478,7 +1539,7 @@ function coachAnalyse(A) {
     if (B0 - A0 < 10) continue;
     const curve = seams.reduce((p, x) => p + x.dRide, 0), curving = seams.filter(x => Math.abs(x.dRide) >= 0.5);
     const isCurve = curving.length >= 2 && curving.every(x => Math.sign(x.dRide) === Math.sign(curve)) && Math.abs(curve) >= 3;
-    const ride = rideSim(A0, B0, segs, isCurve, Math.sign(curve));
+    const ride = yield* rideSim(A0, B0, segs, isCurve, Math.sign(curve));
     if (!ride) continue;
     const { best, mine, key, keyName, sideName, intoName, alt } = ride;
     const gain = best.v - mine.v;
@@ -1487,24 +1548,25 @@ function coachAnalyse(A) {
     tech = best.taps === 'strafe' ? `rampstrafe ${best.m === 1 ? 'every face change' : best.m === 2 ? 'every 2nd face change' : 'every 3rd face change'}` : best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? `hold ${keyName} and a yaw` : `hold ${keyName} the whole ramp`;
     dv = gain;
     const keyLead = keyName !== intoName ? `The ramp is on your ${sideName}, but on this curve strafing into the turn wins: hold ${keyName} (not ${intoName})` : `The ramp is on your ${sideName}: hold ${keyName} (into the ramp)`;
-    tips.push(`${keyLead} for the whole ${((B0 - A0) * dt).toFixed(1)} s ride${rTxt ? ` and turn ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps below' : ' and keep your view still'}. Holding the other key for long would take you off the ramp`);
-    { let kin = 0, kout = 0, none = 0; for (let i = A0; i < B0; i++) { const sm = F.sm[i]; if (sm * key > 0) kin++; else if (sm * key < 0) kout++; else none++; }
-      const n = Math.max(1, B0 - A0), pc = v => Math.round(v / n * 100) + '%';
-      tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`); }
+    // (the taps below interrupt the key, and on a curve the other key is the one into the ramp: say so, don't contradict it)
+    tips.push(`${keyLead} for the whole ${((B0 - A0) * dt).toFixed(2)} s ride${best.taps === 'none' || best.taps === 'strafe' && best.tk === key ? '' : ' apart from the taps below'}${rTxt ? `, turning ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps' : ', view still'}${keyName === intoName ? '. Holding the other key for long would take you off the ramp' : ''}`);
+    tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`);
     if (best.taps === 'strafe') {
       const kn = best.tk === key ? keyName : best.tk === 0 ? 'no key' : (keyName === 'A' ? 'D' : 'A'), side = best.sg > 0 ? 'left' : 'right';
-      const when = segs.slice(1).filter((_, j) => j % best.m === best.ph).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 6).join(', ');
-      tips.push(`Rampstrafe ${best.m === 1 ? 'every face change' : `every ${best.m === 2 ? '2nd' : '3rd'} face change`} (${best.n}×, at ${when} into the ramp): tap +${side} at cl_yawspeed ${yawspd(best.th / (best.L * dt))} for ${best.L} ticks (${(best.L * dt).toFixed(3)} s ≈ ${best.th}°) ${best.o < 0 ? `ending ${-best.o} ticks before` : `ending ${best.o} tick${best.o === 1 ? '' : 's'} after`} the seam, holding ${kn} during the tap, then back to ${keyName}`);
+      const at = segs.slice(1).filter((_, j) => j % best.m === best.ph), when = at.slice(0, 6).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').join(', ') + (at.length > 6 ? ', …' : '');
+      tips.push(`Rampstrafe ${best.m === 1 ? 'every face change' : `every ${best.m === 2 ? '2nd' : '3rd'} face change`} (${best.n}×, at ${when} into the ramp): tap +${side} at cl_yawspeed ${yawspd(best.th / (best.L * dt))} for ${best.L} ticks (${(best.L * dt).toFixed(3)} s ≈ ${best.th}°) ${best.o < 0 ? `ending ${-best.o} ticks before` : `ending ${best.o} tick${best.o === 1 ? '' : 's'} after`} the seam, ${best.tk === key ? `keeping ${keyName} held` : `holding ${kn} during the tap, then back to ${keyName}`}`);
     }
-    if (best.taps === 'opp') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) tap ${keyName === 'A' ? 'D' : 'A'} for 5 ticks (0.075 s) and go straight back to ${keyName}: the short counter-strafe lets the new face take you without clipping`);
-    if (best.taps === 'release') tips.push(`At each face change (${segs.slice(1).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').slice(0, 5).join(', ')} into the ramp) let go of ${keyName} for 3 ticks so you don’t press into the new face`);
+    const seamWhen = segs.slice(1, 6).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').join(', ') + (segs.length > 6 ? ', …' : '');
+    if (best.taps === 'opp') tips.push(`At each face change (${seamWhen} into the ramp) tap ${keyName === 'A' ? 'D' : 'A'} for 5 ticks (0.075 s) and go straight back to ${keyName}: the short counter-strafe lets the new face take you without clipping`);
+    if (best.taps === 'release') tips.push(`At each face change (${seamWhen} into the ramp) let go of ${keyName} for 3 ticks so you don’t press into the new face`);
     let turned = 0; for (let i = A0 + 1; i <= B0; i++) turned += T.dyaw[i] || 0;
-    if (alt) tips.push(`For comparison, holding ${alt.key > 0 ? 'D' : 'A'} instead (best turn ${Math.abs(alt.rate) < 1 ? 'none' : `+${alt.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(alt.rate))}`}) leaves at ${f0(alt.v)} u/s`);
+    if (alt) tips.push(`For comparison, the best with ${alt.key > 0 ? 'D' : 'A'} held instead (${Math.abs(alt.rate) < 1 ? 'view still' : `+${alt.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(alt.rate))}`}) leaves at ${f0(alt.v)} u/s`);
     if (isCurve) {
       // how much you climbed the ramp, and the turn rate the curve itself asks for
       let climbed = 0; for (let i = A0 + 1; i <= B0; i++) if (T.kind[i] === K.RAMP && F.vz[i] > 0) climbed += F.vz[i] * dt;
       const span = Math.max(dt, (curving[curving.length - 1].r1.a - curving[0].r0.b) * dt), geom = Math.abs(curve) / span, side = curve > 0 ? 'left' : 'right';
-      tips.unshift(`This ramp curves ${Math.abs(curve).toFixed(0)}° ${side} over ${span.toFixed(2)} s, about ${f0(geom)}°/s. ${best.rise <= 8 ? `The level line is +${best.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(best.rate))} with ${keyName} held: it climbs ${f0(best.rise)} u` : `No steady turn stays fully level here; the best climbs ${f0(best.rise)} u`}, you climbed ${f0(climbed)} u up the ramp (turning ${Math.abs(turned).toFixed(0)}° in ${((B0 - A0) * dt).toFixed(2)} s, ≈${f0(Math.abs(turned) / ((B0 - A0) * dt))}°/s)`);
+      const lvl = best.rise > 8 ? `No steady turn stays fully level here; the best climbs ${f0(best.rise)} u` : Math.abs(best.rate) < 1 ? `The level line keeps the view still with ${keyName} held: it climbs ${f0(best.rise)} u` : `The level line is +${best.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(best.rate))} with ${keyName} held: it climbs ${f0(best.rise)} u`;
+      tips.unshift(`This ramp curves ${Math.abs(curve).toFixed(0)}° ${side} over ${span.toFixed(2)} s (following it takes about cl_yawspeed ${yawspd(geom)}). ${lvl}; you climbed ${f0(climbed)} u up the ramp, turning ${Math.abs(turned).toFixed(0)}° in ${((B0 - A0) * dt).toFixed(2)} s (about cl_yawspeed ${yawspd(Math.abs(turned) / ((B0 - A0) * dt))})`);
       if (tech && !/rampstrafe/.test(tech)) tech = 'level yaw through the curve';
     }
     tips.push(`You turned ${Math.abs(turned).toFixed(0)}° ${turned >= 0 ? 'left' : 'right'} over the ride${rTxt ? ` (the suggestion turns ${Math.abs(r * (B0 - A0) * dt).toFixed(0)}° ${r > 0 ? 'left' : 'right'})` : ''}: simulated on the faces you rode, your inputs leave at ${f0(mine.v)} u/s (real ${f0(T.spd3[B0])}), this leaves at ${f0(best.v)}`);
@@ -1513,10 +1575,11 @@ function coachAnalyse(A) {
     const fx = seams[0];
     push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target, ride: [A0, B0],
       title: `Bumpy ramp (${seams.length} face change${seams.length === 1 ? '' : 's'}): ${tech}`,
-      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. Re-riding these faces with the game’s movement physics, the inputs below leave the ramp ${f0(dv)} u/s faster than yours, on the same exit line.`,
+      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(2)} s and the seams cost ${f0(dvSum)} u/s together. Re-riding these faces with the game’s movement physics, the inputs below leave the ramp ${f0(dv)} u/s faster than yours, on the same exit line.`,
       tips });
   }
 
+  yield;
   // ---- alternative air paths, for checking advice against the map: same speed and height, a different turn
   function airPath(a, h0, sign, rate, total, end) {
     const pts = [[F.x[a], F.y[a], F.z[a]]], ref = [[F.x[a], F.y[a], F.z[a]]];
@@ -1563,6 +1626,7 @@ function coachAnalyse(A) {
         : [`Turn slower, about cl_yawspeed ${yawspd(rate)}${room}: past the ideal rate, ${key} stops adding speed and only steers`, `Spread the turn over a longer strafe, or split it into two`] });
   }
 
+  yield;
   // ---- unused air: no strafe key and a still mouse while gain was possible (slow line-holding turns don't count)
   { let s0 = -1;
     for (let i = a0 + 1; i <= a1 + 1; i++) {
@@ -1643,8 +1707,14 @@ function coachAnalyse(A) {
   // keep a change that still lands on the next ramp where you boarded it.
   // The hull touches a ramp with its lowest corner, which sits 16·(|nx|+|ny|) below the origin along the normal.
   const contact = (p, n) => [p[0] - 16 * Math.sign(n[0]), p[1] - 16 * Math.sign(n[1]), p[2]];
+  // memoised on a 2 u grid (faceMemo): the physics search asks about the same spots of a face thousands of times
   function onRealFace(c, n) {
-    const P = S.mapGeo.pos, I = S.mapGeo.idx, Nn = geo.Nn; let ok = false;
+    const mk = Math.round(c[0] / 2) + ',' + Math.round(c[1] / 2) + ',' + Math.round(c[2] / 2) + ',' + Math.round(n[0] * 500) + ',' + Math.round(n[1] * 500) + ',' + Math.round(n[2] * 500);
+    let ok = faceMemo.get(mk); if (ok === undefined) faceMemo.set(mk, ok = onRealFace0(c, n));
+    return ok;
+  }
+  function onRealFace0(c, n) {
+    const P = geoM.pos, I = geoM.idx, Nn = geo.Nn; let ok = false;
     geo.near(c, 32, t => {
       if (ok || Math.abs(Nn[t * 3] * n[0] + Nn[t * 3 + 1] * n[1] + Nn[t * 3 + 2] * n[2]) < 0.985) return;
       const a = I[t * 3] * 3, d = (c[0] - P[a]) * Nn[t * 3] + (c[1] - P[a + 1]) * Nn[t * 3 + 1] + (c[2] - P[a + 2]) * Nn[t * 3 + 2]; if (Math.abs(d) > 12) return;
@@ -1652,6 +1722,16 @@ function coachAnalyse(A) {
       if (triDist(q, [P[a], P[a + 1], P[a + 2]], [P[b], P[b + 1], P[b + 2]], [P[cc], P[cc + 1], P[cc + 2]]) <= 24) ok = true;
     });
     return ok;
+  }
+  // Are the faces you really rode in the map model? An older model (before prop ramps were read), a prop over the
+  // budget or a stock model leaves them out; then the face checks fall back to the distance from your own line
+  // instead of rejecting every suggestion on that ramp.
+  function facesKnown(a, b) {
+    if (!geo) return false;
+    const mk = a + ':' + b; if (knownMemo.has(mk)) return knownMemo.get(mk);
+    let n = 0, ok = 0;
+    for (let k = a; k <= b; k += Math.max(1, (b - a) >> 3)) if (T.kind[k] === K.RAMP) { n++; if (onRealFace([F.x[k] - 16 * Math.sign(T.nx[k]), F.y[k] - 16 * Math.sign(T.ny[k]), F.z[k]], [T.nx[k], T.ny[k], T.nz[k]])) ok++; }
+    const r = n > 0 && ok >= n * 0.75; knownMemo.set(mk, r); return r;
   }
   function nextBoard(f) {
     const end = T.kind[f] === K.RAMP ? (rideEnd(f) ?? f) : f;
@@ -1664,7 +1744,7 @@ function coachAnalyse(A) {
     const pts = [[x, y, z]], face = [n], spd = [Math.hypot(vx, vy)];
     const nN = nb ? [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]] : null, Q = nb ? [F.x[nb.a], F.y[nb.a], F.z[nb.a]] : null;
     const stop = nb ? Math.min(a1, nb.a + 40) : Math.min(a1, f + 220);
-    let cross = null, maxDw = 0, offFace = false;
+    let cross = null, maxDw = 0, offFace = false; const faceGeo = n && facesKnown(f, rideEnd(f) ?? f);
     for (let k = f + 1; k <= stop; k++) {
       // the real ride decides which face you're on; once it leaves the ramp the simulated one flies too
       if (rode && T.kind[k] === K.RAMP && (!nb || k < nb.a)) { const nn = [T.nx[k], T.ny[k], T.nz[k]]; if (!n || nn[0] * n[0] + nn[1] * n[1] + nn[2] * n[2] < 0.9995) { n = nn; pd = n[0] * x + n[1] * y + n[2] * z; } off = 0; }
@@ -1680,7 +1760,7 @@ function coachAnalyse(A) {
       pts.push([x, y, z]); face.push(n); spd.push(Math.hypot(vx, vy));
       // how far up/down the face the line has drifted from where you rode it (a face is only so tall)
       if (n && T.kind[k] === K.RAMP) {
-        if (geo) { if (!offFace && (k - f) % 3 === 0 && !onRealFace([x - 16 * Math.sign(n[0]), y - 16 * Math.sign(n[1]), z], n)) offFace = true; }
+        if (faceGeo) { if (!offFace && (k - f) % 3 === 0 && !onRealFace([x - 16 * Math.sign(n[0]), y - 16 * Math.sign(n[1]), z], n)) offFace = true; }
         else {
           const hl = Math.hypot(n[0], n[1]) || 1, ux = -n[1] / hl, uy = n[0] / hl, wx = -n[2] * uy, wy = n[2] * ux, wz = n[0] * uy - n[1] * ux;
           maxDw = Math.max(maxDw, Math.abs((x - F.x[k]) * wx + (y - F.y[k]) * wy + (z - F.z[k]) * wz));
@@ -1736,9 +1816,10 @@ function coachAnalyse(A) {
       spd.push(T.spd[q] + spdAt(k));
     }
     // the part on the ramp stays on the face you rode: the real face when the map is loaded, else within ~64 u of your line
+    const faceGeo = onRamp && facesKnown(f, f + exitK);
     for (let k = 0; k <= exitK && onRamp; k += 2) {
       const nn = face[k]; if (!nn) continue;
-      if (geo) { if (!onRealFace([pts[k][0] - 16 * Math.sign(nn[0]), pts[k][1] - 16 * Math.sign(nn[1]), pts[k][2]], nn)) return { ok: false, why: 'off face' }; }
+      if (faceGeo) { if (!onRealFace([pts[k][0] - 16 * Math.sign(nn[0]), pts[k][1] - 16 * Math.sign(nn[1]), pts[k][2]], nn)) return { ok: false, why: 'off face' }; }
       else {
         const hl = Math.hypot(nn[0], nn[1]) || 1, ux = -nn[1] / hl, uy = nn[0] / hl, wx = -nn[2] * uy, wy = nn[2] * ux, wz = nn[0] * uy - nn[1] * ux, q = f + k;
         if (Math.abs((pts[k][0] - F.x[q]) * wx + (pts[k][1] - F.y[q]) * wy + (pts[k][2] - F.z[q]) * wz) > 64) return { ok: false, why: 'drift' };
@@ -1749,6 +1830,7 @@ function coachAnalyse(A) {
     if (nb) { L.nN = [T.nx[nb.a], T.ny[nb.a], T.nz[nb.a]]; L.cross = { k: endK, p: pts[endK] }; }
     return L;
   }
+  yield;
   // ---- maxvel: the cap is per axis, so riding further off the grid (toward a diagonal) carries more speed at the cap
   { let s0 = -1;
     for (let i = a0 + 1; i <= a1 + 1; i++) {
@@ -1764,6 +1846,7 @@ function coachAnalyse(A) {
         const sign = dir === 'left' ? 1 : -1, nb = nextBoard(f);
         // the biggest turn toward the diagonal (up to 6°) that still lands on the next ramp
         // the suggested turn as a change to YOUR ride: simulate with and without it, add the difference to your real path
+        yield;
         let delta = 0, line = null; const L0 = gridSim(f, sign, 0, nb);
         for (let d = Math.floor(Math.min(6, 45 - th)); d >= 1; d--) {
           const L = perturbed(f, L0, gridSim(f, sign, d, nb), nb);
@@ -1773,13 +1856,14 @@ function coachAnalyse(A) {
         const now = mv / Math.cos(th * Math.PI / 180), better = mv / Math.cos((th + delta) * Math.PI / 180), dv = better - now;
         if (line && dv >= 25) push({ kind: 'grid', i: s0, i2: Math.min(i - 1, s0 + 60), focus: f, dv, target: { grid: th + delta, diag, line },
           title: `Off-grid maxvel: ${f0(now)} → ${f0(better)} u/s`,
-          body: `You held the ${mv} cap on the ${axis} axis for ${(len * dt).toFixed(1)} s, riding close to the grid (${f0(now)} u/s). The cap is per axis, so the more diagonal you ride, the more speed you keep: ${delta}° more off-grid here is worth ≈${f0(dv)} u/s${nb ? ' and still lands on the next ramp' : ''}.`,
-          tips: [`Follow the pink line on the ramp: this ride with ${delta}° more toward the diagonal${nb ? ', ending where it boards the next ramp (pink ring)' : ''}. The pink dot is where you would be`, `Ease ${dir} as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'At the cap, slamming a ramp to stay high is fine: the speed it takes is speed the cap would remove anyway'] });
+          body: `You held the ${f0(mv)} cap on the ${axis} axis for ${(len * dt).toFixed(1)} s, riding close to the grid (${f0(now)} u/s). The cap is per axis, so the more diagonal you ride, the more speed you keep: ${delta}° more off-grid here is worth ≈${f0(dv)} u/s${nb ? ' and still lands on the next ramp' : ''}.`,
+          tips: [`Follow the pink line on the ramp: this ride with ${delta}° more toward the diagonal${nb ? ', ending where it boards the next ramp (pink ring)' : ''}. The pink dot is where you would be`, `Ease ${dir} as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'While you’re at the cap a harder board costs little: most of the speed it takes would be removed by the cap anyway'] });
       }
       s0 = -1;
     }
   }
 
+  yield;
   // ---- maxvel incline tech (seen in .x's surf_the_gloaming WR, 13–15 s): when a ramp keeps pushing into an axis that's
   // already at the cap, the cap deletes that push every tick. Dropping lower on the ramp and riding back up it at an angle
   // lets the slope feed the OTHER horizontal axis instead, which isn't capped, so the extra speed is kept.
@@ -1800,9 +1884,10 @@ function coachAnalyse(A) {
         // it needs a maxvel downhill feeding into a maxvel uphill on the same ride: the drop builds the speed the cap
         // throws away, and the climb back up is where the incline keeps it on the other axis
         const onR = k => T.kind[k] === K.RAMP || T.kind[k] === K.OTHER, vaOf = k => Math.max(Math.abs(F.vx[k]), Math.abs(F.vy[k]));
-        let down = false, upHill = false;
-        for (let k = Math.max(a0, s0 - 40); k <= s1 && !down; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] <= -300) down = true;
-        for (let k = s0; k <= Math.min(a1, s1 + 60) && !upHill; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] >= 100) upHill = true;
+        let kd = -1, upHill = false;   // the climb has to come after the drop
+        for (let k = Math.max(a0, s0 - 40); k <= s1 && kd < 0; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] <= -300) kd = k;
+        const down = kd >= 0;
+        for (let k = Math.max(s0, kd + 1); down && k <= Math.min(a1, s1 + 60) && !upHill; k++) if (onR(k) && vaOf(k) >= mv - 25 && F.vz[k] >= 100) upHill = true;
         if (n && hl > 0.1 && Math.abs(nb) / hl >= 0.35 && down && upHill) {
           // only part of it can really be turned sideways: calibrated on surf_the_gloaming, where the same waste on t doggy's
           // run (≈650 u/s worth) is what .x turned into ≈100 u/s by using the incline
@@ -1813,10 +1898,10 @@ function coachAnalyse(A) {
           const diag = Math.atan2(d[1] / dl, d[0] / dl) * 180 / Math.PI;
           if (gain >= 15) push({ kind: 'incline', i: Math.max(a0, s0 - 60), i2: s1, focus: s0, dv: gain, target: { diag, grid: 0 },
             title: `Maxvel incline: ≈${f0(gain)} u/s to take here`,
-            body: `For ${(len * dt).toFixed(2)} s you sat at the ${mv} cap on ${axis} with almost no ${other} speed while the ramp kept pushing into ${axis}, so the cap deleted that push (energy worth ${f0(raw)} u/s). The ramp slopes across ${other}, so riding it at an angle lets it feed ${other} instead; on surf_the_gloaming that turned the same kind of waste into ≈100 u/s, so ≈${f0(gain)} u/s here.`,
-            tips: [`Drop lower on this ramp before the cap kicks in, then ride back up it at an angle (toward the pink arrow): the slope turns your height into ${other} speed, which isn’t capped, while ${axis} stays at ${mv}`,
-              `That’s ≈${f0(mv + gain)} u/s here instead of ${mv}. The usual rule “stay as high as possible at maxvel” throws this away`,
-              'It trades height for speed: check the next ramp is still reachable from lower down. This is the incline off-grid tech .x uses on surf_the_gloaming (13–15 s)'] });
+            body: `For ${(len * dt).toFixed(2)} s you sat at the ${f0(mv)} cap on ${axis} with almost no ${other} speed while the ramp kept pushing into ${axis}, so the cap deleted that push (energy worth ${f0(raw)} u/s). The ramp also slopes across ${other}: riding it at an angle lets the slope feed ${other} instead. Top runs that use this keep about 15% of such waste, so ≈${f0(gain)} u/s here.`,
+            tips: [`Drop lower on this ramp before the cap kicks in, then ride back up it at an angle (toward the pink arrow): the slope turns your height into ${other} speed, which isn’t capped, while ${axis} stays at ${f0(mv)}`,
+              `That’s ≈${f0(mv + gain)} u/s here instead of ${f0(mv)}. The usual rule “stay as high as possible at maxvel” misses this`,
+              'It trades height for speed: check the next ramp is still reachable from lower down (for an example of the tech, watch .x’s surf_the_gloaming WR at 13–15 s)'] });
         }
       }
       s0 = -1;
@@ -1832,13 +1917,24 @@ function coachAnalyse(A) {
     pick.push(m);
   }
   pick.sort((p, q) => p.focus - q.focus);
-  return (A._coach = { moments: pick, found: out.length, absorbed, total: pick.reduce((p, m) => p + m.dv, 0), worth: pick.reduce((p, m) => p + m.worth, 0) });
+  return ({ moments: pick, found: out.length, absorbed, total: pick.reduce((p, m) => p + m.dv, 0), worth: pick.reduce((p, m) => p + m.worth, 0) });
 }
 const coachTag = k => `<span class="ctag" style="border-color:${COACH_KIND[k][1]};color:${COACH_KIND[k][1]}">${COACH_KIND[k][0]}</span>`;
 // ---------- learning from the best: for each split where you lose time to the logged top runs, load the run that's
 // fastest there, line it up with yours by position, find where the gap opens and say what that run does differently.
 // Only splits where they're actually faster count, so the advice is always about time, not just speed.
 function coachCompare(A) { return A._cmpP || (A._cmpP = coachCompareRun(A)); }
+// the top runs it loads, shared between splits and between runs of the same map (often the same run is fastest in
+// several splits): one download each, the last 6 kept
+const CMPRUNS = new Map();
+function cmpRun(c) {
+  const have = S.runs.find(x => x.name === c.file) || S.ghosts.find(x => x.name === c.file); if (have) return Promise.resolve(have);
+  let p = CMPRUNS.get(c.file);
+  if (p) CMPRUNS.delete(c.file);
+  else { p = fetchRec(c.file).then(b => loadRun(b, c.file, { map: c.map, player: c.player })); p.catch(() => CMPRUNS.delete(c.file)); }
+  CMPRUNS.set(c.file, p); while (CMPRUNS.size > 6) CMPRUNS.delete(CMPRUNS.keys().next().value);
+  return p;
+}
 async function coachCompareRun(A) {
   A._cmp = [];
   const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, mv = R.maxvel, K = R.KIND;
@@ -1854,7 +1950,7 @@ async function coachCompareRun(A) {
   const thOf = (vx, vy) => { const ax = Math.abs(vx), ay = Math.abs(vy); return Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI; };
   for (const Z of zones) {
     let B;
-    try { const c = Z.best.c; B = S.runs.find(x => x.name === c.file) || S.ghosts.find(x => x.name === c.file) || loadRun(await fetchRec(c.file), c.file, { map: c.map, player: c.player }); } catch (e) { continue; }
+    try { B = await cmpRun(Z.best.c); } catch (e) { continue; }
     const zb = B.R.stages[Z.k]; if (!zb) continue;
     const RB = B.R, TB = RB.T, FB = RB.rec.frames, name = B.meta.player;
     // line the runs up by position: for each of your ticks, their nearest tick (moving forward only)
@@ -1897,10 +1993,9 @@ async function coachCompareRun(A) {
   }
   // how the fastest logged run rides the same bumpy ramps
   try {
-    const top = cands[0], C = coachAnalyse(A);
-    const W = S.runs.find(x => x.name === top.file) || S.ghosts.find(x => x.name === top.file) || loadRun(await fetchRec(top.file), top.file, { map: top.map, player: top.player });
-    const FW = W.R.rec.frames, TW = W.R.T;
-    for (const m of C.moments.filter(m => m.kind === 'rampTech' && m.ride)) {
+    const top = cands[0], C = await coachAnalyseAsync(A), rt = C.moments.filter(m => m.kind === 'rampTech' && m.ride);
+    const W = rt.length ? await cmpRun(top) : null, FW = W && W.R.rec.frames, TW = W && W.R.T;   // only downloaded when there's a ramp to compare
+    for (const m of rt) {
       const [a, b] = m.ride, near = i => { let bj = -1, bd = Infinity; for (let j = W.R.startI; j <= W.R.endI; j++) { const d = (FW.x[j] - F.x[i]) ** 2 + (FW.y[j] - F.y[i]) ** 2 + (FW.z[j] - F.z[i]) ** 2; if (d < bd) { bd = d; bj = j; } } return bd < 300 * 300 ? bj : -1; };
       const ja = near(a), jb = near(b); if (ja < 0 || jb <= ja) continue;
       if (!m.tips.some(t => t.startsWith('How ' + W.meta.player))) m.tips.push(`How ${W.meta.player} (fastest logged) rides it: ${inputPattern(FW, TW, ja, jb)}, leaving at ${f0(TW.spd3[jb])} u/s (you ${f0(T.spd3[b])})`);
@@ -1920,9 +2015,9 @@ function inputPattern(F, T, a, b) {
   return txt.join(' → ') + (parts.length > 9 ? ' → …' : '');
 }
 // developer hook for checking the coach from the browser console
-window.KSFDEBUG = () => ({ S, idx, coachAnalyse, coachCompare, bestPerPlayer, hasRec, logFlag, MAPS3D, loadRun, fetchRec });
-function coachPanel() {
-  const C = coachAnalyse(S.A);
+window.KSFDEBUG = () => ({ S, RV, idx, coachAnalyse, coachAnalyseAsync, coachReset, mapIndex, coachCompare, bestPerPlayer, hasRec, logFlag, MAPS3D, loadRun, fetchRec });
+function coachPanel(C) {
+  if (!C) return panel('Coach', '', '<div style="color:#aaa">Analysing the run…</div>');
   if (!C.moments.length) return panel('Coach', '', `<div style="color:#aaa">${C.cmpPending ? 'Comparing with the top runs on this map… ' : ''}Nothing stood out in the physics: no big seam losses, idle air, yaw-speed or off-grid maxvel problems in this run.${C.absorbed ? ` ${C.absorbed} speed loss${C.absorbed === 1 ? ' was' : 'es were'} ignored because you stayed at the maxvel cap through ${C.absorbed === 1 ? 'it' : 'them'}.` : ''}</div>`);
   return panel('Coach', `${C.moments.length} thing${C.moments.length === 1 ? '' : 's'} to work on · ≈${f0(C.total)} u/s on the table${C.absorbed ? ` · ${C.absorbed} loss${C.absorbed === 1 ? '' : 'es'} ignored because you stayed at the maxvel cap` : ''} · click one to watch it`,
     `<table class="coachtab"><tbody>${C.moments.map((m, k) => `<tr data-cine="${k}"><td class="num" style="color:#aaa">${tfmt(m.t)}</td><td style="color:#999">${esc(m.zone)}</td><td>${coachTag(m.kind)}</td><td>${esc(m.title)}</td><td class="r num" style="color:#2bdd66">${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</td><td class="r num" style="color:#888">${m.worth >= 0.005 ? '≈' + m.worth.toFixed(2) + ' s' : ''}</td></tr>`).join('')}</tbody></table>`);
@@ -1949,16 +2044,20 @@ V.replay = () => {
   .cdots{display:flex;gap:5px;margin:0 8px}.cdots i{width:10px;height:10px;border-radius:50%;border:1px solid var(--c);cursor:pointer;background:#000}.cdots i.done{background:var(--c);opacity:.5}.cdots i.on{background:var(--c);box-shadow:0 0 8px var(--c)}
   #cine-out{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,80%);background:#05080ff2;border:1px solid #1f3b5b;padding:16px 18px;z-index:6;display:none;color:#ddd}#cine-out.on{display:block}
   #cine-out .co-s{color:#9fb3c8;margin:4px 0 10px}#cine-out ol{padding-left:20px;margin:0 0 12px}#cine-out li{cursor:pointer;margin:4px 0}#cine-out li:hover{color:#fff}#cine-out li span{color:#2bdd66;font-weight:bold;margin-left:6px}.co-b{display:flex;gap:8px}
+  #rv-help{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#05080ff2;border:1px solid #1f3b5b;padding:14px 18px;z-index:7;display:none;color:#ccd;font-size:12px;cursor:pointer}#rv-help.on{display:block}#rv-help td{padding:2px 10px 2px 0}#rv-help .ct-n{color:#999;font:10px Verdana;letter-spacing:1px;text-transform:uppercase}
+  #rv-help kbd{display:inline-block;min-width:16px;padding:1px 6px;border:1px solid #445;border-bottom-width:2px;border-radius:3px;background:#111822;color:#fff;font:bold 11px Arial;white-space:nowrap}
   .coachtab td{padding:4px 8px}.coachtab tr{cursor:pointer}.coachtab tr:hover td{background:#141a24}.ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0}</style>
   <div class="ctl"><button class="btn on" id="rv-play" style="min-width:74px">▶ Play</button><select class="btn" id="rv-speed" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select><button class="btn cinebtn" id="rv-coach" title="A slow-motion walk through the parts of this run you could improve">🎬 Coach this run</button>
-   <span style="color:#999;margin-left:6px">Camera</span>${['pov', 'chase', 'orbit', 'top'].map(c => `<button class="btn ${c === 'chase' ? 'on' : ''}" data-cam="${c}">${{ pov: 'First person', chase: 'Chase', orbit: 'Orbit', top: 'Top down' }[c]}</button>`).join('')}
+   <span style="color:#999;margin-left:6px">Camera</span>${['pov', 'chase', 'orbit', 'top'].map(c => `<button class="btn ${c === 'chase' ? 'on' : ''}" data-cam="${c}">${{ pov: 'First person', chase: 'Chase', orbit: 'Orbit', top: 'Top down' }[c]}</button>`).join('')}<button class="btn" id="rv-keys" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
    <span style="flex:1"></span><span id="rv-mapctl">${mapCtl()}</span><label class="btn" for="fileMap" title="Load the map from a .bsp or a ksf.surf map .zip on your computer">${S.mapGeo ? 'Map: ' + esc(S.mapGeo.name) : 'Map file…'}</label><input type="file" id="fileMap" accept=".bsp,.zip" hidden></div>
   <div class="ctl" id="botbar"><span style="color:#999">Bots in this replay:</span><span class="bot" style="border-color:#ffb100"><i style="background:#ffb100"></i>${esc(S.A.meta.player)} ${tfmt(S.A.sum.ticks * .015)}</span>${ghostList().map((g, k) => `<span class="bot" style="border-color:${GHOST_COL[k % GHOST_COL.length]}"><i style="background:${GHOST_COL[k % GHOST_COL.length]}"></i>${esc(g.meta.player)} ${tfmt(g.sum.ticks * .015)} <b data-rmghost="${k}" title="Remove from replay" role="button" aria-label="Remove ${esc(g.meta.player)}">✕</b></span>`).join('')}<span class="btn dd" id="addGhost">+ Add a run</span><input type="file" id="fileGhost" accept=".rec" multiple hidden></div>
   <div class="rv" id="rv"><div class="hud" style="left:50%;bottom:14px;transform:translateX(-50%);text-align:center" id="hud-c"></div><div class="hud" style="left:12px;top:10px" id="hud-l"></div><div class="hud" style="right:12px;top:10px;text-align:right" id="hud-r"></div><div class="hud" style="right:12px;bottom:12px;text-align:right" id="hud-g"></div><div id="rv-labels" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"></div>
    <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div>
-   <div class="lbx t"></div><div class="lbx b"></div><div id="cine-title"></div><div id="cine-card"></div><div id="cine-meter"></div><div id="cine-out"></div><div id="cine-ctl"></div></div>
+   <div class="lbx t"></div><div class="lbx b"></div><div id="cine-title"></div><div id="cine-card"></div><div id="cine-meter"></div><div id="cine-out"></div><div id="cine-ctl"></div>
+   <div id="rv-help" role="dialog" aria-label="Keyboard shortcuts"><div class="ct-h" style="font-size:16px;margin:0 0 8px">Keyboard</div><table>${[['Space', 'play / pause'], ['← →', 'one tick back / forward (Shift: one second)'], [', .', 'pause and step one tick'], ['Home End', 'start / finish of the run'], ['[ ]', 'slower / faster playback'], ['1 2 3 4', 'first person, chase, orbit, top down'], ['Drag · wheel', 'orbit around the player · zoom'], ['C', 'coach this run'], ['?', 'this list']].map(r => `<tr><td><kbd>${r[0]}</kbd></td><td>${r[1]}</td></tr>`).join('')}</table>
+   <div class="ct-n" style="margin:10px 0 4px">In the coach walkthrough</div><table>${[['Space', 'pause / resume'], ['← →', 'previous / next moment'], ['Esc', 'leave the walkthrough']].map(r => `<tr><td><kbd>${r[0]}</kbd></td><td>${r[1]}</td></tr>`).join('')}</table></div></div>
   <input type="range" id="rv-slider" min="0" max="${R.rec.n - 1}" value="${S.cursor}" style="width:100%;margin:6px 0" aria-label="Replay position">
-  <div id="coachbox">${coachPanel()}</div>
+  <div id="coachbox">${coachPanel(S.A._coach)}</div>
   ${panel('Timeline', 'the playhead follows the replay — click anywhere on it to seek', mount('rv-tl', el => { RVT = mountTimeline(el, { range: [0, R.rec.n - 1], noRange: true, onSeek: () => RV && RV.seek(S.cursor) }); }))}
   ${mount('rv-m', () => { initReplay(); bindGhostBar(); })}`;
 };
@@ -1991,12 +2090,18 @@ function bindGhostBar() {
 let RVT = null;
 function initReplay() {
   const A = S.A, R = A.R, F = R.rec.frames, T = R.T, N = R.rec.n, host = $('#rv');
-  if (!window.THREE) { $('#rv-msg').textContent = 'The 3D library could not load; the timeline still works.'; return; }
+  // without 3D (library blocked, no WebGL) the coach list and the timeline still work
+  const no3D = msg => {
+    $('#rv-msg').textContent = msg;
+    coachAnalyseAsync(A).then(C => { const box = S.A === A && $('#coachbox'); if (box) box.innerHTML = coachPanel(C).replace(/ · click one to watch it/, ''); }).catch(e => console.warn('coach', e));
+  };
+  if (!window.THREE) return no3D('The 3D library could not load; the coach and the timeline still work.');
   const THREE = window.THREE;
-  const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+  let renderer; try { renderer = new THREE.WebGLRenderer({ antialias: true }); } catch (e) { return no3D('WebGL isn’t available in this browser, so there is no 3D view; the coach and the timeline still work.'); }
+  renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
   host.prepend(renderer.domElement);
   const scene = new THREE.Scene(); scene.background = new THREE.Color(0x05070d);
-  const cam = new THREE.PerspectiveCamera(90, 1, 2, 200000);
+  const cam = new THREE.PerspectiveCamera(90, 1, 4, 200000);   // near 4 (the eye is 64 u up the hull): twice the depth precision of 2 on big maps
   scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x202020, .85)); const dl = new THREE.DirectionalLight(0xffffff, .55); dl.position.set(.4, 1, .25); scene.add(dl);
   const V3 = (x, y, z) => new THREE.Vector3(x, z, -y); // Source (z-up) → three (y-up)
   // path coloured by speed
@@ -2047,20 +2152,34 @@ function initReplay() {
     const grid = new THREE.GridHelper(40000, 80, 0x1a2a40, 0x101826); let minZ = Infinity; for (let i = 0; i < N; i++) minZ = Math.min(minZ, F.z[i]); grid.position.y = minZ - 200; fallback.push(grid);
     fallback.forEach(o => scene.add(o));
   }
-  let mapMesh = null, texMats = null, flatMat = null, faceHi = null;
-  // keep cameras out of the walls: pull the camera in front of the first map surface between the player and it
-  const ray = new THREE.Raycaster(), _d = new THREE.Vector3();
+  let mapMesh = null, texMats = null, flatMat = null, faceHi = null, allTex = [], mapErr = null, dead = false, mapModel = null;
+  // keep cameras out of the walls: pull the camera in front of the first map surface between the player and it.
+  // Uses the map's grid index (a few dozen triangles per query) rather than a raycast over every triangle, which
+  // cost 15+ ms a frame on a big map; until the index is built in the background the camera isn't clipped.
+  const _d = new THREE.Vector3();
   function unblock(from, to) {
-    if (!mapMesh || !mapMesh.visible) return to;
+    if (!mapMesh || !mapMesh.visible || !mapModel._ix) return to;
     _d.subVectors(to, from); const len = _d.length(); if (len < 1) return to;
-    ray.set(from, _d.multiplyScalar(1 / len)); ray.far = len;
-    const hit = ray.intersectObject(mapMesh, false)[0];
-    return hit ? from.clone().add(_d.multiplyScalar(Math.max(8, hit.distance - 24))) : to;
+    const hit = mapModel._ix.seg([from.x, -from.z, from.y], [to.x, -to.z, to.y]);
+    return hit ? from.clone().addScaledVector(_d, Math.max(8, hit.d * len - 24) / len) : to;
+  }
+  // build the index in slices after the map shows, then draw the faces you rode on it
+  let ixTimer = 0;
+  function indexMap(M) {
+    const b = mapIndexBuild(M);
+    const go = () => {
+      ixTimer = 0; if (dead) return;
+      if (!b.step(8)) { ixTimer = setTimeout(go, 0); return; }
+      try { faceHi = touchedFaces(M); if (faceHi) scene.add(faceHi); } catch (e) { console.warn('touched faces', e); }
+      applyMapView(); if (!RV.playing && !RV.cine) frame();
+    };
+    ixTimer = setTimeout(go, 30);
   }
   const mapMsg = () => {
     const el = $('#rv-msg'); if (!el) return;
     if (mapMesh) el.textContent = `${S.mapGeo.name}: ${Math.round(S.mapGeo.tris).toLocaleString()} triangles${MAPVIEW.tex ? ` · ${S.mapGeo.tex.length ? S.mapGeo.tex.length + ' textures from the map, other surfaces in their average colour' : 'surfaces in their average texture colour (this map ships no textures of its own)'}` : ' · teal = surfable ramps'}`;
-    else el.innerHTML = A.map && MAPS3D[A.map.name.toLowerCase()] ? 'Loading the map…' : `Ramp surfaces rebuilt from the replay (where the player touched them).${A.map ? ' <b>⬇ Download map</b> above adds the real map for everyone.' : ''}`;
+    else if (mapErr) el.textContent = `Couldn’t load the 3D map (${mapErr}): showing the ramp surfaces rebuilt from the replay instead.`;
+    else el.innerHTML = A.map && MAPS3D[A.map.name.toLowerCase()] ? 'Loading the map…' :`Ramp surfaces rebuilt from the replay (where the player touched them).${A.map ? ' <b>⬇ Download map</b> above adds the real map for everyone.' : ''}`;
   };
   function applyMapView() {
     for (const o of fallback) o.visible = !mapMesh || !MAPVIEW.geo;
@@ -2072,6 +2191,7 @@ function initReplay() {
   // the map faces the player rode: found from the hull's contact points, then spread over each whole flat face
   // (faces split by the compiler and model ramps included), red where the board was too steep
   function touchedFaces(M) {
+    if (A._fh && A._fh.M === M) return faceMesh(A._fh);   // worked out once per run and map
     const ix = mapIndex(M), P = M.pos, I = M.idx, Nn = ix.Nn, seeds = new Map();
     for (const r of R.ramps) for (let i = r.a; i <= r.b; i += 2) {
       const n = T.kind[i] === R.KIND.RAMP ? [T.nx[i], T.ny[i], T.nz[i]] : [r.nx, r.ny, r.nz];
@@ -2086,19 +2206,21 @@ function initReplay() {
       });
     }
     if (!seeds.size) return null;
-    // spread over each flat face: neighbours share a vertex position and the same plane
-    const vk = v => Math.round(P[v * 3] * 2) + ',' + Math.round(P[v * 3 + 1] * 2) + ',' + Math.round(P[v * 3 + 2] * 2), byPos = new Map();
-    const nT = I.length / 3, keyOf = new Array(I.length);
-    for (let k = 0; k < I.length; k++) { const kk = vk(I[k]); keyOf[k] = kk; let L = byPos.get(kk); if (!L) byPos.set(kk, L = []); L.push(k / 3 | 0); }
+    // spread over each flat face: neighbours share a vertex position and the same plane (found through the grid, so
+    // no adjacency table over the whole map is needed)
     const mark = new Map(), stack = [];
     for (const [t, f] of seeds) { if (!mark.has(t)) { mark.set(t, f); stack.push(t); } else mark.set(t, mark.get(t) | f); }
     let guard = 0;
     while (stack.length && guard++ < 400000) {
       const t = stack.pop(), f = mark.get(t), a = I[t * 3] * 3, pd = Nn[t * 3] * P[a] + Nn[t * 3 + 1] * P[a + 1] + Nn[t * 3 + 2] * P[a + 2];
-      for (let j = 0; j < 3; j++) for (const u of byPos.get(keyOf[t * 3 + j])) {
-        if (mark.has(u) || Math.abs(Nn[u * 3] * Nn[t * 3] + Nn[u * 3 + 1] * Nn[t * 3 + 1] + Nn[u * 3 + 2] * Nn[t * 3 + 2]) < 0.9995) continue;
-        const b = I[u * 3] * 3; if (Math.abs(Nn[t * 3] * P[b] + Nn[t * 3 + 1] * P[b + 1] + Nn[t * 3 + 2] * P[b + 2] - pd) > 1) continue;
-        mark.set(u, f & 1 ? 1 : f); stack.push(u);
+      for (let j = 0; j < 3; j++) {
+        const v = I[t * 3 + j] * 3, vx = P[v], vy = P[v + 1], vz = P[v + 2];
+        ix.near([vx, vy, vz], 1, u => {
+          if (mark.has(u) || Math.abs(Nn[u * 3] * Nn[t * 3] + Nn[u * 3 + 1] * Nn[t * 3 + 1] + Nn[u * 3 + 2] * Nn[t * 3 + 2]) < 0.9995) return;
+          const b = I[u * 3] * 3; if (Math.abs(Nn[t * 3] * P[b] + Nn[t * 3 + 1] * P[b + 1] + Nn[t * 3 + 2] * P[b + 2] - pd) > 1) return;
+          let share = false; for (let m = 0; m < 3 && !share; m++) { const w = I[u * 3 + m] * 3; share = Math.abs(P[w] - vx) < 0.5 && Math.abs(P[w + 1] - vy) < 0.5 && Math.abs(P[w + 2] - vz) < 0.5; }
+          if (share) { mark.set(u, f & 1 ? 1 : f); stack.push(u); }
+        });
       }
     }
     const pos = [], col = [];
@@ -2107,10 +2229,15 @@ function initReplay() {
       const up = Nn[t * 3 + 2] < 0 ? -1 : 1;
       for (let j = 0; j < 3; j++) { const v = I[t * 3 + j] * 3, w = V3(P[v] + Nn[t * 3] * 0.8 * up, P[v + 1] + Nn[t * 3 + 1] * 0.8 * up, P[v + 2] + Nn[t * 3 + 2] * 0.8 * up); pos.push(w.x, w.y, w.z); col.push(...c); }
     }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    A._fh = { M, pos: new Float32Array(pos), col: new Float32Array(col) };
+    return faceMesh(A._fh);
+  }
+  function faceMesh(fh) {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(fh.pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(fh.col, 3));
     return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .4, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
   }
   function buildMap(M) {
+    if (mapMesh) return;
     const nV = M.pos.length / 3, pos = new Float32Array(nV * 3), nr = new Float32Array(nV * 3), cl = new Float32Array(nV * 3);
     const KC2 = [[.42, .42, .44], [.22, .55, .62], [.3, .3, .33], [.2, .2, .22]];
     for (let v = 0; v < nV; v++) {
@@ -2125,26 +2252,29 @@ function initReplay() {
     flatMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     const texs = M.tex.map(() => null);
     texMats = M.groups.map(gr => new THREE.MeshLambertMaterial({ color: new THREE.Color(gr.c[0] / 255, gr.c[1] / 255, gr.c[2] / 255), side: THREE.DoubleSide, transparent: gr.a === 2, opacity: gr.a === 2 ? .6 : 1, depthWrite: gr.a !== 2, alphaTest: gr.a === 1 ? .5 : 0 }));
-    M.tex.forEach((t, k) => createImageBitmap(t.blob).then(bmp => {
+    // decoded once per model (kept on it), uploaded once per viewer
+    const bmps = M._bmp || (M._bmp = M.tex.map(t => createImageBitmap(t.blob)));
+    bmps.forEach((p, k) => p.then(bmp => {
+      if (dead) return;
       const tx = new THREE.Texture(bmp); tx.flipY = false; tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.anisotropy = 4;
       if ('colorSpace' in tx && THREE.SRGBColorSpace) tx.colorSpace = THREE.SRGBColorSpace; tx.needsUpdate = true; texs[k] = tx;
       M.groups.forEach((gr, j) => { if (gr.t === k) { texMats[j].map = tx; texMats[j].color.setRGB(1, 1, 1); texMats[j].needsUpdate = true; } });
-      if (RV && !RV.playing && !RV.cine) frame();
+      if (!RV.playing && !RV.cine) frame();
     }).catch(() => {}));
-    mapMesh = new THREE.Mesh(g, texMats); scene.add(mapMesh);
-    try { faceHi = touchedFaces(M); if (faceHi) scene.add(faceHi); } catch (e) { console.warn('touched faces', e); }
-    applyMapView();
+    allTex = texs;
+    mapMesh = new THREE.Mesh(g, texMats); mapModel = M; scene.add(mapMesh);
+    applyMapView(); indexMap(M);
   }
   const mapName = A.map ? A.map.name.toLowerCase() : null;
   if (S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) buildMap(S.mapGeo);
   const RV_mapReady = () => { if (!mapMesh && !mapLoading && mapName && MAPS3D[mapName]) fetchMap(); };
   let mapLoading = false;
-  function fetchMap() { mapLoading = true; mapMsg(); fetch(`${API}/api/map/${encodeURIComponent(mapName)}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))).then(b => KSFBSP.unpack(b)).then(M => {
-    if (S.A !== A || !document.body.contains(host)) return;
-    S.mapGeo = M;
-    if (!A._coachGeo) { A._coach = null; renderAll(); return; }   // redo the coach with the walls known (rebuilds the viewer from the cached map)
-    buildMap(M); const c = $('#rv-mapctl'); if (c) c.innerHTML = mapCtl(); bindMapTog(); if (RV && !RV.playing && !RV.cine) frame();
-  }).catch(e => { const el = $('#rv-msg'); if (el) el.textContent = 'Couldn’t load the map: ' + e.message; }); }
+  function fetchMap() { mapLoading = true; mapMsg(); getMapModel(mapName).then(M => {
+    if (S.A && S.A.map && S.A.map.name.toLowerCase() === mapName) S.mapGeo = M;
+    if (dead || S.A !== A) return;
+    buildMap(M); const c = $('#rv-mapctl'); if (c) c.innerHTML = mapCtl(); bindMapTog(); if (!RV.playing && !RV.cine) frame();
+    if (!A._coachGeo) { coachReset(A); loadCoach(); }   // redo the coach with the walls known, in place (a running walkthrough keeps its list)
+  }).catch(e => { if (dead) return; mapErr = e.message; mapMsg(); }); }
   if (!(S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) && mapName && MAPS3D[mapName]) fetchMap();
   mapMsg();
   // player hull + ghost
@@ -2152,13 +2282,19 @@ function initReplay() {
   const vArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 120, 0x00e0b0); scene.add(vArrow);
   const wArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 90, 0xffb100); scene.add(wArrow);
   RV = { renderer, playing: false, speed: 1, cam: 'chase', orbit: { yaw: .8, pitch: .45, dist: 900 }, acc: 0, last: 0, raf: 0, mapReady: () => RV_mapReady() };
-  const resize = () => { const w = host.clientWidth, h = host.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); };
-  new ResizeObserver(resize).observe(host); resize();
+  let vw = 1, vh = 1, ready = false; const _lab = new THREE.Vector3();
+  const resize = () => { const w = vw = host.clientWidth || 1, h = vh = host.clientHeight || 1; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); if (ready && !RV.playing && !RV.cine) frame(); };   // a resize clears the canvas: redraw when paused
+  const ro = new ResizeObserver(resize); ro.observe(host); resize();
   const IN = KSF.IN;
   // positions are drawn between ticks (RV.tf is the fractional tick), so slow motion and slow playback stay smooth
   const lerpA = (A, i, f) => i + 1 < A.length && f > 0 ? A[i] + (A[i + 1] - A[i]) * f : A[i];
   const lerpYaw = (A, i, f) => i + 1 < A.length && f > 0 ? A[i] + (((A[i + 1] - A[i]) % 360 + 540) % 360 - 180) * f : A[i];
+  // HUD nodes, looked up once; a node is only rewritten when its text changes (most frames between ticks, paused
+  // or in slow motion, change nothing)
+  const E = { c: $('#hud-c'), l: $('#hud-l'), r: $('#hud-r'), g: $('#hud-g'), meter: $('#cine-meter'), slider: $('#rv-slider') };
+  const setH = (el, html) => { if (el._h !== html) { el._h = html; el.innerHTML = html; } };
   function frame() {
+    if (dead) return;
     const tf = RV.tf != null && Math.floor(RV.tf) === S.cursor ? RV.tf : S.cursor, fr = tf - S.cursor;
     const i = S.cursor, ducked = F.flags[i] & 2, hh = ducked ? 54 : 72;
     const o = V3(lerpA(F.x, i, fr), lerpA(F.y, i, fr), lerpA(F.z, i, fr)); hull.scale.y = hh / 72; hull.position.set(o.x, o.y + hh / 2, o.z);
@@ -2184,33 +2320,41 @@ function initReplay() {
       const m = RV.cine.list[RV.cine.k], live = m && RV.cine.phase !== 'outro' && i >= m.i - 10 && i <= m.i2 + 20, d = live ? sugDir(m, i) : null;
       sug.visible = !!d; if (d) { sug.position.copy(hull.position); sug.setDirection(V3(d[0], d[1], d[2]).normalize()); }
       showLine(live && m.target && m.target.line ? m : null, i, fr);
-      $('#cine-meter').innerHTML = live && RV.cine.phase === 'play' ? cineMeter(m, i) : '';
+      setH(E.meter, live && RV.cine.phase === 'play' ? cineMeter(m, i) : '');
     }
     else if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
     else if (RV.cam === 'chase') { cam.fov = 75; const back = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)); cam.position.copy(unblock(eye, eye.clone().add(back.multiplyScalar(-260)).add(new THREE.Vector3(0, 90, 0)))); cam.lookAt(eye.clone().add(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(300))); }
     else if (RV.cam === 'orbit') { cam.fov = 60; const ob = RV.orbit; cam.position.copy(unblock(eye, new THREE.Vector3(o.x + ob.dist * Math.cos(ob.pitch) * Math.cos(ob.yaw), o.y + ob.dist * Math.sin(ob.pitch), o.z + ob.dist * Math.cos(ob.pitch) * Math.sin(ob.yaw)))); cam.lookAt(o); }
     else { cam.fov = 60; cam.position.set(o.x, o.y + RV.orbit.dist * 4, o.z + 1); cam.lookAt(o); }
     cam.updateProjectionMatrix(); renderer.render(scene, cam);
-    for (const G of GH) { const sp = G.mesh.position.clone().add(new THREE.Vector3(0, 50, 0)).project(cam), w = renderer.domElement.clientWidth, hgt = renderer.domElement.clientHeight; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
-    $('#hud-g').innerHTML = GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s</span></div>` + gRows.join('') + `<div style="color:#888;font-size:10px">ahead / behind ${esc(A.meta.player)} at the last ${A.map && !A.map.linear ? 'stage' : 'checkpoint'}</div>` : '';
+    for (const G of GH) { const sp = _lab.copy(G.mesh.position).setY(G.mesh.position.y + 50).project(cam), w = vw, hgt = vh; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
+    setH(E.g, GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s</span></div>` + gRows.join('') + `<div style="color:#888;font-size:10px">ahead / behind ${esc(A.meta.player)} at the last ${A.map && !A.map.linear ? 'stage' : 'checkpoint'}</div>` : '');
     // HUD
     const b = F.buttons[i], key = (l, m) => `<span class="key ${b & m ? 'on' : ''}">${l}</span>`;
     const dev = T.angDev[i], win = T.kind[i] === 0 && T.spd[i - 1] > 30 ? Math.asin(30 / T.spd[i - 1]) * 180 / Math.PI : 1, pos = isFinite(dev) ? Math.max(-1, Math.min(1, dev / (win * 2))) : 0;
-    $('#hud-c').innerHTML = `<div class="spd num">${f0(T.spd[i])}</div><div style="display:grid;grid-template-columns:repeat(3,30px);gap:3px;justify-content:center;margin:6px 0">${'<span></span>' + key('W', IN.FORWARD) + '<span></span>' + key('A', IN.MOVELEFT) + key('S', IN.BACK) + key('D', IN.MOVERIGHT)}</div><div style="display:flex;gap:3px;justify-content:center">${key('CTL', IN.DUCK)}${key('SPC', IN.JUMP)}${key('◀', IN.LEFT)}${key('▶', IN.RIGHT)}${key('M1', IN.ATTACK)}</div>
-      <div style="width:220px;height:10px;margin:8px auto 0;background:linear-gradient(90deg,#5a1515,#151a22 25%,#0f4a2e 50%,#151a22 75%,#5a1515);position:relative;border:1px solid #333"><div style="position:absolute;left:${50 + pos * 50}%;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:${isFinite(dev) ? '#ffb100' : '#555'}"></div></div><div style="font-size:10px;color:#ccc">${isFinite(dev) ? 'angle error ' + sgn(dev, f2) + '°' : KSF.KIND_NAMES[T.kind[i]]}${T.sync[i] < 0 ? ' · <span style="color:#ff6b6b">desync</span>' : ''}</div>`;
+    setH(E.c, `<div class="spd num">${f0(T.spd[i])}</div><div style="display:grid;grid-template-columns:repeat(3,30px);gap:3px;justify-content:center;margin:6px 0">${'<span></span>' + key('W', IN.FORWARD) + '<span></span>' + key('A', IN.MOVELEFT) + key('S', IN.BACK) + key('D', IN.MOVERIGHT)}</div><div style="display:flex;gap:3px;justify-content:center">${key('CTL', IN.DUCK)}${key('SPC', IN.JUMP)}${key('◀', IN.LEFT)}${key('▶', IN.RIGHT)}${key('M1', IN.ATTACK)}</div>
+      <div style="width:220px;height:10px;margin:8px auto 0;background:linear-gradient(90deg,#5a1515,#151a22 25%,#0f4a2e 50%,#151a22 75%,#5a1515);position:relative;border:1px solid #333"><div style="position:absolute;left:${50 + pos * 50}%;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:${isFinite(dev) ? '#ffb100' : '#555'}"></div></div><div style="font-size:10px;color:#ccc">${isFinite(dev) ? 'angle error ' + sgn(dev, f2) + '°' : KSF.KIND_NAMES[T.kind[i]]}${T.sync[i] < 0 ? ' · <span style="color:#ff6b6b">desync</span>' : ''}</div>`);
     const zi = R.stages.findIndex(z => i >= z.a && i <= z.b);
-    $('#hud-l').innerHTML = `<div style="font:bold 15px Arial">${tfmt(Math.max(0, relT(i)))}</div><div style="color:#ccc">${zi >= 0 ? esc(R.stages[zi].name) : i < R.startI ? 'Start zone' : 'Finished'}</div>${R.stages.filter(z => z.b <= i).map((z, k) => `<div style="color:#9f9">${esc(z.name.split(' → ')[1] || z.name)} ${tfmt(relT(z.b))}${A.parses.zones[k] ? ` <span style="color:${QCOL(A.parses.zones[k].p)}">${Math.floor(A.parses.zones[k].p)}</span>` : ''}</div>`).join('')}`;
-    $('#hud-r').innerHTML = `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`;
-    $('#rv-slider').value = i; if (RVT) RVT.follow();
+    setH(E.l, `<div style="font:bold 15px Arial">${tfmt(Math.max(0, relT(i)))}</div><div style="color:#ccc">${zi >= 0 ? esc(R.stages[zi].name) : i < R.startI ? 'Start zone' : 'Finished'}</div>${R.stages.filter(z => z.b <= i).map((z, k) => `<div style="color:#9f9">${esc(z.name.split(' → ')[1] || z.name)} ${tfmt(relT(z.b))}${A.parses.zones[k] ? ` <span style="color:${QCOL(A.parses.zones[k].p)}">${Math.floor(A.parses.zones[k].p)}</span>` : ''}</div>`).join('')}`);
+    setH(E.r, `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`);
+    E.slider.value = i; if (RVT) RVT.follow();
   }
-  RV.seek = i => { S.cursor = i; RV.tf = null; frame(); };
-  const play = on => { RV.playing = on; $('#rv-play').textContent = on ? '❚❚ Pause' : '▶ Play'; if (on) { RV.last = performance.now(); RV.raf = requestAnimationFrame(step); } };
+  // seeking during the walkthrough moves the walkthrough's own clock (it would snap back otherwise)
+  RV.seek = i => { S.cursor = i; RV.tf = null; if (cine) { cine.t = i; if (cine.phase === 'title') { cine.phase = 'play'; $('#cine-title').classList.remove('on'); } } frame(); };
+  // during the walkthrough the play button pauses and resumes the walkthrough instead of starting a second loop
+  const play = on => { if (on && cine) { cinePause(); return; } RV.playing = on; $('#rv-play').textContent = on ? '❚❚ Pause' : '▶ Play'; if (on) { RV.last = performance.now(); RV.raf = requestAnimationFrame(step); } };
   function step(now) { if (!RV || !RV.playing) return; RV.acc += (now - RV.last) / 1000 * RV.speed / R.opt.dt; RV.last = now; const adv = Math.floor(RV.acc); if (adv > 0) { RV.acc -= adv; S.cursor = Math.min(N - 1, S.cursor + adv); if (S.cursor >= N - 1) { RV.tf = null; frame(); return play(false); } } RV.tf = S.cursor + RV.acc; frame(); RV.raf = requestAnimationFrame(step); }
   $('#rv-play').onclick = () => play(!RV.playing);
   $('#rv-speed').onchange = e => RV.speed = +e.target.value;
-  $('#rv-slider').oninput = e => { S.cursor = +e.target.value; frame(); };
-  document.querySelectorAll('[data-cam]').forEach(bn => bn.onclick = () => { RV.cam = bn.dataset.cam; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x === bn)); frame(); });
-  $('#fileMap').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { S.mapGeo = (await KSFBSP.loadMapFile(f)).model; renderAll(); } catch (err) { $('#rv-msg').textContent = err.message; } };
+  $('#rv-slider').oninput = e => RV.seek(+e.target.value);
+  const setCam = c => { RV.cam = c; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x.dataset.cam === c)); frame(); };
+  document.querySelectorAll('[data-cam]').forEach(bn => bn.onclick = () => setCam(bn.dataset.cam));
+  $('#fileMap').onchange = async e => { const f = e.target.files[0]; if (!f) return; try {
+    const M = (await KSFBSP.loadMapFile(f)).model;
+    // the file is picked for this replay: use it even when its name differs (e.g. a _fix build)
+    if (A.map && M.name.toLowerCase() !== A.map.name.toLowerCase()) { flash(`Showing ${M.name} as ${A.map.name}`); M.name = A.map.name; }
+    S.mapGeo = M; coachReset(A); renderAll();
+  } catch (err) { const el = $('#rv-msg'); if (el) el.textContent = err.message; } e.target.value = ''; };
   function bindMapTog() { document.querySelectorAll('[data-rvtog]').forEach(bn => bn.onclick = () => { const k = bn.dataset.rvtog; MAPVIEW[k] = !MAPVIEW[k]; try { localStorage.setItem('ksflogs.mapview', JSON.stringify(MAPVIEW)); } catch (e) {} bn.classList.toggle('on', MAPVIEW[k]); applyMapView(); frame(); }); }
   bindMapTog();
   // ---------- coach cinematic: slow motion through each moment with the advice on screen
@@ -2239,16 +2383,28 @@ function initReplay() {
     const a = L.pts[k], b = L.pts[Math.min(L.pts.length - 1, k + 1)], v = V3(a[0] + (b[0] - a[0]) * fr, a[1] + (b[1] - a[1]) * fr, a[2] + (b[2] - a[2]) * fr + 36);
     lineDot.position.copy(v); lineDot.visible = true;
   }
-  const COACH = coachAnalyse(A);
-  // add what the top runs do better as it arrives (it loads their replays)
-  if (!COACH._cmp) { COACH._cmp = true; COACH.cmpPending = true;
-    coachCompare(A).then(list => {
-      COACH.cmpPending = false;
-      if (list.length) { COACH.moments.push(...list); COACH.moments.sort((p, q) => p.focus - q.focus); }
-      if (S.A !== A || cine) return;
-      const box = $('#coachbox'); if (box) { box.innerHTML = coachPanel(); box.querySelectorAll('[data-cine]').forEach(tr => tr.onclick = () => cineStart(+tr.dataset.cine)); }
-    }).catch(e => { COACH.cmpPending = false; console.warn('compare', e); });
+  // the coach analyses in the background (coachAnalyseAsync) and fills the panel when it's done
+  let COACH = null;
+  function showCoach(C) {
+    if (dead || S.A !== A) return;
+    COACH = C;
+    const box = $('#coachbox'); if (box) { box.innerHTML = coachPanel(C); box.querySelectorAll('[data-cine]').forEach(tr => tr.onclick = () => cineStart(+tr.dataset.cine)); }
   }
+  function loadCoach() {
+    coachAnalyseAsync(A).then(C => {
+      if (dead || S.A !== A) return;
+      // add what the top runs do better as it arrives (it loads their replays)
+      if (!C._cmp) { C._cmp = true; C.cmpPending = true;
+        coachCompare(A).then(list => {
+          C.cmpPending = false;
+          if (list.length) { C.moments.push(...list); C.moments.sort((p, q) => p.focus - q.focus); }
+          if (COACH === C) showCoach(C);
+        }).catch(e => { C.cmpPending = false; console.warn('compare', e); if (COACH === C) showCoach(C); });
+      }
+      showCoach(C);
+    }).catch(e => { console.warn('coach', e); const box = $('#coachbox'); if (box && !dead) box.innerHTML = panel('Coach', '', '<div style="color:#aaa">The coach couldn’t analyse this run.</div>'); });
+  }
+  loadCoach();
   let cine = null, camPos = null;
   function cineCamera(o, i) {
     const m = cine.list[cine.k] || cine.list[cine.list.length - 1], slow = cine.slowMix;
@@ -2307,7 +2463,7 @@ function initReplay() {
     if (k >= cine.list.length) return cineOutro();
     k = Math.max(0, k);
     const m = cine.list[k];
-    Object.assign(cine, { k, phase: 'title', phaseT: 0, t: Math.max(0, m.focus - 75), slowA: Math.max(0, m.i - 15), slowB: m.i2 + 25, end: Math.min(N - 1, m.i2 + 70), cut: true, card: false, slowMix: 0 });
+    Object.assign(cine, { k, paused: false, phase: 'title', phaseT: 0, t: Math.max(0, m.focus - 75), slowA: Math.max(0, m.i - 15), slowB: m.i2 + 25, end: Math.min(N - 1, m.i2 + 70), cut: true, card: false, slowMix: 0 });
     $('#cine-out').classList.remove('on'); $('#cine-card').classList.remove('on');
     $('#cine-title').innerHTML = `<div class="ct-n">${k + 1} of ${cine.list.length} · ${esc(m.zone)} · ${tfmt(m.t)}</div>${coachTag(m.kind)}<div class="ct-h">${esc(m.title)}</div>`;
     $('#cine-title').classList.add('on');
@@ -2315,8 +2471,9 @@ function initReplay() {
   }
   function cineOutro() {
     cine.phase = 'outro'; cine.k = cine.list.length;
-    $('#cine-card').classList.remove('on'); $('#cine-title').classList.remove('on'); $('#cine-meter').innerHTML = '';
-    $('#cine-out').innerHTML = `<div class="ct-h">That’s the run</div><div class="co-s">${cine.list.length} thing${cine.list.length === 1 ? '' : 's'} to work on · ≈${f0(COACH.total)} u/s you could carry${COACH.worth >= 0.01 ? ` · worth up to ≈${COACH.worth.toFixed(2)} s` : ''}</div>
+    const phys = cine.list.filter(m => m.kind !== 'cmp'), wt = cine.list.reduce((p, m) => p + (m.worth || 0), 0);
+    $('#cine-card').classList.remove('on'); $('#cine-title').classList.remove('on'); setH(E.meter, '');
+    $('#cine-out').innerHTML = `<div class="ct-h">That’s the run</div><div class="co-s">${cine.list.length} thing${cine.list.length === 1 ? '' : 's'} to work on${phys.length ? ` · ≈${f0(phys.reduce((p, m) => p + m.dv, 0))} u/s you could carry` : ''}${wt >= 0.01 ? ` · worth up to ≈${wt.toFixed(2)} s` : ''}</div>
       <ol>${cine.list.map((m, k) => `<li data-cgo="${k}">${coachTag(m.kind)} ${esc(m.title)} <span>${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</span></li>`).join('')}</ol><div class="co-b"><button class="btn on" data-cgo="0">Watch again</button><button class="btn" data-cact="exit">Close</button></div>`;
     $('#cine-out').classList.add('on'); cineCtl();
   }
@@ -2338,11 +2495,13 @@ function initReplay() {
     }
     if (cine) cine.raf = requestAnimationFrame(cineStep);
   }
+  function cinePause() { cine.paused = !cine.paused; cineCtl(); }
   function cineStart(k) {
-    if (!COACH.moments.length) { flash('Nothing to coach in this run: no big seam losses, idle air or yaw-speed problems'); return; }
+    if (!COACH) { flash('The coach is still analysing this run: one moment'); return; }
+    if (!COACH.moments.length) { flash(COACH.cmpPending ? 'Nothing stood out in the physics; still comparing with the top runs on this map' : 'Nothing to coach in this run: no big seam losses, idle air, yaw-speed or maxvel problems'); return; }
     if (RV.playing) play(false);
     if (cine) cancelAnimationFrame(cine.raf);
-    cine = { list: COACH.moments, k: 0, clock: 0, last: performance.now(), paused: false, slowMix: 0 };
+    cine = { list: COACH.moments.slice(), coach: COACH, k: 0, clock: 0, last: performance.now(), paused: false, slowMix: 0 };
     RV.cine = cine; host.classList.add('cine'); $('#rv-coach').textContent = '✕ Exit coach';
     cineGo(k || 0);
     cine.raf = requestAnimationFrame(cineStep);
@@ -2351,17 +2510,40 @@ function initReplay() {
   function cineStop() {
     if (!cine) return;
     cancelAnimationFrame(cine.raf); cine = null; RV.cine = null; camPos = null;
-    host.classList.remove('cine'); ['#cine-title', '#cine-card', '#cine-out'].forEach(s => $(s).classList.remove('on')); $('#cine-meter').innerHTML = ''; $('#cine-ctl').innerHTML = '';
+    host.classList.remove('cine'); ['#cine-title', '#cine-card', '#cine-out'].forEach(s => $(s).classList.remove('on')); setH(E.meter, ''); $('#cine-ctl').innerHTML = '';
     $('#rv-coach').textContent = '🎬 Coach this run'; sug.visible = false; frame();
   }
   host.addEventListener('click', e => {
     if (!cine) return;
     const g = e.target.closest('[data-cgo]'), act = e.target.closest('[data-cact]');
-    if (g) { cine.paused = false; cine.phase = 'title'; cineGo(+g.dataset.cgo); }
-    else if (act) { const a = act.dataset.cact; if (a === 'exit') cineStop(); else if (a === 'pause') { cine.paused = !cine.paused; cineCtl(); } else if (a === 'next') cineGo(cine.k + 1); else if (a === 'prev') cineGo(cine.k - 1); }
+    if (g) cineGo(+g.dataset.cgo);
+    else if (act) { const a = act.dataset.cact; if (a === 'exit') cineStop(); else if (a === 'pause') cinePause(); else if (a === 'next') cineGo(cine.k + 1); else if (a === 'prev') cineGo(cine.k - 1); }
   });
   RV.cineStart = cineStart;
-  RV.cineKey = key => { if (!cine) return false; if (key === 'Escape') cineStop(); else if (key === ' ') { cine.paused = !cine.paused; cineCtl(); } else if (key === 'ArrowRight') cineGo(cine.k + 1); else if (key === 'ArrowLeft') cineGo(cine.k - 1); else return false; return true; };
+  // keyboard (the list is in the ? overlay): returns true when the key was used
+  const help = $('#rv-help'), showHelp = on => help.classList.toggle('on', on);
+  help.onclick = () => showHelp(false); $('#rv-keys').onclick = () => showHelp(!help.classList.contains('on'));
+  const SPEEDS = [.25, .5, 1, 2, 4];
+  RV.key = e => {
+    const k = e.key;
+    if (k === '?') { showHelp(!help.classList.contains('on')); return true; }
+    if (k === 'Escape' && help.classList.contains('on')) { showHelp(false); return true; }
+    if (cine) {
+      if (k === 'Escape') cineStop(); else if (k === ' ') cinePause(); else if (k === 'ArrowRight') cineGo(cine.k + 1); else if (k === 'ArrowLeft') cineGo(cine.k - 1);
+      else if (k === 'c' || k === 'C') cineStop(); else return false;
+      return true;
+    }
+    const to = i => RV.seek(Math.max(0, Math.min(N - 1, i)));
+    if (k === ' ') play(!RV.playing);
+    else if (k === 'ArrowRight' || k === 'ArrowLeft') to(S.cursor + (k === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? Math.round(1 / R.opt.dt) : 1));
+    else if (k === ',' || k === '.') { if (RV.playing) play(false); to(S.cursor + (k === '.' ? 1 : -1)); }
+    else if (k === 'Home') to(R.startI); else if (k === 'End') to(R.endI);
+    else if (k === '[' || k === ']') { const j = Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(RV.speed) + (k === ']' ? 1 : -1))); RV.speed = SPEEDS[j]; $('#rv-speed').value = String(SPEEDS[j]); flash(`Playback ${SPEEDS[j]}×`); }
+    else if (k >= '1' && k <= '4') setCam(['pov', 'chase', 'orbit', 'top'][+k - 1]);
+    else if (k === 'c' || k === 'C') cineStart(0);
+    else return false;
+    return true;
+  };
   $('#rv-coach').onclick = () => cine ? cineStop() : cineStart(0);
   document.querySelectorAll('[data-cine]').forEach(tr => tr.onclick = () => cineStart(+tr.dataset.cine));
   let dr = null; const cvs = renderer.domElement; cvs.style.touchAction = 'none';
@@ -2369,13 +2551,25 @@ function initReplay() {
   cvs.onpointermove = e => { if (!dr) return; RV.orbit.yaw += (e.clientX - dr.x) * .008; RV.orbit.pitch = Math.max(-1.4, Math.min(1.5, RV.orbit.pitch + (e.clientY - dr.y) * .008)); dr = { x: e.clientX, y: e.clientY }; if (RV.cam !== 'orbit' && RV.cam !== 'top') { RV.cam = 'orbit'; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x.dataset.cam === 'orbit')); } frame(); };
   cvs.onpointerup = () => dr = null;
   cvs.addEventListener('wheel', e => { e.preventDefault(); RV.orbit.dist = Math.max(80, Math.min(60000, RV.orbit.dist * (e.deltaY < 0 ? .87 : 1.15))); frame(); }, { passive: false });
+  // leaving the viewer (any re-render): stop every loop and free the GPU memory, including the WebGL context itself
+  RV.dispose = () => {
+    if (dead) return; dead = true;
+    if (cine) { cancelAnimationFrame(cine.raf); cine = null; }
+    clearTimeout(ixTimer);
+    ro.disconnect();
+    const mats = new Set([flatMat, ...(texMats || [])]);
+    scene.traverse(o => { if (o.geometry) o.geometry.dispose(); for (const m of [].concat(o.material || [])) mats.add(m); });
+    for (const m of mats) if (m) m.dispose();
+    for (const t of allTex) if (t) t.dispose();
+    renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove();
+  };
+  ready = true;
   frame();
 }
 addEventListener('keydown', e => {
-  if (S.mode !== 'replay' || !RV || /INPUT|SELECT/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
-  if (RV.cine && RV.cineKey && RV.cineKey(e.key)) { e.preventDefault(); return; }
-  if (e.key === ' ') { e.preventDefault(); $('#rv-play').click(); }
-  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); RV.seek(Math.max(0, Math.min(S.A.rec.n - 1, S.cursor + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 66 : 1)))); }
+  const ae = document.activeElement;
+  if (S.mode !== 'replay' || !RV || !RV.key || e.ctrlKey || e.metaKey || e.altKey || ae && (/INPUT|SELECT|TEXTAREA/.test(ae.tagName) && ae.type !== 'range' || ae.isContentEditable)) return;
+  if (RV.key(e)) e.preventDefault();
 });
 
 // ------------------------------------------------------------------ log format
@@ -2485,6 +2679,13 @@ async function requestLog(file) {
   finally { GETTING.delete(file); }
 }
 // ---------- maps: download from ksf.surf once, keep the compact 3D model on KSFlogs for everyone
+// one download of a stored map model per page, shared by every viewer of that map (a failed one can be retried later)
+const MAPGET = new Map();
+function getMapModel(name) {
+  const key = name.toLowerCase();
+  if (!MAPGET.has(key)) MAPGET.set(key, fetch(`${API}/api/map/${encodeURIComponent(key)}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))).then(b => KSFBSP.unpack(b)).catch(e => { MAPGET.delete(key); throw e; }));
+  return MAPGET.get(key);
+}
 const map3d = name => !!name && !!MAPS3D[name.toLowerCase()];
 // stored by an older map reader (e.g. before models were drawn): anyone signed in can rebuild it
 const map3dOld = name => { const e = name && MAPS3D[name.toLowerCase()]; return !!e && (Array.isArray(e) ? e[1] : 1) < KSFBSP.MODEL_VER; };
@@ -2512,7 +2713,7 @@ async function downloadMap(name) {
     const up = await fetch(`${API}/api/map/${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Model-Version': String(KSFBSP.MODEL_VER), Authorization: 'Bearer ' + (adminToken() || ME.tok) }, body: gz });
     const j = await up.json().catch(() => ({}));
     if (!up.ok) throw new Error(j.error || 'HTTP ' + up.status);
-    MAPS3D[key] = [gz.byteLength, KSFBSP.MODEL_VER]; S.mapGeo = model; if (S.A) S.A._coach = null;
+    MAPS3D[key] = [gz.byteLength, KSFBSP.MODEL_VER]; MAPGET.set(key, Promise.resolve(model)); S.mapGeo = model; if (S.A) coachReset(S.A);
     flash(`${name} is on KSFlogs now: ${Math.round(model.tris).toLocaleString()} triangles, ${model.tex.length} textures, ${(gz.byteLength / 1e6).toFixed(1)} MB`);
   } catch (err) { flash('Couldn’t add the map: ' + err.message, true); }
   finally { GETTINGMAP.delete(key); renderAll(); }

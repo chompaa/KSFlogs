@@ -396,7 +396,12 @@
     const u8 = new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
     const dv = new DataView(u8.buffer);
     if (String.fromCharCode(u8[0], u8[1], u8[2], u8[3]) !== 'KSFM') throw new Error('Not a KSFlogs map model');
-    const hl = dv.getUint32(8, true), head = JSON.parse(new TextDecoder().decode(u8.subarray(12, 12 + hl))), nV = head.nV;
+    const hl = dv.getUint32(8, true);
+    let head; try { head = JSON.parse(new TextDecoder().decode(u8.subarray(12, 12 + hl))); } catch (e) { throw new Error('This map model is damaged (bad header)'); }
+    const nV = head.nV;
+    // a cut-off download would otherwise fail deep inside with "invalid typed array length"
+    let need = 12 + pad4(hl) + nV * 12 + nV * 8 + pad4(nV * 3) + head.nI * 4; for (const t of head.tex || []) need += pad4(t.len);
+    if (!(nV >= 0 && head.nI >= 0 && need <= u8.length)) throw new Error('This map model is incomplete (' + u8.length + ' of ' + need + ' bytes)');
     let o = 12 + pad4(hl);
     const pos = new Float32Array(u8.buffer, o, nV * 3); o += nV * 12;
     const uv = new Float32Array(u8.buffer, o, nV * 2); o += nV * 8;
