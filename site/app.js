@@ -1177,7 +1177,7 @@ function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.ra
 // Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
 // counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
 // and, on staged maps, the prestrafe out of each stage start. Each moment carries a rough speed value and concrete advice.
-const COACH_KIND = { cmp: ['Top runs', '#e5cc80'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
+const COACH_KIND = { cmp: ['Top runs', '#e5cc80'], rampTech: ['Ramp technique', '#3db0ff'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
 // turn rates are given as cl_yawspeed (degrees per second while holding +left/+right), rounded to 5
 const yawspd = degPerSec => Math.max(5, Math.round(degPerSec / 5) * 5);
 // ---------- map geometry queries (Source coordinates): a uniform grid over the model's triangles
@@ -1299,50 +1299,56 @@ function coachAnalyse(A) {
       tr.push({ r0, r1, bend, dv, turn: wrapD(hd(Math.min(a1, r1.a + 4)) - hd(r0.b)), steeper: r1.slope - r0.slope });
     }
     if (!tr.length) continue;
+    // One technique per bumpy ramp, picked from its seams:
+    //  · many bends turning the same way → hold a steady yaw for the whole ride
+    //  · a few seams → a yaw tap into each seam line just before it (counter-strafe tap if it goes against your key)
+    //  · head-on seams can't be strafed around: that part is a line choice
+    // The speed a seam takes is the part of your velocity pointing into the new face: with e the seam line (n0 × n1) and
+    // ψ your angle to it, that scales with sin²ψ, so crossing closer to parallel with the seam keeps speed.
+    const first = c[0], last = c[c.length - 1], dur = Math.max(dt, (last.b - first.a) * dt);
     const dvSum = tr.reduce((p, x) => p + x.dv, 0);
-    if (tr.length > 4) {
-      // too many faces to strafe each one by hand: a steady turn through the ride follows the bends
-      if (dvSum < 25) continue;
-      const first = c[0], last = c[c.length - 1], turn = wrapD(hd(last.b) - hd(first.a)), dur = Math.max(dt, (last.b - first.a) * dt);
-      push({ kind: 'rampHold', i: first.a, i2: last.b, dv: dvSum, target: { yaw: Math.abs(turn) / dur, dir: Math.sign(turn) },
-        title: `${tr.length} face changes on one ramp`,
-        body: `This ramp bends ${tr.length} times in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. Strafing every face isn’t realistic; a steady turn that follows the bends is.`,
-        tips: [`Hold +${turn > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(turn) / dur)} for the ${dur.toFixed(1)} s ride (or the same steady mouse turn)`, `Keep ${turn > 0 ? 'A' : 'D'} held so your key and your turn agree`] });
-      continue;
-    }
-    for (const x of tr) {
-      if (x.dv < 10) continue;
-      // The speed a seam takes is the part of your velocity that points into the new face. With e the seam line
-      // (n0 × n1) and ψ the angle between your velocity and e, that part scales with sin²ψ, so crossing closer to
-      // parallel with the seam saves speed. A human can realistically turn a few degrees into it before the seam.
+    if (dvSum < 8) continue;
+    const seams = tr.map(x => {
       const r0 = x.r0, r1 = x.r1, i0 = r0.b;
       let ex = r0.ny * r1.nz - r0.nz * r1.ny, ey = r0.nz * r1.nx - r0.nx * r1.nz, ez = r0.nx * r1.ny - r0.ny * r1.nx;
-      const el = Math.hypot(ex, ey, ez); if (el < 1e-6) continue; ex /= el; ey /= el; ez /= el;
+      const el = Math.hypot(ex, ey, ez) || 1; ex /= el; ey /= el; ez /= el;
       const vx = F.vx[i0], vy = F.vy[i0], vz = F.vz[i0], vl = Math.hypot(vx, vy, vz) || 1;
       if (vx * ex + vy * ey + vz * ez < 0) { ex = -ex; ey = -ey; ez = -ez; }
-      const psi = Math.acos(Math.min(1, (vx * ex + vy * ey + vz * ez) / vl)) * 180 / Math.PI;   // 0 = riding along the seam
-      const turnDir = Math.sign(wrapD(Math.atan2(ey, ex) * 180 / Math.PI - Math.atan2(vy, vx) * 180 / Math.PI)) || 1; // + = left
+      const psi = Math.acos(Math.min(1, (vx * ex + vy * ey + vz * ez) / vl)) * 180 / Math.PI;
+      const dir = Math.sign(wrapD(Math.atan2(ey, ex) * 180 / Math.PI - Math.atan2(vy, vx) * 180 / Math.PI)) || 1;   // + = left
       const delta = Math.min(psi, 6), sin2 = d => Math.sin(d * Math.PI / 180) ** 2;
-      const save = psi > 0.5 ? x.dv * (1 - sin2(psi - delta) / sin2(psi)) : 0;
-      const held = T.smE[i0] < 0 ? 'A' : T.smE[i0] > 0 ? 'D' : null, need = turnDir > 0 ? 'A' : 'D', rate = delta / (8 * dt);
-      const shape = `${x.bend.toFixed(1)}°${Math.abs(x.steeper) > 0.5 ? ` (it gets ${x.steeper > 0 ? 'steeper' : 'flatter'})` : ''}`;
-      if (psi > 50 || save < 6) {
-        // head-on seams can't be strafed around without wrecking the line: it's a line choice, if anything
-        if (x.dv < 30) continue;
-        push({ kind: 'ramp', i: r1.a - 8, i2: r1.a + 6, focus: r1.a, dv: x.dv, target: { ramp: r1 },
-          title: `Ramp face bends ${x.bend.toFixed(1)}°`,
-          body: `The ramp bends ${shape} and you crossed the seam nearly head-on (${psi.toFixed(0)}° to the seam line). The new face clipped ${f0(x.dv)} u/s; a strafe can’t fix that angle without changing your line.`,
-          tips: ['Look at the line into this ramp: arriving a little more along the seam (higher or lower on the ramp) avoids most of the clip', 'If the line can’t change, keep the speed loss small by not pressing into the ramp as you cross (release the strafe key for 1–2 ticks)'] });
-        continue;
+      const save = psi > 0.5 && psi <= 50 ? x.dv * (1 - sin2(psi - delta) / sin2(psi)) : 0;
+      const held = T.smE[i0] < 0 ? 'A' : T.smE[i0] > 0 ? 'D' : null, need = dir > 0 ? 'A' : 'D';
+      return Object.assign(x, { psi, dir, delta, save, held, need, at: (r1.a - first.a) * dt, seam: [ex, ey, ez] });
+    });
+    const turnSum = seams.reduce((p, x) => p + x.turn, 0), sameWay = seams.filter(x => Math.abs(x.turn) > 0.5).every(x => Math.sign(x.turn) === Math.sign(turnSum));
+    const headOn = seams.filter(x => x.psi > 50 && x.dv >= 8), tappable = seams.filter(x => x.save >= 3);
+    const bends = seams.map(x => x.bend.toFixed(1) + '°').join(', ');
+    const tips = []; let dv, tech, target;
+    if (seams.length >= 4 && sameWay && Math.abs(turnSum) > 1) {
+      const rate = Math.abs(turnSum) / dur, side = turnSum > 0 ? 'left' : 'right', key = turnSum > 0 ? 'A' : 'D';
+      tech = 'hold a yaw'; dv = dvSum * 0.6;
+      tips.push(`Hold +${side} at cl_yawspeed ${yawspd(rate)} for the whole ${dur.toFixed(1)} s ride: a steady turn follows all ${seams.length} bends without strafing each one`);
+      tips.push(`Keep ${key} held through it so the key and the turn agree`);
+      target = { yaw: rate, dir: Math.sign(turnSum) };
+    } else if (tappable.length) {
+      tech = tappable.length === 1 ? 'one yaw tap' : `${tappable.length} yaw taps`; dv = tappable.reduce((p, x) => p + x.save, 0);
+      for (const x of tappable.slice(0, 4)) {
+        const side = x.dir > 0 ? 'left' : 'right', rate = x.delta / (8 * dt);
+        tips.push(`${x.at.toFixed(2)} s into the ramp (bend ${x.bend.toFixed(1)}°): tap +${side} at cl_yawspeed ${yawspd(rate)} for ~0.12 s just before the seam` +
+          (x.held && x.held !== x.need ? `, and tap ${x.need} for 3–5 ticks as you cross (counter-strafe), then back to ${x.held}` : ''));
       }
-      const tips = [`In the last ~0.12 s before the seam, turn ${turnDir > 0 ? 'left' : 'right'} toward the seam line: +${turnDir > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(rate)}, or the same flick of the mouse`];
-      if (held && held !== need) tips.push(`That turn is against your ${held}: tap ${need} for 3–5 ticks as you cross, then go back to ${held}. The counter-strafe lets you turn without the key fighting it`);
-      else tips.push(`Keep ${need} held through the turn so it adds speed instead of only steering`);
-      push({ kind: 'ramp', i: r1.a - 8, i2: r1.a + 6, focus: r1.a, dv: save, target: { yaw: rate, dir: turnDir, ramp: r1, seam: [ex, ey, ez] },
-        title: `Ramp strafe: face bends ${x.bend.toFixed(1)}°`,
-        body: `The ramp bends ${shape} here and the new face clipped ${f0(x.dv)} u/s as you crossed. Turning slightly into the seam line just before it keeps about ${f0(save)} u/s of that.`,
-        tips });
-    }
+      const x0 = tappable[0]; target = { yaw: x0.delta / (8 * dt), dir: x0.dir, ramp: x0.r1, seam: x0.seam };
+    } else if (headOn.length) {
+      tech = 'line'; dv = headOn.reduce((p, x) => p + x.dv, 0) * 0.5;
+      target = { ramp: headOn[0].r1 };
+    } else continue;
+    for (const x of headOn.slice(0, 2)) tips.push(`${x.at.toFixed(2)} s in you cross a ${x.bend.toFixed(1)}° bend nearly head-on (${x.psi.toFixed(0)}° to the seam): a strafe can’t fix that, but boarding a little higher or lower lets you meet it more along the seam`);
+    const fx = tappable[0] || headOn[0] || seams[0];
+    push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target,
+      title: `Bumpy ramp (${seams.length} face change${seams.length === 1 ? '' : 's'}): ${tech}`,
+      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. ${tech === 'hold a yaw' ? 'The bends all turn the same way, so one steady yaw rides them all.' : tech === 'line' ? 'You meet the seams head-on, so it’s the line into the ramp that decides it.' : 'Turning slightly into each seam line just before it keeps most of that speed.'}`,
+      tips });
   }
 
   // ---- alternative air paths, for checking advice against the map: same speed and height, a different turn
@@ -1438,9 +1444,11 @@ function coachAnalyse(A) {
   }
 
   // ---- staged maps: the prestrafe out of each stage start decides a lot
-  if (R.staged) {
+  {
     const peers = (A.map ? idx().byMap.get(A.map.name) || [] : []).filter(r => r.file !== A.name && r.s && r.s.zones && r.s.zones.length === R.stages.length && !logFlag(r));
     R.stages.forEach((z, k) => {
+      if (!R.staged && k > 0) return;   // linear maps: only the start zone has a prestrafe
+      const first = k === 0;            // the timer starts at the zone edge: time spent before it is free
       const ex = z.a; let j = ex - 1;
       while (j > 0 && T.kind[j] !== K.GROUND && ex - j < 200) j--;
       if (T.kind[j] !== K.GROUND) return;
@@ -1452,14 +1460,14 @@ function coachAnalyse(A) {
       const top = ps.length >= 3 ? ps[2] : NaN;   // the 3rd-best logged exit: fast, but not a one-off
       const tips = [];
       if (vJump < vMax * 0.97) tips.push(`You jumped at ${f0(vJump)} u/s after peaking at ${f0(vMax)}: jump at the top of the run-up, not after it fades`);
-      if ((reach - g0) * dt > 0.45) tips.push(`It took ${((reach - g0) * dt).toFixed(2)} s on the ground to reach full speed: prestrafe with the strafe key and a steady mouse turn, or start further back`);
-      const airT = (ex - j) * dt; if (airT > 0.1 && vEx - vJump < 8) tips.push(`You spent ${airT.toFixed(2)} s in the air before the zone edge without gaining: strafe out of the jump`);
+      if (!first && (reach - g0) * dt > 0.45) tips.push(`It took ${((reach - g0) * dt).toFixed(2)} s on the ground to reach full speed: prestrafe with the strafe key and a steady mouse turn, or start further back`);
+      const airT = (ex - j) * dt; if (airT > 0.1 && vEx - vJump < 8) tips.push(first ? `Strafe out of the jump before the zone edge: the timer hasn’t started, so every unit you gain there is free` :`You spent ${airT.toFixed(2)} s in the air before the zone edge without gaining: strafe out of the jump`);
       const gap = isFinite(top) ? top - vEx : 0;
       if (gap < 8 && !tips.length) return;
       if (!tips.length) tips.push('Fast runs carry more speed out of this start: begin the run-up further back and jump at full speed');
       push({ kind: 'pre', i: Math.max(g0, ex - 70), i2: ex + 12, focus: ex, dv: Math.max(0, gap), target: { exit: top },
         title: `${z.name} start: left at ${f0(vEx)} u/s`,
-        body: `Run-up ${((j - g0) * dt).toFixed(2)} s over ${f0(T.dist[j] - T.dist[g0])} units, jumped at ${f0(vJump)} u/s, crossed the zone edge at ${f0(vEx)} u/s.` + (isFinite(top) ? ` Fast logged runs leave this start at about ${f0(top)} u/s.` : ''),
+        body: (first ? `The timer starts when you leave the start zone, so the run-up and jump can take as long as you like: only the speed you cross the edge with counts. You crossed it at ${f0(vEx)} u/s (jumped at ${f0(vJump)}).` : `Run-up ${((j - g0) * dt).toFixed(2)} s over ${f0(T.dist[j] - T.dist[g0])} units, jumped at ${f0(vJump)} u/s, crossed the zone edge at ${f0(vEx)} u/s.`) + (isFinite(top) ? ` Fast logged runs leave this start at about ${f0(top)} u/s.` : ''),
         tips });
     });
   }
@@ -2015,7 +2023,7 @@ function initReplay() {
     const m = cine.list[cine.k] || cine.list[cine.list.length - 1], slow = cine.slowMix;
     const v = Math.hypot(F.vx[i], F.vy[i]) > 30 ? Math.atan2(F.vy[i], F.vx[i]) : F.yaw[i] * Math.PI / 180;
     let a, dist, h;
-    if (m.kind === 'ramp' || m.kind === 'rampHold' || m.kind === 'slam') {
+    if (m.kind === 'ramp' || m.kind === 'rampHold' || m.kind === 'rampTech' || m.kind === 'slam') {
       // look at the player against the ramp, from the open side of the surface
       const r = (m.target && m.target.ramp) || R.ramps.find(r => m.focus >= r.a - 10 && m.focus <= r.b + 10);
       a = (r ? Math.atan2(r.ny, r.nx) : v + Math.PI / 2) + 0.35 * Math.sin(cine.clock * 0.25); dist = 440 - 130 * slow; h = 140;
@@ -2035,7 +2043,7 @@ function initReplay() {
       const th = vd + side * (isFinite(T.angOpt[i]) ? T.angOpt[i] : 90) * Math.PI / 180;
       return [Math.cos(th), Math.sin(th), 0];
     }
-    if (m.kind === 'ramp' && m.target.seam) return m.target.seam;
+    if ((m.kind === 'ramp' || m.kind === 'rampTech') && m.target.seam) return m.target.seam;
     if (m.kind === 'grid') { const d = m.target.diag * Math.PI / 180; return [Math.cos(d), Math.sin(d), 0]; }
     return null;
   }
