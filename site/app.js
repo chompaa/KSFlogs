@@ -1744,7 +1744,8 @@ function coachAnalyse(A) {
     for (let i = a0 + 1; i <= a1 + 1; i++) {
       const ax = Math.abs(F.vx[i]), ay = Math.abs(F.vy[i]), va = Math.max(ax, ay), vb = Math.min(ax, ay), th = Math.atan2(vb, va) * 180 / Math.PI;
       const on = i <= a1 && (T.kind[i] === K.RAMP || T.kind[i] === K.OTHER) && va >= mv - 1.5 && th < 6 && Math.abs(F.vz[i]) < mv - 2;
-      if (on) { if (s0 < 0) { s0 = i; E = 0; } E += Math.max(0, -(T.capE[i] || 0)); continue; }
+      // energy the ramp gave you that vanished: speed²/2 + g·height should stay constant on a smooth ramp, so what disappears on these ticks went to the cap
+      if (on) { if (s0 < 0) { s0 = i; E = 0; } E += Math.max(0, T.E[i - 1] - T.E[i]); continue; }
       if (s0 < 0) continue;
       const len = i - s0, s1 = i - 1; s0 = s0;
       if (len >= 10 && E > 15000) {
