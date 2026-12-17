@@ -1191,18 +1191,41 @@ function triDist(q, A, B, C) {
   const segD = (P0, P1) => { const e = sub(P1, P0), t = Math.max(0, Math.min(1, dot(sub(q, P0), e) / (dot(e, e) || 1))); return Math.hypot(q[0] - P0[0] - e[0] * t, q[1] - P0[1] - e[1] * t, q[2] - P0[2] - e[2] * t); };
   return Math.min(segD(A, B), segD(B, C), segD(C, A));
 }
-function mapIndex(M) {
-  if (M._ix) return M._ix;
+// built in slices (step(ms) → true when done) so a big map never blocks the page for long; mapIndex(M) builds it at once
+function mapIndexBuild(M) {
+  if (M._ix) return { step: () => true };
+  if (M._ixb) return M._ixb;
   const C = 192, P = M.pos, I = M.idx, nT = I.length / 3, Nn = new Float32Array(nT * 3), cells = new Map(), big = [];
   const key = (x, y, z) => ((x + 2048) * 4096 + (y + 2048)) * 4096 + (z + 2048);
-  for (let t = 0; t < nT; t++) {
-    const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
-    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
-    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; Nn[t * 3] = nx / l; Nn[t * 3 + 1] = ny / l; Nn[t * 3 + 2] = nz / l;
-    const lo = [0, 1, 2].map(k => Math.floor(Math.min(P[a + k], P[b + k], P[c + k]) / C)), hi = [0, 1, 2].map(k => Math.floor(Math.max(P[a + k], P[b + k], P[c + k]) / C));
-    if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > 512) { big.push(t); continue; }
-    for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) { const k = key(x, y, z); let L = cells.get(k); if (!L) cells.set(k, L = []); L.push(t); }
-  }
+  const add = (k, t) => { let L = cells.get(k); if (!L) cells.set(k, L = []); L.push(t); };
+  let t = 0;
+  const step = ms => {
+    if (M._ix) return true;
+    const t0 = performance.now();
+    while (t < nT) {
+      const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+      const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l; Nn[t * 3] = nx; Nn[t * 3 + 1] = ny; Nn[t * 3 + 2] = nz;
+      const x0 = Math.floor(Math.min(P[a], P[b], P[c]) / C), x1 = Math.floor(Math.max(P[a], P[b], P[c]) / C), y0 = Math.floor(Math.min(P[a + 1], P[b + 1], P[c + 1]) / C), y1 = Math.floor(Math.max(P[a + 1], P[b + 1], P[c + 1]) / C), z0 = Math.floor(Math.min(P[a + 2], P[b + 2], P[c + 2]) / C), z1 = Math.floor(Math.max(P[a + 2], P[b + 2], P[c + 2]) / C);
+      const n = (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+      if (n <= 512) { for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) add(key(x, y, z), t); }
+      else if (n > 300000) big.push(t);
+      else {
+        // a big ramp or wall only passes through a thin slab of its bounding box: keep the cells its plane crosses
+        const pd = nx * P[a] + ny * P[a + 1] + nz * P[a + 2], r = C / 2 * (Math.abs(nx) + Math.abs(ny) + Math.abs(nz)) + 1;
+        for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) if (Math.abs(nx * (x + 0.5) * C + ny * (y + 0.5) * C + nz * (z + 0.5) * C - pd) <= r) add(key(x, y, z), t);
+      }
+      t++;
+      if (!(t & 1023) && performance.now() - t0 > ms) return false;
+    }
+    M._ix = mapIndexQuery(M, C, Nn, cells, big, key); M._ixb = null;
+    return true;
+  };
+  return (M._ixb = { step });
+}
+function mapIndex(M) { if (!M._ix) mapIndexBuild(M).step(Infinity); return M._ix; }
+function mapIndexQuery(M, C, Nn, cells, big, key) {
+  const P = M.pos, I = M.idx, nT = I.length / 3;
   const stamp = new Uint32Array(nT); let gen = 0;
   // triangles near a point (its cell and the neighbours)
   function near(p, r, fn) {
@@ -1213,7 +1236,7 @@ function mapIndex(M) {
   // first surface a segment crosses: { t, d (0..1), nz } or null (Möller–Trumbore)
   function seg(p, q) {
     const dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2], len = Math.hypot(dx, dy, dz); if (len < 1e-3) return null;
-    let best = null; const steps = Math.max(1, Math.ceil(len / (C / 2)));
+    let best = null;
     const test = t => {
       const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
       const e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2], e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
@@ -1223,15 +1246,20 @@ function mapIndex(M) {
       const d = (e2x * qx + e2y * qy + e2z * qz) * inv; if (d < 0 || d > 1) return;
       if (!best || d < best.d) best = { t, d, nz: Nn[t * 3 + 2] };
     };
-    gen++; const seen = new Set();
-    for (let k = 0; k <= steps; k++) {
-      const f = k / steps, x = Math.floor((p[0] + dx * f) / C), y = Math.floor((p[1] + dy * f) / C), z = Math.floor((p[2] + dz * f) / C), kk = key(x, y, z);
-      if (seen.has(kk)) continue; seen.add(kk); const L = cells.get(kk); if (L) for (const t of L) if (stamp[t] !== gen) { stamp[t] = gen; test(t); }
+    // walk the grid cells the segment passes through, in order (3D DDA), and stop once a hit is nearer than the next cell
+    gen++;
+    let x = Math.floor(p[0] / C), y = Math.floor(p[1] / C), z = Math.floor(p[2] / C);
+    const sx = Math.sign(dx), sy = Math.sign(dy), sz = Math.sign(dz);
+    const tdx = sx ? C / Math.abs(dx) : Infinity, tdy = sy ? C / Math.abs(dy) : Infinity, tdz = sz ? C / Math.abs(dz) : Infinity;
+    let tx = sx ? ((sx > 0 ? x + 1 : x) * C - p[0]) / dx : Infinity, ty = sy ? ((sy > 0 ? y + 1 : y) * C - p[1]) / dy : Infinity, tz = sz ? ((sz > 0 ? z + 1 : z) * C - p[2]) / dz : Infinity;
+    for (let n = 0, t0 = 0; n < 4096 && t0 <= 1 && !(best && best.d <= t0); n++) {
+      const L = cells.get(key(x, y, z)); if (L) for (const t of L) if (stamp[t] !== gen) { stamp[t] = gen; test(t); }
+      if (tx <= ty && tx <= tz) { t0 = tx; tx += tdx; x += sx; } else if (ty <= tz) { t0 = ty; ty += tdy; y += sy; } else { t0 = tz; tz += tdz; z += sz; }
     }
     for (const t of big) if (stamp[t] !== gen) { stamp[t] = gen; test(t); }
     return best;
   }
-  return (M._ix = { Nn, near, seg, nT });
+  return { Nn, near, seg, nT };
 }
 // would this path (origins, tick by tick) put the hull into a wall, ceiling or floor where the real path didn't?
 function pathBlocked(ix, pts, ref) {
@@ -2002,15 +2030,28 @@ function initReplay() {
     const grid = new THREE.GridHelper(40000, 80, 0x1a2a40, 0x101826); let minZ = Infinity; for (let i = 0; i < N; i++) minZ = Math.min(minZ, F.z[i]); grid.position.y = minZ - 200; fallback.push(grid);
     fallback.forEach(o => scene.add(o));
   }
-  let mapMesh = null, texMats = null, flatMat = null, faceHi = null, allTex = [], mapErr = null, dead = false;
-  // keep cameras out of the walls: pull the camera in front of the first map surface between the player and it
-  const ray = new THREE.Raycaster(), _d = new THREE.Vector3();
+  let mapMesh = null, texMats = null, flatMat = null, faceHi = null, allTex = [], mapErr = null, dead = false, mapModel = null;
+  // keep cameras out of the walls: pull the camera in front of the first map surface between the player and it.
+  // Uses the map's grid index (a few dozen triangles per query) rather than a raycast over every triangle, which
+  // cost 15+ ms a frame on a big map; until the index is built in the background the camera isn't clipped.
+  const _d = new THREE.Vector3();
   function unblock(from, to) {
-    if (!mapMesh || !mapMesh.visible) return to;
+    if (!mapMesh || !mapMesh.visible || !mapModel._ix) return to;
     _d.subVectors(to, from); const len = _d.length(); if (len < 1) return to;
-    ray.set(from, _d.multiplyScalar(1 / len)); ray.far = len;
-    const hit = ray.intersectObject(mapMesh, false)[0];
-    return hit ? from.clone().add(_d.multiplyScalar(Math.max(8, hit.distance - 24))) : to;
+    const hit = mapModel._ix.seg([from.x, -from.z, from.y], [to.x, -to.z, to.y]);
+    return hit ? from.clone().addScaledVector(_d, Math.max(8, hit.d * len - 24) / len) : to;
+  }
+  // build the index in slices after the map shows, then draw the faces you rode on it
+  let ixTimer = 0;
+  function indexMap(M) {
+    const b = mapIndexBuild(M);
+    const go = () => {
+      ixTimer = 0; if (dead) return;
+      if (!b.step(8)) { ixTimer = setTimeout(go, 0); return; }
+      try { faceHi = touchedFaces(M); if (faceHi) scene.add(faceHi); } catch (e) { console.warn('touched faces', e); }
+      applyMapView(); if (!RV.playing && !RV.cine) frame();
+    };
+    ixTimer = setTimeout(go, 30);
   }
   const mapMsg = () => {
     const el = $('#rv-msg'); if (!el) return;
@@ -2028,6 +2069,7 @@ function initReplay() {
   // the map faces the player rode: found from the hull's contact points, then spread over each whole flat face
   // (faces split by the compiler and model ramps included), red where the board was too steep
   function touchedFaces(M) {
+    if (A._fh && A._fh.M === M) return faceMesh(A._fh);   // worked out once per run and map
     const ix = mapIndex(M), P = M.pos, I = M.idx, Nn = ix.Nn, seeds = new Map();
     for (const r of R.ramps) for (let i = r.a; i <= r.b; i += 2) {
       const n = T.kind[i] === R.KIND.RAMP ? [T.nx[i], T.ny[i], T.nz[i]] : [r.nx, r.ny, r.nz];
@@ -2042,19 +2084,21 @@ function initReplay() {
       });
     }
     if (!seeds.size) return null;
-    // spread over each flat face: neighbours share a vertex position and the same plane
-    const vk = v => Math.round(P[v * 3] * 2) + ',' + Math.round(P[v * 3 + 1] * 2) + ',' + Math.round(P[v * 3 + 2] * 2), byPos = new Map();
-    const nT = I.length / 3, keyOf = new Array(I.length);
-    for (let k = 0; k < I.length; k++) { const kk = vk(I[k]); keyOf[k] = kk; let L = byPos.get(kk); if (!L) byPos.set(kk, L = []); L.push(k / 3 | 0); }
+    // spread over each flat face: neighbours share a vertex position and the same plane (found through the grid, so
+    // no adjacency table over the whole map is needed)
     const mark = new Map(), stack = [];
     for (const [t, f] of seeds) { if (!mark.has(t)) { mark.set(t, f); stack.push(t); } else mark.set(t, mark.get(t) | f); }
     let guard = 0;
     while (stack.length && guard++ < 400000) {
       const t = stack.pop(), f = mark.get(t), a = I[t * 3] * 3, pd = Nn[t * 3] * P[a] + Nn[t * 3 + 1] * P[a + 1] + Nn[t * 3 + 2] * P[a + 2];
-      for (let j = 0; j < 3; j++) for (const u of byPos.get(keyOf[t * 3 + j])) {
-        if (mark.has(u) || Math.abs(Nn[u * 3] * Nn[t * 3] + Nn[u * 3 + 1] * Nn[t * 3 + 1] + Nn[u * 3 + 2] * Nn[t * 3 + 2]) < 0.9995) continue;
-        const b = I[u * 3] * 3; if (Math.abs(Nn[t * 3] * P[b] + Nn[t * 3 + 1] * P[b + 1] + Nn[t * 3 + 2] * P[b + 2] - pd) > 1) continue;
-        mark.set(u, f & 1 ? 1 : f); stack.push(u);
+      for (let j = 0; j < 3; j++) {
+        const v = I[t * 3 + j] * 3, vx = P[v], vy = P[v + 1], vz = P[v + 2];
+        ix.near([vx, vy, vz], 1, u => {
+          if (mark.has(u) || Math.abs(Nn[u * 3] * Nn[t * 3] + Nn[u * 3 + 1] * Nn[t * 3 + 1] + Nn[u * 3 + 2] * Nn[t * 3 + 2]) < 0.9995) return;
+          const b = I[u * 3] * 3; if (Math.abs(Nn[t * 3] * P[b] + Nn[t * 3 + 1] * P[b + 1] + Nn[t * 3 + 2] * P[b + 2] - pd) > 1) return;
+          let share = false; for (let m = 0; m < 3 && !share; m++) { const w = I[u * 3 + m] * 3; share = Math.abs(P[w] - vx) < 0.5 && Math.abs(P[w + 1] - vy) < 0.5 && Math.abs(P[w + 2] - vz) < 0.5; }
+          if (share) { mark.set(u, f & 1 ? 1 : f); stack.push(u); }
+        });
       }
     }
     const pos = [], col = [];
@@ -2063,7 +2107,11 @@ function initReplay() {
       const up = Nn[t * 3 + 2] < 0 ? -1 : 1;
       for (let j = 0; j < 3; j++) { const v = I[t * 3 + j] * 3, w = V3(P[v] + Nn[t * 3] * 0.8 * up, P[v + 1] + Nn[t * 3 + 1] * 0.8 * up, P[v + 2] + Nn[t * 3 + 2] * 0.8 * up); pos.push(w.x, w.y, w.z); col.push(...c); }
     }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    A._fh = { M, pos: new Float32Array(pos), col: new Float32Array(col) };
+    return faceMesh(A._fh);
+  }
+  function faceMesh(fh) {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(fh.pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(fh.col, 3));
     return new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .4, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
   }
   function buildMap(M) {
@@ -2092,9 +2140,8 @@ function initReplay() {
       if (!RV.playing && !RV.cine) frame();
     }).catch(() => {}));
     allTex = texs;
-    mapMesh = new THREE.Mesh(g, texMats); scene.add(mapMesh);
-    try { faceHi = touchedFaces(M); if (faceHi) scene.add(faceHi); } catch (e) { console.warn('touched faces', e); }
-    applyMapView();
+    mapMesh = new THREE.Mesh(g, texMats); mapModel = M; scene.add(mapMesh);
+    applyMapView(); indexMap(M);
   }
   const mapName = A.map ? A.map.name.toLowerCase() : null;
   if (S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) buildMap(S.mapGeo);
@@ -2113,13 +2160,19 @@ function initReplay() {
   const vArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 120, 0x00e0b0); scene.add(vArrow);
   const wArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 90, 0xffb100); scene.add(wArrow);
   RV = { renderer, playing: false, speed: 1, cam: 'chase', orbit: { yaw: .8, pitch: .45, dist: 900 }, acc: 0, last: 0, raf: 0, mapReady: () => RV_mapReady() };
-  const resize = () => { const w = host.clientWidth, h = host.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); };
+  let vw = 1, vh = 1, ready = false; const _lab = new THREE.Vector3();
+  const resize = () => { const w = vw = host.clientWidth || 1, h = vh = host.clientHeight || 1; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); if (ready && !RV.playing && !RV.cine) frame(); };   // a resize clears the canvas: redraw when paused
   const ro = new ResizeObserver(resize); ro.observe(host); resize();
   const IN = KSF.IN;
   // positions are drawn between ticks (RV.tf is the fractional tick), so slow motion and slow playback stay smooth
   const lerpA = (A, i, f) => i + 1 < A.length && f > 0 ? A[i] + (A[i + 1] - A[i]) * f : A[i];
   const lerpYaw = (A, i, f) => i + 1 < A.length && f > 0 ? A[i] + (((A[i + 1] - A[i]) % 360 + 540) % 360 - 180) * f : A[i];
+  // HUD nodes, looked up once; a node is only rewritten when its text changes (most frames between ticks, paused
+  // or in slow motion, change nothing)
+  const E = { c: $('#hud-c'), l: $('#hud-l'), r: $('#hud-r'), g: $('#hud-g'), meter: $('#cine-meter'), slider: $('#rv-slider') };
+  const setH = (el, html) => { if (el._h !== html) { el._h = html; el.innerHTML = html; } };
   function frame() {
+    if (dead) return;
     const tf = RV.tf != null && Math.floor(RV.tf) === S.cursor ? RV.tf : S.cursor, fr = tf - S.cursor;
     const i = S.cursor, ducked = F.flags[i] & 2, hh = ducked ? 54 : 72;
     const o = V3(lerpA(F.x, i, fr), lerpA(F.y, i, fr), lerpA(F.z, i, fr)); hull.scale.y = hh / 72; hull.position.set(o.x, o.y + hh / 2, o.z);
@@ -2145,24 +2198,24 @@ function initReplay() {
       const m = RV.cine.list[RV.cine.k], live = m && RV.cine.phase !== 'outro' && i >= m.i - 10 && i <= m.i2 + 20, d = live ? sugDir(m, i) : null;
       sug.visible = !!d; if (d) { sug.position.copy(hull.position); sug.setDirection(V3(d[0], d[1], d[2]).normalize()); }
       showLine(live && m.target && m.target.line ? m : null, i, fr);
-      $('#cine-meter').innerHTML = live && RV.cine.phase === 'play' ? cineMeter(m, i) : '';
+      setH(E.meter, live && RV.cine.phase === 'play' ? cineMeter(m, i) : '');
     }
     else if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
     else if (RV.cam === 'chase') { cam.fov = 75; const back = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)); cam.position.copy(unblock(eye, eye.clone().add(back.multiplyScalar(-260)).add(new THREE.Vector3(0, 90, 0)))); cam.lookAt(eye.clone().add(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(300))); }
     else if (RV.cam === 'orbit') { cam.fov = 60; const ob = RV.orbit; cam.position.copy(unblock(eye, new THREE.Vector3(o.x + ob.dist * Math.cos(ob.pitch) * Math.cos(ob.yaw), o.y + ob.dist * Math.sin(ob.pitch), o.z + ob.dist * Math.cos(ob.pitch) * Math.sin(ob.yaw)))); cam.lookAt(o); }
     else { cam.fov = 60; cam.position.set(o.x, o.y + RV.orbit.dist * 4, o.z + 1); cam.lookAt(o); }
     cam.updateProjectionMatrix(); renderer.render(scene, cam);
-    for (const G of GH) { const sp = G.mesh.position.clone().add(new THREE.Vector3(0, 50, 0)).project(cam), w = renderer.domElement.clientWidth, hgt = renderer.domElement.clientHeight; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
-    $('#hud-g').innerHTML = GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s</span></div>` + gRows.join('') + `<div style="color:#888;font-size:10px">ahead / behind ${esc(A.meta.player)} at the last ${A.map && !A.map.linear ? 'stage' : 'checkpoint'}</div>` : '';
+    for (const G of GH) { const sp = _lab.copy(G.mesh.position).setY(G.mesh.position.y + 50).project(cam), w = vw, hgt = vh; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
+    setH(E.g, GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s</span></div>` + gRows.join('') + `<div style="color:#888;font-size:10px">ahead / behind ${esc(A.meta.player)} at the last ${A.map && !A.map.linear ? 'stage' : 'checkpoint'}</div>` : '');
     // HUD
     const b = F.buttons[i], key = (l, m) => `<span class="key ${b & m ? 'on' : ''}">${l}</span>`;
     const dev = T.angDev[i], win = T.kind[i] === 0 && T.spd[i - 1] > 30 ? Math.asin(30 / T.spd[i - 1]) * 180 / Math.PI : 1, pos = isFinite(dev) ? Math.max(-1, Math.min(1, dev / (win * 2))) : 0;
-    $('#hud-c').innerHTML = `<div class="spd num">${f0(T.spd[i])}</div><div style="display:grid;grid-template-columns:repeat(3,30px);gap:3px;justify-content:center;margin:6px 0">${'<span></span>' + key('W', IN.FORWARD) + '<span></span>' + key('A', IN.MOVELEFT) + key('S', IN.BACK) + key('D', IN.MOVERIGHT)}</div><div style="display:flex;gap:3px;justify-content:center">${key('CTL', IN.DUCK)}${key('SPC', IN.JUMP)}${key('◀', IN.LEFT)}${key('▶', IN.RIGHT)}${key('M1', IN.ATTACK)}</div>
-      <div style="width:220px;height:10px;margin:8px auto 0;background:linear-gradient(90deg,#5a1515,#151a22 25%,#0f4a2e 50%,#151a22 75%,#5a1515);position:relative;border:1px solid #333"><div style="position:absolute;left:${50 + pos * 50}%;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:${isFinite(dev) ? '#ffb100' : '#555'}"></div></div><div style="font-size:10px;color:#ccc">${isFinite(dev) ? 'angle error ' + sgn(dev, f2) + '°' : KSF.KIND_NAMES[T.kind[i]]}${T.sync[i] < 0 ? ' · <span style="color:#ff6b6b">desync</span>' : ''}</div>`;
+    setH(E.c, `<div class="spd num">${f0(T.spd[i])}</div><div style="display:grid;grid-template-columns:repeat(3,30px);gap:3px;justify-content:center;margin:6px 0">${'<span></span>' + key('W', IN.FORWARD) + '<span></span>' + key('A', IN.MOVELEFT) + key('S', IN.BACK) + key('D', IN.MOVERIGHT)}</div><div style="display:flex;gap:3px;justify-content:center">${key('CTL', IN.DUCK)}${key('SPC', IN.JUMP)}${key('◀', IN.LEFT)}${key('▶', IN.RIGHT)}${key('M1', IN.ATTACK)}</div>
+      <div style="width:220px;height:10px;margin:8px auto 0;background:linear-gradient(90deg,#5a1515,#151a22 25%,#0f4a2e 50%,#151a22 75%,#5a1515);position:relative;border:1px solid #333"><div style="position:absolute;left:${50 + pos * 50}%;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:${isFinite(dev) ? '#ffb100' : '#555'}"></div></div><div style="font-size:10px;color:#ccc">${isFinite(dev) ? 'angle error ' + sgn(dev, f2) + '°' : KSF.KIND_NAMES[T.kind[i]]}${T.sync[i] < 0 ? ' · <span style="color:#ff6b6b">desync</span>' : ''}</div>`);
     const zi = R.stages.findIndex(z => i >= z.a && i <= z.b);
-    $('#hud-l').innerHTML = `<div style="font:bold 15px Arial">${tfmt(Math.max(0, relT(i)))}</div><div style="color:#ccc">${zi >= 0 ? esc(R.stages[zi].name) : i < R.startI ? 'Start zone' : 'Finished'}</div>${R.stages.filter(z => z.b <= i).map((z, k) => `<div style="color:#9f9">${esc(z.name.split(' → ')[1] || z.name)} ${tfmt(relT(z.b))}${A.parses.zones[k] ? ` <span style="color:${QCOL(A.parses.zones[k].p)}">${Math.floor(A.parses.zones[k].p)}</span>` : ''}</div>`).join('')}`;
-    $('#hud-r').innerHTML = `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`;
-    $('#rv-slider').value = i; if (RVT) RVT.follow();
+    setH(E.l, `<div style="font:bold 15px Arial">${tfmt(Math.max(0, relT(i)))}</div><div style="color:#ccc">${zi >= 0 ? esc(R.stages[zi].name) : i < R.startI ? 'Start zone' : 'Finished'}</div>${R.stages.filter(z => z.b <= i).map((z, k) => `<div style="color:#9f9">${esc(z.name.split(' → ')[1] || z.name)} ${tfmt(relT(z.b))}${A.parses.zones[k] ? ` <span style="color:${QCOL(A.parses.zones[k].p)}">${Math.floor(A.parses.zones[k].p)}</span>` : ''}</div>`).join('')}`);
+    setH(E.r, `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`);
+    E.slider.value = i; if (RVT) RVT.follow();
   }
   RV.seek = i => { S.cursor = i; RV.tf = null; frame(); };
   const play = on => { RV.playing = on; $('#rv-play').textContent = on ? '❚❚ Pause' : '▶ Play'; if (on) { RV.last = performance.now(); RV.raf = requestAnimationFrame(step); } };
@@ -2281,7 +2334,7 @@ function initReplay() {
   }
   function cineOutro() {
     cine.phase = 'outro'; cine.k = cine.list.length;
-    $('#cine-card').classList.remove('on'); $('#cine-title').classList.remove('on'); $('#cine-meter').innerHTML = '';
+    $('#cine-card').classList.remove('on'); $('#cine-title').classList.remove('on'); setH(E.meter, '');
     $('#cine-out').innerHTML = `<div class="ct-h">That’s the run</div><div class="co-s">${cine.list.length} thing${cine.list.length === 1 ? '' : 's'} to work on · ≈${f0(COACH.total)} u/s you could carry${COACH.worth >= 0.01 ? ` · worth up to ≈${COACH.worth.toFixed(2)} s` : ''}</div>
       <ol>${cine.list.map((m, k) => `<li data-cgo="${k}">${coachTag(m.kind)} ${esc(m.title)} <span>${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</span></li>`).join('')}</ol><div class="co-b"><button class="btn on" data-cgo="0">Watch again</button><button class="btn" data-cact="exit">Close</button></div>`;
     $('#cine-out').classList.add('on'); cineCtl();
@@ -2317,7 +2370,7 @@ function initReplay() {
   function cineStop() {
     if (!cine) return;
     cancelAnimationFrame(cine.raf); cine = null; RV.cine = null; camPos = null;
-    host.classList.remove('cine'); ['#cine-title', '#cine-card', '#cine-out'].forEach(s => $(s).classList.remove('on')); $('#cine-meter').innerHTML = ''; $('#cine-ctl').innerHTML = '';
+    host.classList.remove('cine'); ['#cine-title', '#cine-card', '#cine-out'].forEach(s => $(s).classList.remove('on')); setH(E.meter, ''); $('#cine-ctl').innerHTML = '';
     $('#rv-coach').textContent = '🎬 Coach this run'; sug.visible = false; frame();
   }
   host.addEventListener('click', e => {
@@ -2339,6 +2392,7 @@ function initReplay() {
   RV.dispose = () => {
     if (dead) return; dead = true;
     if (cine) { cancelAnimationFrame(cine.raf); cine = null; }
+    clearTimeout(ixTimer);
     ro.disconnect();
     const mats = new Set([flatMat, ...(texMats || [])]);
     scene.traverse(o => { if (o.geometry) o.geometry.dispose(); for (const m of [].concat(o.material || [])) mats.add(m); });
@@ -2346,6 +2400,7 @@ function initReplay() {
     for (const t of allTex) if (t) t.dispose();
     renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove();
   };
+  ready = true;
   frame();
 }
 addEventListener('keydown', e => {
