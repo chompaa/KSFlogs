@@ -6,12 +6,23 @@
 <title>KSFlogs · Surf run reports and parses for KSF</title>
 <meta name="description" content="Warcraft Logs-style reports for KSF Counter-Strike: Source surf replays. Parses against the full leaderboard, stage splits, sync and strafe analysis, and a 3D replay viewer.">
 <meta name="theme-color" content="#0b1626">
+<meta name="color-scheme" content="dark">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2040%2040%22%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%3E%3Ccircle%20cx%3D%2220%22%20cy%3D%2220%22%20r%3D%2218%22%20fill%3D%22%231a1a1a%22%20stroke%3D%22%23cfcfcf%22%20stroke-width%3D%222%22/%3E%3Cpath%20d%3D%22M8%2028%20L19%2010%20L23%2010%20L13%2028Z%22%20fill%3D%22%23e8e8e8%22/%3E%3Cpath%20d%3D%22M17%2028%20L26%2014%20L30%2014%20L22%2028Z%22%20fill%3D%22%233db0ff%22/%3E%3C/svg%3E">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="KSFlogs">
 <meta property="og:title" content="KSFlogs · Surf run reports and parses">
 <meta property="og:description" content="Upload a KSF surf replay and see your parse against the whole leaderboard, your stage splits and a full physics breakdown.">
-<meta name="twitter:card" content="summary">
+<meta property="og:url" content="https://etuckerman.github.io/KSFlogs/">
+<meta property="og:image" content="https://etuckerman.github.io/KSFlogs/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="KSFlogs: surf run reports and parses for KSF">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="KSFlogs · Surf run reports and parses">
+<meta name="twitter:description" content="Upload a KSF surf replay and see your parse against the whole leaderboard, your stage splits and a full physics breakdown.">
+<meta name="twitter:image" content="https://etuckerman.github.io/KSFlogs/og.jpg">
+<link rel="canonical" href="https://etuckerman.github.io/KSFlogs/">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="claude:search" content="KSFlogs is a Warcraft Logs-style report site for Counter-Strike: Source surf replays from KSF. Upload a .rec replay to get a run report: tables of speed gained and lost, strafe and ramp-boarding analysis, a cast-style key timeline synced to a 3D replay viewer, an events log, and percentile parses against hundreds of KSF record replays. Black and navy Warcraft Logs look.">
 <style>
 :root{color-scheme:dark;--bg:#000;--p:#141414;--p2:#1b1b1b;--ln:#2a2a2a;--ln2:#333;--tx:#d6d6d6;--mu:#8a8a8a;--lk:#3db0ff;--nv:#0b1626;--nv2:#10203a;--nvl:#1d3a5c;--gr:#2bdd66;--acc:#ffb100;
@@ -49,17 +60,18 @@ button,select,input{font:inherit;color:inherit}
 #sugg div{padding:6px 10px;cursor:pointer;display:flex;justify-content:space-between}
 #sugg div:hover{background:#22344d}
 </style>
+<a class="skip" href="#content">Skip to content</a>
 <header class="head">
-  <a href="#home" aria-label="KSFlogs home" class="brand"><svg class="logo" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#1a1a1a" stroke="#cfcfcf" stroke-width="2"/><path d="M8 28 L19 10 L23 10 L13 28Z" fill="#e8e8e8"/><path d="M17 28 L26 14 L30 14 L22 28Z" fill="#3db0ff"/></svg><span class="wm">KSF<b>logs</b></span></a>
-  <div class="srch"><input id="q" placeholder="Search a map, e.g. surf_lovetunnel" autocomplete="off" aria-label="Search maps"><button id="qbtn" aria-label="Search"><svg width="14" height="14" viewBox="0 0 16 16"><circle cx="6.5" cy="6.5" r="5" stroke="#fff" stroke-width="2" fill="none"/><path d="M10.5 10.5 15 15" stroke="#fff" stroke-width="2"/></svg></button></div>
+  <a href="#home" aria-label="KSFlogs home" class="brand"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="#1a1a1a" stroke="#cfcfcf" stroke-width="2"/><path d="M8 28 L19 10 L23 10 L13 28Z" fill="#e8e8e8"/><path d="M17 28 L26 14 L30 14 L22 28Z" fill="#3db0ff"/></svg><span class="wm">KSF<b>logs</b></span></a>
+  <div class="srch"><input id="q" type="search" placeholder="Search a map, e.g. surf_lovetunnel" autocomplete="off" aria-label="Search maps and players"><button id="qbtn" aria-label="Search"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16"><circle cx="6.5" cy="6.5" r="5" stroke="#fff" stroke-width="2" fill="none"/><path d="M10.5 10.5 15 15" stroke="#fff" stroke-width="2"/></svg></button></div>
   <div id="sugg"></div>
-  <nav class="hlinks"><a href="#library">Logs</a><a href="#players">Rankings</a><a href="#maps">Maps</a><a href="https://ksf.surf/maps">ksf.surf ↗</a></nav>
+  <nav class="hlinks" aria-label="Main"><a href="#library">Logs</a><a href="#players">Rankings</a><a href="#maps">Maps</a><a href="https://ksf.surf/maps" target="_blank" rel="noopener">ksf.surf ↗</a></nav>
   <span class="sp"></span>
-  <a class="upl" href="#uploads"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 1v7M3 4l3-3 3 3M1 10h10" stroke="#ffb100" stroke-width="1.6" fill="none"/></svg>Upload logs</a>
+  <a class="upl" href="#uploads"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M6 1v7M3 4l3-3 3 3M1 10h10" stroke="#ffb100" stroke-width="1.6" fill="none"/></svg><span class="upl-t">Upload logs</span></a>
   <div id="acct"></div>
   <input type="file" id="fileA" accept=".rec,.zip" multiple hidden><input type="file" id="fileDir" webkitdirectory multiple hidden>
 </header>
-<div class="nav"><a href="#maps">MAPS</a><span class="dd navdd" id="navTiers">TIERS</span><a href="#players">RANKINGS</a><a href="#library">LOGS</a><a href="#about">ABOUT</a><span class="sp"></span><span id="dbInfo"></span></div>
+<nav class="nav" aria-label="Sections"><a href="#maps">MAPS</a><button type="button" class="navdd" id="navTiers" aria-haspopup="menu">TIERS</button><a href="#players">RANKINGS</a><a href="#library">LOGS</a><a href="#about">ABOUT</a><span class="sp"></span><span id="dbInfo"></span></nav>
 
 <style>
 .rtitle{padding:6px 14px;color:#aaa;font-size:11px;background:#050505;border-bottom:1px solid #1a1a1a}
@@ -147,8 +159,8 @@ button,select,input{font:inherit;color:inherit}
 </div>
 <div class="ttabs" id="typeTabs"></div>
 </div>
-<div id="gtip"></div><div id="menu"></div><div id="toast"></div>
-<div id="drop">Drop KSF .rec replays to upload</div>
+<div id="gtip" role="tooltip"></div><div id="menu" role="menu"></div><div id="toast" role="status" aria-live="polite"></div>
+<div id="drop" aria-hidden="true">Drop KSF .rec replays to upload</div>
 
 <style>
 main{max-width:1280px;margin:0 auto;padding:0 12px 60px}
@@ -230,9 +242,71 @@ tr.fl-red td{background:#3a0f12!important}tr.fl-yellow td{background:#2e2608!imp
 .pprof{color:#777;font-size:10px}.pprof:hover{color:#fff}
 .mbt td{padding:3px 7px}
 </style>
-<main>
+<style>
+/* ---- accessibility, interaction states and responsive polish ---- */
+:focus-visible{outline:2px solid #66c0f4;outline-offset:2px}
+:focus:not(:focus-visible){outline:none}
+#content:focus{outline:none}
+.skip{position:absolute;left:8px;top:-60px;z-index:100;background:#10203a;color:#fff;padding:7px 12px;border:1px solid #66c0f4;font-weight:bold}.skip:focus{top:8px}
+.vh{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.nav .navdd{background:none;border:0;padding:0;font:inherit;letter-spacing:inherit;color:#e7e7e7;cursor:pointer;text-transform:uppercase}
+.nav a[aria-current],.hlinks a[aria-current]{color:#fff;box-shadow:inset 0 -2px #3db0ff}
+.hlinks a:hover{text-decoration:underline}
+.upl:hover{border-color:#ffb100;color:#fff;text-decoration:none}
+.itab,.ttab,.nav>*,.pills>*,.chip,.btn,.hbtn,.steambtn,.upl,.tag,.youtag,.key,.ic,.flag,.ticon{flex:none}
+.itab:hover{color:#fff;background:#0f2036}.itab.on:hover{background:#132944}
+.ttab:hover{color:#fff;border-bottom-color:#555}.ttab.on:hover{border-bottom-color:#fff}
+.btn:hover:not(.off):not(.on){border-color:#5a5a5a;color:#fff;background:#222}
+.pills span:hover:not(.on){background:#1e1e1e;color:#fff}
+.dd:hover,.prow .sub span:hover,.frow .lnk:hover{color:#fff}
+.hbtn.pri:hover{background:#e09c00}
+#menu [role=menuitem]:focus{background:#22344d;outline:none}
+#sugg{max-width:calc(100vw - 8px)}#sugg div:focus{background:#22344d;outline:none}
+#toast{max-width:calc(100vw - 24px);width:max-content;text-align:center;box-shadow:0 6px 18px #000}
+h1.big{margin:0;font-weight:bold;line-height:1.15}
+main{min-height:calc(100vh - 330px)}
+.panel .pb:has(>table),.panel .pb:has(>.hidbar){overflow-x:auto}
+.pills{max-width:100%;overflow-x:auto;scrollbar-width:thin}
+.rtitle{overflow-wrap:anywhere}
+#dbInfo,.pprof,.pftab .thide{color:#8f8f8f}
+img{max-width:100%}
+.ic{width:auto;min-width:16px;padding:0 2px}
+.qrow b{white-space:nowrap}
+/* lift the darkest inline greys to AA contrast on the near-black panels */
+[style^="color:#555"],[style*=";color:#555"],[style^="color:#666"],[style*=";color:#666"],[style^="color:#777"],[style*=";color:#777"]{color:#8f8f8f!important}
+@media (max-width:900px){
+ .fbar,.prow,.ttabs{padding-left:12px}
+}
+@media (max-width:640px){
+ .head{gap:8px;padding:0 8px}
+ .srch{flex:1;width:auto}
+ .head .sp{display:none}
+ .upl{padding:7px 9px}.upl-t,#acct .steambtn span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+ #acct .steambtn{padding:6px 8px}.acn{display:none}
+ .nav{gap:18px;padding:0 10px;letter-spacing:1px;overflow-x:auto;scrollbar-width:none}.nav::-webkit-scrollbar{display:none}
+ #dbInfo{display:none}
+ main{padding:0 8px 40px}
+ .hero{padding:16px 14px;margin-top:10px;gap:14px}.hero h1{font-size:22px}.hero-t{flex-basis:100%}
+ .hero-s{flex-wrap:wrap;width:100%;gap:6px}.hstat{flex:1 1 0;min-width:0;padding:8px 6px}.hs-v{font-size:20px}.hs-l{font-size:9.5px;letter-spacing:.4px}
+ .fbar{flex-wrap:wrap;padding:0 8px}.fbar .boss{padding:6px 14px 6px 0}.fbar .sp{display:none}
+ .fbar .itabs,.prow .itabs{width:100%;overflow-x:auto;border-top:1px solid #1f3b5b}.itabs .itab{flex:1 0 auto;min-width:64px;padding:6px 6px 4px}
+ .prow{flex-wrap:wrap;padding:0 8px}.prow>span[style*="flex:1"]{display:none}.prow .itabs{border-top-color:#222}
+ .ttabs{padding:0 4px}
+ .chead .big{font-size:22px}.phead .big{font-size:24px}.pav{width:52px;height:52px;font-size:24px}
+ .ptiles{width:100%}.ptile{flex:1 1 30%;min-width:0;padding:6px}.pt-v{font-size:20px}
+ .grid2[style]{grid-template-columns:minmax(0,1fr)!important}
+ .runcard{flex-wrap:wrap;gap:12px;padding:12px}.rc-mid{order:2;flex:1 1 100%}.rc-side{flex:1;min-width:0}.rc-p{font-size:44px}.rc-t{font-size:20px}
+ .perf{gap:16px}.mbbar{flex-wrap:wrap;gap:10px}
+ .kp{grid-template-columns:repeat(2,minmax(0,1fr))}.kp .v{font-size:18px}
+ .doc{margin:16px auto;font-size:13px}
+ .rv #cine-card{left:3%;right:3%;width:auto;top:auto;bottom:calc(9% + 6px);max-height:48%}
+ .rv #cine-meter{display:none}
+ #cine-title .ct-h{font-size:20px}
+}
+</style>
+<main id="main">
   <div class="frow" id="filters"></div>
-  <section id="content"></section>
+  <section id="content" tabindex="-1"></section>
 </main>
 <footer class="foot"><div class="fin">
   <div class="fbrand"><span class="wm">KSF<b>logs</b></span><span class="muted">Surf run reports for KSF · Counter-Strike: Source</span></div>
@@ -250,5 +324,6 @@ tr.fl-red td{background:#3a0f12!important}tr.fl-yellow td{background:#2e2608!imp
 <script src="config.js"></script>
 <script src="ids.js"></script>
 <script src="app.js"></script>
+<script src="a11y.js"></script>
 </body>
 </html>
