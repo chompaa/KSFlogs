@@ -1057,7 +1057,7 @@ function mountTimeline(el, opts) {
   const R = S.A.R, F = R.rec.frames, T = R.T, rows = timelineRows(opts.type), RH = 20, LW = 180, RUL = 30;
   const [a, b] = opts.range;
   const dur = (b - a) * R.opt.dt;
-  el.innerHTML = `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:10.5px"><span style="color:#999">Zoom</span><button class="btn" data-z="0.5">−</button><button class="btn" data-z="2">+</button><button class="btn" data-z="fit">Fit</button><span style="color:#777;margin-left:8px">wheel scrolls through the run · ctrl + wheel zooms · click to move the playhead</span></div>
+  el.innerHTML = `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;font-size:10.5px"><span style="color:#999">Zoom</span><button class="btn" data-z="0.5" aria-label="Zoom out">−</button><button class="btn" data-z="2" aria-label="Zoom in">+</button><button class="btn" data-z="fit">Fit</button><span style="color:#777;margin-left:8px">wheel scrolls through the run · ctrl + wheel zooms · click to move the playhead</span></div>
   <div style="display:grid;grid-template-columns:${LW}px minmax(0,1fr);border:1px solid #222">
     <div class="tl-names" style="background:#000">${'<div style="height:' + RUL + 'px;border-bottom:1px solid #333"></div>' + rows.map((r, k) => `<div style="height:${RH}px;display:flex;align-items:center;gap:0;padding-left:4px;border-bottom:1px solid #1c1c1c;background:${k % 2 ? '#0d0d0d' : '#111'};font-size:11px">${ic(r.t, r.c + '66')}<span style="color:${r.kind === 'loss' || r.kind === 'desync' ? '#ff5a5a' : '#3db0ff'}">${r.n}</span></div>`).join('')}</div>
     <div class="tl-scroll" style="overflow-x:auto;overflow-y:hidden;position:relative"><div class="tl-spacer" style="height:1px"></div><canvas class="tl-cv" style="position:sticky;left:0;top:0;display:block"></canvas><div class="tip"></div></div>
@@ -1950,7 +1950,7 @@ V.replay = () => {
   #cine-out{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,80%);background:#05080ff2;border:1px solid #1f3b5b;padding:16px 18px;z-index:6;display:none;color:#ddd}#cine-out.on{display:block}
   #cine-out .co-s{color:#9fb3c8;margin:4px 0 10px}#cine-out ol{padding-left:20px;margin:0 0 12px}#cine-out li{cursor:pointer;margin:4px 0}#cine-out li:hover{color:#fff}#cine-out li span{color:#2bdd66;font-weight:bold;margin-left:6px}.co-b{display:flex;gap:8px}
   .coachtab td{padding:4px 8px}.coachtab tr{cursor:pointer}.coachtab tr:hover td{background:#141a24}.ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0}</style>
-  <div class="ctl"><button class="btn on" id="rv-play" style="min-width:74px">▶ Play</button><select class="btn" id="rv-speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select><button class="btn cinebtn" id="rv-coach" title="A slow-motion walk through the parts of this run you could improve">🎬 Coach this run</button>
+  <div class="ctl"><button class="btn on" id="rv-play" style="min-width:74px">▶ Play</button><select class="btn" id="rv-speed" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select><button class="btn cinebtn" id="rv-coach" title="A slow-motion walk through the parts of this run you could improve">🎬 Coach this run</button>
    <span style="color:#999;margin-left:6px">Camera</span>${['pov', 'chase', 'orbit', 'top'].map(c => `<button class="btn ${c === 'chase' ? 'on' : ''}" data-cam="${c}">${{ pov: 'First person', chase: 'Chase', orbit: 'Orbit', top: 'Top down' }[c]}</button>`).join('')}
    <span style="flex:1"></span><span id="rv-mapctl">${mapCtl()}</span><label class="btn" for="fileMap" title="Load the map from a .bsp or a ksf.surf map .zip on your computer">${S.mapGeo ? 'Map: ' + esc(S.mapGeo.name) : 'Map file…'}</label><input type="file" id="fileMap" accept=".bsp,.zip" hidden></div>
   <div class="ctl" id="botbar"><span style="color:#999">Bots in this replay:</span><span class="bot" style="border-color:#ffb100"><i style="background:#ffb100"></i>${esc(S.A.meta.player)} ${tfmt(S.A.sum.ticks * .015)}</span>${ghostList().map((g, k) => `<span class="bot" style="border-color:${GHOST_COL[k % GHOST_COL.length]}"><i style="background:${GHOST_COL[k % GHOST_COL.length]}"></i>${esc(g.meta.player)} ${tfmt(g.sum.ticks * .015)} <b data-rmghost="${k}" title="Remove from replay" role="button" aria-label="Remove ${esc(g.meta.player)}">✕</b></span>`).join('')}<span class="btn dd" id="addGhost">+ Add a run</span><input type="file" id="fileGhost" accept=".rec" multiple hidden></div>
@@ -2295,8 +2295,8 @@ function initReplay() {
     return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd3[i])} u/s</div>`;
   }
   function cineCtl() {
-    $('#cine-ctl').innerHTML = `<button data-cact="prev" title="Previous (←)">⏮</button><button data-cact="pause" title="Pause (space)">${cine.paused ? '▶' : '❚❚'}</button><button data-cact="next" title="Next (→)">⏭</button>
-      <span class="cdots">${cine.list.map((m, k) => `<i class="${k === cine.k && cine.phase !== 'outro' ? 'on' : k < cine.k || cine.phase === 'outro' ? 'done' : ''}" data-cgo="${k}" title="${esc(m.title)}" style="--c:${COACH_KIND[m.kind][1]}"></i>`).join('')}</span><button data-cact="exit" title="Exit (Esc)">✕ Exit coach</button>`;
+    $('#cine-ctl').innerHTML = `<button data-cact="prev" title="Previous (←)" aria-label="Previous moment">⏮</button><button data-cact="pause" title="Pause (space)" aria-label="Pause or resume">${cine.paused ? '▶' : '❚❚'}</button><button data-cact="next" title="Next (→)" aria-label="Next moment">⏭</button>
+      <span class="cdots">${cine.list.map((m, k) => `<i class="${k === cine.k && cine.phase !== 'outro' ? 'on' : k < cine.k || cine.phase === 'outro' ? 'done' : ''}" data-cgo="${k}" title="${esc(m.title)}" style="--c:${COACH_KIND[m.kind][1]}"></i>`).join('')}</span><button data-cact="exit" title="Exit (Esc)" aria-label="Exit coach">✕ Exit coach</button>`;
   }
   function showCard() {
     const m = cine.list[cine.k];
@@ -2528,7 +2528,7 @@ const rankCell = r => { if (logFlag(r)) return '<span style="color:#666">—</sp
 function bestPerPlayer(runs) { const m = new Map(); for (const r of runs) { const c = m.get(r.pid); if (!c || r.time < c.time) m.set(r.pid, r); } return [...m.values()].sort((x, y) => x.time - y.time); }
 function zoneNames(map, n) { return Array.from({ length: n }, (_, k) => map && !map.linear ? 'Stage ' + (k + 1) : (k === 0 ? 'Start' : 'CP' + k) + ' → ' + (k === n - 1 ? 'End' : 'CP' + (k + 1))); }
 function mapHeader(map, title) {
-  return `<div class="chead">${mapThumb(map, 56, 256)}<div><div class="big">${title || esc(map.name)}</div><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a>${mapBadge(map)}</div></div></div>`;
+  return `<div class="chead">${mapThumb(map, 56, 256)}<div><h1 class="big">${title || esc(map.name)}</h1><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a>${mapBadge(map)}</div></div></div>`;
 }
 const MB_SORT = [['time', 'Time'], ['skill', 'Skill'], ['sync', 'Sync'], ['acc', 'Strafe Angle %'], ['airEff', 'Gain'], ['impMed', 'Boarding Angle']];
 function flaggedRows(map) {
@@ -2629,7 +2629,7 @@ PAGES.player = pg => {
   if (!P) {
     const kp = /^STEAM_/.test(pg.pid) ? PLAYER_BY_STEAM.get(pg.pid) : /^id:\d+$/.test(pg.pid || '') ? PLAYER_BY_ID.get(+pg.pid.slice(3)) : null;
     if (!kp) return panel('Player not found', '', `There's no KSF player with that ID. <a href="#players">See the rankings</a>`);
-    return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px">${esc(kp.name.slice(0, 1).toUpperCase())}</div><div><div class="big">${esc(kp.name)}</div><div class="sub">${playerIdLine(pg.pid)}</div></div></div>` + panel('Map parses', '', `<div style="color:#888">No logs for ${esc(kp.name)} yet. Upload one of their replays and it shows up here.</div>`);
+    return `<div class="chead"><div class="ticon" style="width:48px;height:48px;font-size:20px">${esc(kp.name.slice(0, 1).toUpperCase())}</div><div><h1 class="big">${esc(kp.name)}</h1><div class="sub">${playerIdLine(pg.pid)}</div></div></div>` + panel('Map parses', '', `<div style="color:#888">No logs for ${esc(kp.name)} yet. Upload one of their replays and it shows up here.</div>`);
   }
   const I = idx(), f = S.pf;
   const allRows = playerRows(P, { type: 'all', tier: 0 }, true), clean = allRows.filter(x => !logFlag(x.best) && !x.best.unv);
@@ -2666,7 +2666,7 @@ PAGES.player = pg => {
     });
   });
   const hiddenBar = hiddenTiers.length || Object.values(PF_TIERS).includes('collapsed') ? `<div class="hidbar">${hiddenTiers.length ? 'Hidden: ' + hiddenTiers.map(t => `<span class="chip" data-show="${t}" title="Show tier ${t} again">T${t} ×</span>`).join(' ') : ''}<span class="chip" data-show="all">Show all tiers</span></div>` : '';
-  return `<div class="phead"><div class="pav" style="border-color:${QCOL(best)};color:${QCOL(best)}${isMe(P.pid) && ME.avatar ? ';padding:0;overflow:hidden' : ''}">${isMe(P.pid) && ME.avatar ? avatarHtml(64) : esc(((P.name.match(/[\p{L}\p{N}]/u) || ['?'])[0]).toUpperCase())}</div><div class="pid"><div class="big" style="color:${QCOL(best)}">${esc(P.name)}${isMe(P.pid) ? ' <span class="youtag" style="font-size:11px;vertical-align:middle">you</span>' : ''}</div><div class="sub">${playerIdLine(P.pid)}</div></div>
+  return `<div class="phead"><div class="pav" style="border-color:${QCOL(best)};color:${QCOL(best)}${isMe(P.pid) && ME.avatar ? ';padding:0;overflow:hidden' : ''}">${isMe(P.pid) && ME.avatar ? avatarHtml(64) : esc(((P.name.match(/[\p{L}\p{N}]/u) || ['?'])[0]).toUpperCase())}</div><div class="pid"><h1 class="big" style="color:${QCOL(best)}">${esc(P.name)}${isMe(P.pid) ? ' <span class="youtag" style="font-size:11px;vertical-align:middle">you</span>' : ''}</h1><div class="sub">${playerIdLine(P.pid)}</div></div>
       <div class="ptiles">${tile('Linear maps', lin, 'linear')}${tile('Staged maps', stg, 'staged')}<div class="ptile"><div class="pt-h">World records</div><div class="pt-v" style="color:${wrs ? '#e5cc80' : '#555'}">${wrs}</div><div class="pt-s">${clean.length} maps · ${logs} logs</div></div></div></div>
     <div class="grid2" style="grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)">
       ${panel('Performance', '', `<div class="perf"><div><div class="pl2">Best Perf. Avg</div><div class="pv" style="color:${QCOL(best)}"${tipAttr('Average of the best time parse on each map (flagged logs excluded)')}>${isFinite(best) ? f1(best) : '—'}</div></div><div style="font-size:12.5px;line-height:1.9"><div>Median Perf.: <b style="color:${QCOL(med)}">${isFinite(med) ? f1(med) : '—'}</b></div><div>Skill Avg: <b style="color:${QCOL(sk)}"${tipAttr('Average of the median skill parse on each map')}>${isFinite(sk) ? f1(sk) : '—'}</b></div><div>World records: <b style="color:#e5cc80">${wrs}</b></div></div></div>${distBar}`)}
@@ -2687,7 +2687,7 @@ PAGES.players = pg => {
   const opt = (k, t) => `#players/${k}/${t}`;
   const mine = ME ? list.find(x => isMe(x.P.pid)) : null;
   const strip = !ME ? '' : `<div class="mestrip">${avatarHtml(22)}<span>${mine ? `You are <b style="color:${QCOL(B.par(mine))}">#${mine.rank}</b> of ${list.length.toLocaleString()} on this board · ${esc(B.n.replace(' (All Stars)', ''))} <b>${B.fmt(B.val(mine))}</b>` : `You’re not on this board yet${B.min ? ` (it needs ${B.min}+ maps)` : ''}.`}</span><span class="sp"></span><a href="#player/${enc(ME.pid)}">My profile</a></div>`;
-  return `<div class="chead"><div><div class="big">${B.n}</div><div class="sub">${esc(B.d)} · ${type === 'all' ? 'all maps' : type + ' maps'}</div></div></div>` + strip +
+  return `<div class="chead"><div><h1 class="big">${B.n}</h1><div class="sub">${esc(B.d)} · ${type === 'all' ? 'all maps' : type + ' maps'}</div></div></div>` + strip +
     panel('Rankings', '', `<div class="frow" style="padding-top:0"><div class="pills">${BOARDS.map(x => `<a href="${opt(x.k, type)}"><span class="${x === B ? 'on' : ''}">${x.n}</span></a>`).join('')}</div>
       <div class="pills">${[['all', 'All maps'], ['linear', 'Linear'], ['staged', 'Staged']].map(([t, l]) => `<a href="${opt(B.k, t)}"><span class="${t === type ? 'on' : ''}">${l}</span></a>`).join('')}</div></div>${list.length ? '<div class="scroll"><table id="t-pl"></table></div>' : '<div style="color:#888">Nobody qualifies yet.</div>'}`) +
     mount('m-pl', () => list.length && sortable($('#t-pl'), list, [
@@ -2703,7 +2703,7 @@ PAGES.maps = () => {
   const list = [...MAPS.values()].filter(m => (!f.tier || m.tier === f.tier) && (f.type === 'all' || (f.type === 'linear') === m.linear) && (!f.logged || I.byMap.has(m.name)))
     .map(m => { const runs = I.byMap.get(m.name) || [], top = runs.length ? runs.reduce((p, r) => r.time < p.time ? r : p) : null; return { m, logs: runs.length, top }; })
     .sort((x, y) => y.logs - x.logs || y.m.completions - x.m.completions);
-  return `<div class="chead"><div><div class="big">Maps${f.tier ? ` · <span style="color:${tierCol(f.tier)}">Tier ${f.tier}</span>` : ''}</div><div class="sub">Every map in the KSF map list · click a column to sort</div></div></div>` +
+  return `<div class="chead"><div><h1 class="big">Maps${f.tier ? ` · <span style="color:${tierCol(f.tier)}">Tier ${f.tier}</span>` : ''}</h1><div class="sub">Every map in the KSF map list · click a column to sort</div></div></div>` +
     panel('Maps', '', `<div class="frow" style="padding-top:0">${pills('mf', 'tier', [[0, 'All tiers']].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => [t, 'T' + t])))}${pills('mf', 'type', [['all', 'All'], ['linear', 'Linear'], ['staged', 'Staged']])}${pills('mf', 'logged', [[true, 'With logs'], [false, 'All maps']])}</div>
       ${list.length ? '<div class="scroll"><table id="t-maps"></table></div>' : '<div style="color:#888">No maps match these filters.</div>'}`) +
     mount('m-maps', () => list.length && sortable($('#t-maps'), list, [
@@ -2720,7 +2720,7 @@ PAGES.library = () => {
   rows.sort((x, y) => recDate(y.file) - recDate(x.file));
   const per = 100, pages = Math.max(1, Math.ceil(rows.length / per)), page = Math.min(f.page, pages - 1), shown = rows.slice(page * per, page * per + per);
   const pager = pages > 1 ? `<div class="frow"><span class="btn${page ? '' : ' off'}" data-lgp="${page - 1}">‹ Newer</span><span style="color:#aaa">Page ${page + 1} of ${pages}</span><span class="btn${page < pages - 1 ? '' : ' off'}" data-lgp="${page + 1}">Older ›</span></div>` : '';
-  return `<div class="chead"><div><div class="big">Logs</div><div class="sub">Every log on KSFlogs, newest first · click a name for the full report</div></div></div>` +
+  return `<div class="chead"><div><h1 class="big">Logs</h1><div class="sub">Every log on KSFlogs, newest first · click a name for the full report</div></div></div>` +
     panel('All logs', '', `<div class="frow" style="padding-top:0"><input id="lgq" placeholder="Filter by player or map" value="${esc(f.q)}" style="background:#111;border:1px solid #333;color:#fff;padding:5px 8px;width:240px" aria-label="Filter logs by player or map">${pills('lg', 'kind', [['all', 'All'], ['full', 'Full reports'], ['snapshot', 'ksf.surf snapshot'], ['flagged', 'Flagged']])}<span style="color:#888">${rows.length.toLocaleString()} logs</span></div>${pager}
       <div class="scroll"><table><thead><tr><th>When</th><th>Player</th><th>Map</th><th class="r">Time</th><th class="r">Parse</th><th class="r">Skill</th><th class="r">Sync</th><th>Log</th></tr></thead><tbody>${shown.map(r => { const lp = logParse(r); return `<tr${rowFlagCls(r)}><td style="color:#999;white-space:nowrap">${shortDate(recDate(r.file))}</td><td>${logNameLink(r, QCOL(lp.time.p))}${flagIcon(r)}${r.unv ? ' <span style="color:#ffb100;font-size:10px">unverified</span>' : ''}</td><td>${mapLink(r.map, null, 18)}</td><td class="r num">${tfmt(r.time)}</td><td class="r">${logFlag(r) ? '<span style="color:#666">—</span>' : parseCell(lp.time.p, lp.time.tip, lp.time.n)}</td><td class="r">${parseCell(lp.skill.skill, skillTip(lp.skill))}</td><td class="r">${metricCell(r, 'sync')}</td><td>${reportCell(r)}</td></tr>`; }).join('') || `<tr><td colspan=8 style="color:#888">${HOSTED_READY ? 'No logs match this filter.' : 'Loading logs…'}</td></tr>`}</tbody></table></div>${pager}`) +
     mount('m-lg', () => {
@@ -2730,7 +2730,7 @@ PAGES.library = () => {
 };
 PAGES.uploads = () => {
   const rows = UP.rows.slice().reverse();
-  return `<div class="chead"><div><div class="big">Upload logs</div><div class="sub">Drop .rec files, a folder or a .zip anywhere on this page${API ? ' · each log is stored on KSFlogs permanently' : ' · no server is configured, so logs stay in this browser'}</div></div></div>
+  return `<div class="chead"><div><h1 class="big">Upload logs</h1><div class="sub">Drop .rec files, a folder or a .zip anywhere on this page${API ? ' · each log is stored on KSFlogs permanently' : ' · no server is configured, so logs stay in this browser'}</div></div></div>
     <div class="abar"><label class="btn on" for="fileA">Choose .rec / .zip files</label><label class="btn" for="fileDir">Choose a folder</label>${API ? `<span class="btn" id="tokBtn"${tipAttr('Uploads made with the admin key count as verified and enter the rankings. Others are stored as unverified.')}>${adminToken() ? 'Admin key set ✓' : 'Admin key…'}</span>` : ''}</div>
     ${API && !ME && !adminToken() ? `<div class="mestrip off">${STEAM_ICON}<span><a href="${esc(signInUrl())}">Sign in through Steam</a> to store your logs on KSFlogs. Signed out, replays are analysed in your browser and kept only there.</span></div>` : ''}
     ${UP.total ? panel('Progress', '', `<div id="upstat">${upStatHtml()}</div>`) : ''}
@@ -2907,11 +2907,17 @@ PAGES.about = () => `<div class="doc"><h1>About KSFlogs</h1>
   <p><b>Skill parses</b> (sync, gain, strafe angle, boarding and so on) compare the run only with other logged runs on the same map, because some maps have much harder boards and angles than others. With fewer than 10 other logs on a map they are marked provisional. The <b>Skill</b> number is the median of them, and the skill leaderboards rank each player’s average skill parse, adjusted for how many maps they have.</p>
   <p><b>Stage and checkpoint parses</b> compare each split with the same split in other logs of the map.</p>
   <h2>Flags</h2>
-  <p><span class="flag fl-red">⚑</span> <b>Suspected cheat</b>: the replay shows something a player can’t do, such as speed gained in mid-air that strafing can’t explain, top speed above the map’s cap, or machine-perfect strafing. <span class="flag fl-yellow">!</span> <b>Bad or outdated</b>: usually a run on an older version of the map (faster than the current WR) or one whose stages don’t match the map. Flagged logs are shown but never count towards parses or rankings. Hover a flag to see why.</p>
+  <p><span class="flag red">⚑</span> <b>Suspected cheat</b>: the replay shows something a player can’t do, such as speed gained in mid-air that strafing can’t explain, top speed above the map’s cap, or machine-perfect strafing. <span class="flag yellow">!</span> <b>Bad or outdated</b>: usually a run on an older version of the map (faster than the current WR) or one whose stages don’t match the map. Flagged logs are shown but never count towards parses or rankings. Hover a flag to see why.</p>
   <h2>Signing in</h2>
   <p>Sign in through Steam and the site knows which runs are yours: your row is highlighted on every map, your best run is loaded next to any report you open so you can race it, and your profile is one click away. See <a href="#privacy">privacy</a> for what is stored.</p>
   <h2>Uploading</h2>
   <p>Drop .rec files, a folder or a .zip on the <a href="#uploads">upload page</a>. Files are named <code>replay_css_&lt;map&gt;_&lt;zone&gt;_&lt;player&gt;_&lt;time&gt;.rec</code>, which is how a log is matched to its map and player.</p>
+  <h2>FAQ</h2>
+  <p><b>Why is my parse underlined with dots?</b> It is provisional: too few players or logs are behind it yet. It firms up as more replays of the map are uploaded.</p>
+  <p><b>My run isn’t on the site.</b> Only uploaded replays have reports. Upload the .rec from your replays folder and it appears on the map, your profile and the rankings.</p>
+  <p><b>Why does my parse differ from my leaderboard place?</b> The time parse is a percentile of everyone who has completed the map, so rank #50 on a map with 5,000 completions is a 99. Hover any parse for the exact comparison.</p>
+  <p><b>Can I watch a run without uploading anything?</b> Yes. Open any report and switch to <b>Replay</b> for the 3D viewer, or press <b>Coach this run</b> for a guided walk through the moments that cost time.</p>
+  <p><b>Keyboard shortcuts</b>: in the replay, <code>Space</code> plays and pauses, <code>←</code>/<code>→</code> step a tick (hold <code>Shift</code> for a second), and <code>Esc</code> leaves the coach. Menus open with <code>Enter</code>, move with the arrow keys and close with <code>Esc</code>.</p>
   <p class="muted">KSFlogs is a fan project. It is not affiliated with KSF, Valve or Warcraft Logs. Steam and the Steam logo are trademarks of Valve Corporation.</p></div>`;
 PAGES.privacy = () => `<div class="doc"><h1>Privacy</h1>
   <p><b>Signing in</b> uses Steam’s official OpenID sign-in on steamcommunity.com. KSFlogs never sees your Steam password. Steam tells us only your public Steam ID; we look up your public profile name and avatar.</p>
