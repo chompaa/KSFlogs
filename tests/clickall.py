@@ -157,6 +157,35 @@ async def main():
         # unknown routes
         for h in ['#map/surf_nonexistent','#player/999999','#map/surf_lovetunnel/999']:
             await pg.goto(BASE+'index.html'+h); await pg.wait_for_timeout(900); await check(h)
+        if 'Unknown player' in await pg.evaluate("document.querySelector('#content').innerText"): problems.append(('shows Unknown player',''))
+        # route aliases (fresh load, no log open) and the not-found page
+        for h, want in [('#logs','#library'),('#rankings','#players'),('#upload','#uploads'),('#leaderboards/wrs/linear','#players/wrs/linear')]:
+            await pg.goto(BASE+'index.html?x=1'+h); await pg.wait_for_timeout(900); r=await check('alias '+h)
+            if r['hash']!=want: problems.append(('alias',h,r['hash']))
+        await pg.goto(BASE+'index.html'+'#no-such-page'); await pg.wait_for_timeout(600)
+        if 'Page not found' not in await pg.evaluate("document.querySelector('#content').innerText") or await pg.evaluate('location.hash')!='#no-such-page': problems.append(('notfound page',await pg.evaluate('location.hash')))
+        # the players route prints its map type: must not inject markup
+        await pg.goto(BASE+'index.html#players/perf/%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E'); await pg.wait_for_timeout(900)
+        if await pg.evaluate("!!window.__xss || !!document.querySelector('#content img[src=\"x\"]')"): problems.append(('players type xss',''))
+        # any-case map names, and #maps clears the tier filter
+        await pg.goto(BASE+'index.html#map/SURF_MESA_FIXED'); await pg.wait_for_timeout(900)
+        if await pg.evaluate("document.querySelectorAll('.mbt tbody tr').length")<3: problems.append(('uppercase map route',''))
+        if await pg.evaluate("document.title")!='surf_mesa_fixed · KSFlogs': problems.append(('doc title',await pg.evaluate("document.title")))
+        await pg.goto(BASE+'index.html#maps/t3'); await pg.wait_for_timeout(500); await pg.goto(BASE+'index.html#maps'); await pg.wait_for_timeout(500)
+        if 'Tier 3' in await pg.evaluate("document.querySelector('#content .big').innerText"): problems.append(('#maps kept tier filter',''))
+        # report links are real addresses (ctrl/middle-click work)
+        await pg.goto(BASE+'index.html#map/surf_lovetunnel'); await pg.wait_for_timeout(900)
+        href=await pg.evaluate("document.querySelector('a[data-openfile]').getAttribute('href')"); print('REPORT HREF', href)
+        if not href.startswith('?rec='): problems.append(('report link href',href))
+        # keyboard: "/" focuses the home search, arrows + Enter pick a suggestion
+        await pg.goto(BASE+'index.html#home'); await pg.wait_for_timeout(900); await pg.click('.hero h1') if await pg.query_selector('.hero h1') else None
+        await pg.keyboard.press('/'); await pg.wait_for_timeout(100)
+        if await pg.evaluate("document.activeElement && document.activeElement.id")!='hq': problems.append(('slash focus',await pg.evaluate("document.activeElement && document.activeElement.id")))
+        await pg.keyboard.type('surf_mesa'); await pg.wait_for_timeout(200); await pg.keyboard.press('ArrowDown'); await pg.keyboard.press('ArrowDown')
+        pick=await pg.evaluate("(document.querySelector('#sugg .on')||{}).dataset"); await pg.keyboard.press('Enter'); await pg.wait_for_timeout(500)
+        print('ARROW PICK', pick, '->', await pg.evaluate('location.hash'))
+        if not pick or not (await pg.evaluate('location.hash')).startswith('#map/'+(pick.get('m') or 'x')): problems.append(('arrow pick',pick,await pg.evaluate('location.hash')))
+        await pg.keyboard.press('Escape')
         await pg.screenshot(path='last.png')
         await b.close()
     print('ERRORS', json.dumps(errors[:20], indent=1)); print('PROBLEMS', json.dumps(problems, indent=1, default=str))
