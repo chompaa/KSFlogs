@@ -1166,7 +1166,9 @@ function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.ra
 // Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
 // counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
 // and, on staged maps, the prestrafe out of each stage start. Each moment carries a rough speed value and concrete advice.
-const COACH_KIND = { ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'] };
+const COACH_KIND = { ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
+// turn rates are given as cl_yawspeed (degrees per second while holding +left/+right), rounded to 5
+const yawspd = degPerSec => Math.max(5, Math.round(degPerSec / 5) * 5);
 function coachAnalyse(A) {
   if (A._coach) return A._coach;
   const R = A.R, T = R.T, F = R.rec.frames, dt = R.opt.dt, a0 = R.startI, a1 = R.endI, K = R.KIND, N = R.rec.n;
@@ -1177,7 +1179,16 @@ function coachAnalyse(A) {
   const hd = i => Math.atan2(F.vy[i], F.vx[i]) * 180 / Math.PI;
   // rough time value: the extra speed is carried for up to ~3 s of the current split, and about half of it is kept
   const worth = (dv, i) => Math.min(0.5, dv / Math.max(200, T.spd3[i]) * Math.min(3, (zoneEnd(i) - i) * dt) * 0.5);
-  const push = m => { m.focus = m.focus ?? m.i; m.zone = zoneOf(m.focus); m.t = T.t[m.focus] - T.t[a0]; m.worth = worth(m.dv, m.focus); out.push(m); };
+  // sv_maxvelocity clamps each axis separately: while one horizontal axis sits at the cap, speed lost on it costs nothing
+  const mv = R.maxvel, capAxis = i => Math.max(Math.abs(F.vx[i]), Math.abs(F.vy[i])) >= mv - 1.5;
+  const capHeld = (a, b) => { let n = 0, m = 0; for (let i = Math.max(1, a); i <= Math.min(a1, b); i++) { m++; if (capAxis(i)) n++; } return m > 0 && n / m > 0.8; };
+  let absorbed = 0;
+  const push = m => {
+    m.focus = m.focus ?? m.i;
+    // a loss that leaves you on the cap anyway (a slam that keeps your height, a seam, an unused strafe) isn't a loss
+    if (m.kind !== 'grid' && m.kind !== 'pre' && capHeld(m.focus - 10, m.focus + 25)) { absorbed++; return; }
+    m.zone = zoneOf(m.focus); m.t = T.t[m.focus] - T.t[a0]; m.worth = worth(m.dv, m.focus); out.push(m);
+  };
 
   // ---- ramp faces: one ramp often has several faces; a bend in the surface clips speed unless the aim follows it
   const ramps = R.ramps.filter(r => r.a > a0 && r.b <= a1);
@@ -1204,7 +1215,7 @@ function coachAnalyse(A) {
       push({ kind: 'rampHold', i: first.a, i2: last.b, dv: dvSum, target: { yaw: Math.abs(turn) / dur, dir: Math.sign(turn) },
         title: `${tr.length} face changes on one ramp`,
         body: `This ramp bends ${tr.length} times in ${dur.toFixed(1)} s and the seams cost ${f0(dvSum)} u/s together. Strafing every face isn’t realistic; a steady turn that follows the bends is.`,
-        tips: [`Hold a smooth ${(Math.abs(turn) / dur).toFixed(0)}°/s turn ${turn > 0 ? 'left' : 'right'} along the ramp (${Math.abs(turn).toFixed(0)}° over the ride)`, `Keep ${turn > 0 ? 'A' : 'D'} held so your key and your turn agree`] });
+        tips: [`Hold +${turn > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(turn) / dur)} for the ${dur.toFixed(1)} s ride (or the same steady mouse turn)`, `Keep ${turn > 0 ? 'A' : 'D'} held so your key and your turn agree`] });
       continue;
     }
     for (const x of tr) {
@@ -1232,12 +1243,12 @@ function coachAnalyse(A) {
           tips: ['Look at the line into this ramp: arriving a little more along the seam (higher or lower on the ramp) avoids most of the clip', 'If the line can’t change, keep the speed loss small by not pressing into the ramp as you cross (release the strafe key for 1–2 ticks)'] });
         continue;
       }
-      const tips = [`In the last ~0.12 s before the seam, turn ${delta.toFixed(1)}° ${turnDir > 0 ? 'left' : 'right'} (about ${rate.toFixed(0)}°/s) toward the seam line`];
+      const tips = [`In the last ~0.12 s before the seam, turn ${turnDir > 0 ? 'left' : 'right'} toward the seam line: +${turnDir > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(rate)}, or the same flick of the mouse`];
       if (held && held !== need) tips.push(`That turn is against your ${held}: tap ${need} for 3–5 ticks as you cross, then go back to ${held}. The counter-strafe lets you turn without the key fighting it`);
       else tips.push(`Keep ${need} held through the turn so it adds speed instead of only steering`);
       push({ kind: 'ramp', i: r1.a - 8, i2: r1.a + 6, focus: r1.a, dv: save, target: { yaw: rate, dir: turnDir, ramp: r1, seam: [ex, ey, ez] },
         title: `Ramp strafe: face bends ${x.bend.toFixed(1)}°`,
-        body: `The ramp bends ${shape} here. You crossed the seam ${psi.toFixed(0)}° off its line and the new face clipped ${f0(x.dv)} u/s. Turning ${delta.toFixed(1)}° into it before the seam keeps about ${f0(save)} u/s of that.`,
+        body: `The ramp bends ${shape} here and the new face clipped ${f0(x.dv)} u/s as you crossed. Turning slightly into the seam line just before it keeps about ${f0(save)} u/s of that.`,
         tips });
     }
   }
@@ -1254,9 +1265,9 @@ function coachAnalyse(A) {
     const key = s.dir < 0 ? 'A' : 'D';
     push({ kind: 'yaw', i: s.a, i2: s.b, dv: missed, target: { yaw: ideal, dir: s.dir < 0 ? 1 : -1 },
       title: slow ? `${key} strafe turned too slowly` : `${key} strafe turned too fast`,
-      body: `At ${f0(T.spd[s.a])} u/s the most gain comes from turning about ${ideal.toFixed(0)}°/s. You turned ${actual.toFixed(0)}°/s through this strafe and missed ${f0(missed)} u/s.`,
-      tips: slow ? [`Sweep the mouse faster, about ${ideal.toFixed(0)}°/s, while holding ${key}`, `If the line can’t take that much turn, hold ${key} for less time instead of turning slower`]
-        : [`Turn slower, about ${ideal.toFixed(0)}°/s: past that, ${key} stops adding speed and only steers`, `Spread the turn over a longer strafe, or split it into two`] });
+      body: `At ${f0(T.spd[s.a])} u/s the most gain comes from turning at about cl_yawspeed ${yawspd(ideal)}. Through this strafe you turned at about cl_yawspeed ${yawspd(actual)} and missed ${f0(missed)} u/s.`,
+      tips: slow ? [`Turn faster while holding ${key}: about cl_yawspeed ${yawspd(ideal)}`, `If the line can’t take that much turn, hold ${key} for less time instead of turning slower`]
+        : [`Turn slower, about cl_yawspeed ${yawspd(ideal)}: past that, ${key} stops adding speed and only steers`, `Spread the turn over a longer strafe, or split it into two`] });
   }
 
   // ---- unused air: no strafe key and a still mouse while gain was possible (slow line-holding turns don't count)
@@ -1273,7 +1284,7 @@ function coachAnalyse(A) {
         if (dv >= 10) push({ kind: 'afk', i: s0, i2: i - 1, dv, target: { yaw: idealDeg / dt, dir: 0 },
           title: `${(len * dt).toFixed(2)} s in the air without strafing`,
           body: `You flew ${(len * dt).toFixed(2)} s at ${f0(v)} u/s with no strafe key and almost no mouse movement. Free air is free speed when you aren’t lining up a board.`,
-          tips: [`A short strafe toward your next ramp, about ${(idealDeg / dt).toFixed(0)}°/s for ${(usable * dt).toFixed(2)} s, adds ≈${f0(dv)} u/s and turns you only ~8°`, `If the line can’t take any turn, alternate two small strafes (A then D) so you gain without drifting`] });
+          tips: [`A short strafe toward your next ramp at cl_yawspeed ${yawspd(idealDeg / dt)} for ${(usable * dt).toFixed(2)} s adds ≈${f0(dv)} u/s and barely moves your line`, `If the line can’t take any turn, alternate two small strafes (A then D) so you gain without drifting`] });
       }
       s0 = -1;
     }
@@ -1327,6 +1338,28 @@ function coachAnalyse(A) {
     });
   }
 
+  // ---- maxvel: the cap is per axis, so riding further off the grid (toward a diagonal) carries more speed at the cap
+  { let s0 = -1;
+    for (let i = a0 + 1; i <= a1 + 1; i++) {
+      const on = i <= a1 && T.kind[i] !== K.GROUND && T.kind[i] !== K.TELEPORT && capAxis(i);
+      if (on && s0 < 0) s0 = i;
+      if (on || s0 < 0) continue;
+      const len = i - s0;
+      if (len >= 25) {
+        let th = 0, n = 0; for (let k = s0; k < i; k++) { const ax = Math.abs(F.vx[k]), ay = Math.abs(F.vy[k]); th += Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI; n++; }
+        th /= n;   // 0 = along an axis, 45 = diagonal
+        const delta = Math.min(6, 45 - th), now = mv / Math.cos(th * Math.PI / 180), better = mv / Math.cos((th + delta) * Math.PI / 180), dv = better - now;
+        const mid = (s0 + i) >> 1, h = Math.atan2(F.vy[mid], F.vx[mid]) * 180 / Math.PI, diag = Math.atan2(Math.sign(F.vy[mid]) || 1, Math.sign(F.vx[mid]) || 1) * 180 / Math.PI;
+        const dir = wrapD(diag - h) > 0 ? 'left' : 'right', axis = Math.abs(F.vx[mid]) >= Math.abs(F.vy[mid]) ? 'X' : 'Y', other = axis === 'X' ? 'Y' : 'X';
+        if (dv >= 25) push({ kind: 'grid', i: s0, i2: Math.min(i - 1, s0 + 60), focus: s0 + 10, dv, target: { grid: th + delta, diag },
+          title: `Off-grid maxvel: ${f0(now)} → ${f0(better)} u/s`,
+          body: `You held the ${mv} cap on the ${axis} axis for ${(len * dt).toFixed(1)} s, riding close to the grid (${f0(now)} u/s). The cap is per axis, so the more diagonal you ride, the more speed you keep: a little more off-grid here is worth ≈${f0(dv)} u/s.`,
+          tips: [`Ease ${dir} toward the diagonal as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s, if the line allows`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'At the cap, slamming a ramp to stay high is fine: the speed it takes is speed the cap would remove anyway'] });
+      }
+      s0 = -1;
+    }
+  }
+
   // keep it watchable: the most valuable moments, at least 1.5 s apart, at most 8, played in order
   const pick = [];
   for (const m of out.slice().sort((p, q) => q.dv * (q.kind === 'pre' ? 1.5 : 1) - p.dv * (p.kind === 'pre' ? 1.5 : 1))) {
@@ -1336,13 +1369,13 @@ function coachAnalyse(A) {
     pick.push(m);
   }
   pick.sort((p, q) => p.focus - q.focus);
-  return (A._coach = { moments: pick, found: out.length, total: pick.reduce((p, m) => p + m.dv, 0), worth: pick.reduce((p, m) => p + m.worth, 0) });
+  return (A._coach = { moments: pick, found: out.length, absorbed, total: pick.reduce((p, m) => p + m.dv, 0), worth: pick.reduce((p, m) => p + m.worth, 0) });
 }
 const coachTag = k => `<span class="ctag" style="border-color:${COACH_KIND[k][1]};color:${COACH_KIND[k][1]}">${COACH_KIND[k][0]}</span>`;
 function coachPanel() {
   const C = coachAnalyse(S.A);
-  if (!C.moments.length) return panel('Coach', '', '<div style="color:#aaa">Nothing stood out: no big seam losses, idle air or yaw-speed problems in this run.</div>');
-  return panel('Coach', `${C.moments.length} thing${C.moments.length === 1 ? '' : 's'} to work on · ≈${f0(C.total)} u/s on the table · click one to watch it`,
+  if (!C.moments.length) return panel('Coach', '', `<div style="color:#aaa">Nothing stood out: no big seam losses, idle air, yaw-speed or off-grid maxvel problems in this run.${C.absorbed ? ` ${C.absorbed} speed loss${C.absorbed === 1 ? ' was' : 'es were'} ignored because you stayed at the maxvel cap through ${C.absorbed === 1 ? 'it' : 'them'}.` : ''}</div>`);
+  return panel('Coach', `${C.moments.length} thing${C.moments.length === 1 ? '' : 's'} to work on · ≈${f0(C.total)} u/s on the table${C.absorbed ? ` · ${C.absorbed} loss${C.absorbed === 1 ? '' : 'es'} ignored because you stayed at the maxvel cap` : ''} · click one to watch it`,
     `<table class="coachtab"><tbody>${C.moments.map((m, k) => `<tr data-cine="${k}"><td class="num" style="color:#aaa">${tfmt(m.t)}</td><td style="color:#999">${esc(m.zone)}</td><td>${coachTag(m.kind)}</td><td>${esc(m.title)}</td><td class="r num" style="color:#2bdd66">+${f0(m.dv)} u/s</td><td class="r num" style="color:#888">${m.worth >= 0.005 ? '≈' + m.worth.toFixed(2) + ' s' : ''}</td></tr>`).join('')}</tbody></table>`);
 }
 V.replay = () => {
@@ -1464,17 +1497,21 @@ function initReplay() {
   const resize = () => { const w = host.clientWidth, h = host.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); };
   new ResizeObserver(resize).observe(host); resize();
   const IN = KSF.IN;
+  // positions are drawn between ticks (RV.tf is the fractional tick), so slow motion and slow playback stay smooth
+  const lerpA = (A, i, f) => i + 1 < A.length && f > 0 ? A[i] + (A[i + 1] - A[i]) * f : A[i];
+  const lerpYaw = (A, i, f) => i + 1 < A.length && f > 0 ? A[i] + (((A[i + 1] - A[i]) % 360 + 540) % 360 - 180) * f : A[i];
   function frame() {
+    const tf = RV.tf != null && Math.floor(RV.tf) === S.cursor ? RV.tf : S.cursor, fr = tf - S.cursor;
     const i = S.cursor, ducked = F.flags[i] & 2, hh = ducked ? 54 : 72;
-    const o = V3(F.x[i], F.y[i], F.z[i]); hull.scale.y = hh / 72; hull.position.set(o.x, o.y + hh / 2, o.z);
-    const yaw = F.yaw[i] * Math.PI / 180, pit = F.pitch[i] * Math.PI / 180;
-    const vel = V3(F.vx[i], F.vy[i], F.vz[i]); if (vel.length() > 1) { vArrow.position.copy(hull.position); vArrow.setDirection(vel.clone().normalize()); vArrow.setLength(Math.min(400, 60 + vel.length() / 12)); }
+    const o = V3(lerpA(F.x, i, fr), lerpA(F.y, i, fr), lerpA(F.z, i, fr)); hull.scale.y = hh / 72; hull.position.set(o.x, o.y + hh / 2, o.z);
+    const yaw = lerpYaw(F.yaw, i, fr) * Math.PI / 180, pit = lerpA(F.pitch, i, fr) * Math.PI / 180;
+    const vel = V3(lerpA(F.vx, i, fr), lerpA(F.vy, i, fr), lerpA(F.vz, i, fr)); if (vel.length() > 1) { vArrow.position.copy(hull.position); vArrow.setDirection(vel.clone().normalize()); vArrow.setLength(Math.min(400, 60 + vel.length() / 12)); }
     const sm = T.smE[i], fm = T.fmE[i]; if (sm || fm) { const yr = yaw; const wx = Math.cos(yr) * fm + Math.sin(yr) * sm, wy = Math.sin(yr) * fm - Math.cos(yr) * sm; const wv = V3(wx, wy, 0).normalize(); wArrow.visible = true; wArrow.position.copy(hull.position); wArrow.setDirection(wv); } else wArrow.visible = false;
     // bots: same time since leaving the start zone; before the start they wait at their start position
     const gRows = [];
     for (const G of GH) {
       const B = G.g, j = Math.max(0, Math.min(B.rec.n - 1, B.R.startI + (i - R.startI))), FB = B.rec.frames, gd = FB.flags[j] & 2, gh = gd ? 54 : 72;
-      const gpos = V3(FB.x[j], FB.y[j], FB.z[j]); G.mesh.scale.y = gh / 72; G.mesh.position.set(gpos.x, gpos.y + gh / 2, gpos.z);
+      const gpos = V3(lerpA(FB.x, j, fr), lerpA(FB.y, j, fr), lerpA(FB.z, j, fr)); G.mesh.scale.y = gh / 72; G.mesh.position.set(gpos.x, gpos.y + gh / 2, gpos.z);
       // split gap at the last checkpoint/stage both runs have passed
       let gap = null; const done = R.stages.filter(z => z.b <= i).length;
       if (done && B.R.stages[done - 1]) gap = (R.stages[done - 1].b - R.startI - (B.R.stages[done - 1].b - B.R.startI)) * R.opt.dt;
@@ -1507,9 +1544,9 @@ function initReplay() {
     $('#hud-r').innerHTML = `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`;
     $('#rv-slider').value = i; if (RVT) RVT.follow();
   }
-  RV.seek = i => { S.cursor = i; frame(); };
+  RV.seek = i => { S.cursor = i; RV.tf = null; frame(); };
   const play = on => { RV.playing = on; $('#rv-play').textContent = on ? '❚❚ Pause' : '▶ Play'; if (on) { RV.last = performance.now(); RV.raf = requestAnimationFrame(step); } };
-  function step(now) { if (!RV || !RV.playing) return; RV.acc += (now - RV.last) / 1000 * RV.speed / R.opt.dt; RV.last = now; const adv = Math.floor(RV.acc); if (adv > 0) { RV.acc -= adv; S.cursor = Math.min(N - 1, S.cursor + adv); frame(); if (S.cursor >= N - 1) return play(false); } RV.raf = requestAnimationFrame(step); }
+  function step(now) { if (!RV || !RV.playing) return; RV.acc += (now - RV.last) / 1000 * RV.speed / R.opt.dt; RV.last = now; const adv = Math.floor(RV.acc); if (adv > 0) { RV.acc -= adv; S.cursor = Math.min(N - 1, S.cursor + adv); if (S.cursor >= N - 1) { RV.tf = null; frame(); return play(false); } } RV.tf = S.cursor + RV.acc; frame(); RV.raf = requestAnimationFrame(step); }
   $('#rv-play').onclick = () => play(!RV.playing);
   $('#rv-speed').onchange = e => RV.speed = +e.target.value;
   $('#rv-slider').oninput = e => { S.cursor = +e.target.value; frame(); };
@@ -1528,11 +1565,13 @@ function initReplay() {
       const r = (m.target && m.target.ramp) || R.ramps.find(r => m.focus >= r.a - 10 && m.focus <= r.b + 10);
       a = (r ? Math.atan2(r.ny, r.nx) : v + Math.PI / 2) + 0.35 * Math.sin(cine.clock * 0.25); dist = 440 - 130 * slow; h = 140;
     } else if (m.kind === 'pre') { a = v + Math.PI * 0.78 + cine.clock * 0.12; dist = 360 - 60 * slow; h = 170; }
+    else if (m.kind === 'grid') { a = v + Math.PI + 0.3 * Math.sin(cine.clock * 0.2); dist = 260; h = 520 - 80 * slow; }   // high and behind: shows the heading against the grid
     else { a = v + Math.PI * 0.82 + 0.5 * Math.sin(cine.clock * 0.2); dist = 390 - 120 * slow; h = 130 + 40 * slow; }
-    const target = V3(F.x[i] + Math.cos(a) * dist, F.y[i] + Math.sin(a) * dist, F.z[i] + h);
-    if (!camPos || cine.cut) { camPos = target.clone(); cine.cut = false; } else camPos.lerp(target, 0.08);
+    const fr = cine.t - i, px = lerpA(F.x, i, fr), py = lerpA(F.y, i, fr), pz = lerpA(F.z, i, fr);
+    const target = V3(px + Math.cos(a) * dist, py + Math.sin(a) * dist, pz + h);
+    if (!camPos || cine.cut) { camPos = target.clone(); cine.cut = false; } else camPos.lerp(target, 1 - Math.exp(-(cine.ms || 16) / 220));
     cam.fov = 62; cam.position.copy(camPos);
-    cam.lookAt(V3(F.x[i] + F.vx[i] * 0.06, F.y[i] + F.vy[i] * 0.06, F.z[i] + 40));
+    cam.lookAt(V3(px + lerpA(F.vx, i, fr) * 0.06, py + lerpA(F.vy, i, fr) * 0.06, pz + 40));
   }
   // the direction the advice points at: the best strafe direction, or the new ramp face's riding direction
   function sugDir(m, i) {
@@ -1542,15 +1581,20 @@ function initReplay() {
       return [Math.cos(th), Math.sin(th), 0];
     }
     if (m.kind === 'ramp' && m.target.seam) return m.target.seam;
+    if (m.kind === 'grid') { const d = m.target.diag * Math.PI / 180; return [Math.cos(d), Math.sin(d), 0]; }
     return null;
   }
   const cbar = (v, tgt, max, label) => `<div class="cm-bar"><i style="width:${Math.max(0, Math.min(100, v / max * 100))}%"></i><b style="left:${Math.min(100, tgt / max * 100)}%"></b></div><div class="cm-s">${label}</div>`;
   function cineMeter(m, i) {
     if (m.kind === 'pre') return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd[i])} u/s</div>` + (isFinite(m.target.exit) ? cbar(T.spd[i], m.target.exit, m.target.exit * 1.15, `fast runs leave at ${f0(m.target.exit)}`) : '');
+    if (m.kind === 'grid') {
+      const ax = Math.abs(F.vx[i]), ay = Math.abs(F.vy[i]), th = Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI;
+      return `<div class="cm-l">Speed at the cap</div><div class="cm-v">${f0(T.spd[i])} u/s</div>` + cbar(th, m.target.grid, 45, `off-grid: ${th.toFixed(0)}° now, ${m.target.grid.toFixed(0)}° keeps ${f0(R.maxvel / Math.cos(m.target.grid * Math.PI / 180))} u/s`);
+    }
     if (m.target && m.target.yaw) {
       let s = 0, n = 0; for (let k = Math.max(1, i - 4); k <= i; k++) { s += Math.abs(T.dyaw[k]); n++; }
       const yr = s / n / R.opt.dt;
-      return `<div class="cm-l">Yaw speed</div><div class="cm-v">${f0(yr)}°/s</div>` + cbar(yr, m.target.yaw, Math.max(m.target.yaw * 2, yr * 1.1), `target ≈${f0(m.target.yaw)}°/s`);
+      return `<div class="cm-l">Turn rate (cl_yawspeed)</div><div class="cm-v">${yawspd(yr)}</div>` + cbar(yr, m.target.yaw, Math.max(m.target.yaw * 2, yr * 1.1), `target ≈ cl_yawspeed ${yawspd(m.target.yaw)}`);
     }
     return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd3[i])} u/s</div>`;
   }
@@ -1594,7 +1638,7 @@ function initReplay() {
         if (!cine.card && cine.t >= cine.slowA - 8) { cine.card = true; showCard(); }
         if (cine.t >= cine.end) cineGo(cine.k + 1);
       }
-      if (cine) { S.cursor = Math.round(cine.t); frame(); }
+      if (cine) { S.cursor = Math.floor(cine.t); RV.tf = cine.t; cine.ms = ms; frame(); }
     }
     if (cine) cine.raf = requestAnimationFrame(cineStep);
   }
