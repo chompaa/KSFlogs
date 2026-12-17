@@ -272,6 +272,60 @@ async function importKsf(req, env, file) {
   return json(req, env, { status: 'stored', verified: true }, 201);
 }
 
+// ---------------------------------------------------------------- maps: ksf.surf's map zips, and the compact 3D model we keep
+// A map zip is ~15 MB (a ~60 MB .bsp); keeping hundreds would fill the free 10 GB, so we only relay the zip (cached at the
+// edge for a week) and store the model the browser builds from it: geometry, UVs and small textures, about 1–3 MB.
+const MAPNAME = /^surf_[a-z0-9_\-.]{1,60}$/i, MAPS_INDEX = 'maps/index.json', MAP_MAX = 16e6, MAPS_PER_DAY = 40;
+async function mapZip(req, env, map) {
+  if (!MAPNAME.test(map)) return json(req, env, { error: 'Bad map name' }, 400);
+  const r = await fetch(`https://ksf.surf/files/${encodeURIComponent(map)}.zip`, { headers: { 'User-Agent': 'KSFlogs (https://etuckerman.github.io/KSFlogs/)' }, cf: { cacheTtl: 604800, cacheEverything: true } });
+  if (!r.ok) return json(req, env, { error: r.status === 404 ? 'ksf.surf has no download for this map' : `ksf.surf answered HTTP ${r.status}` }, r.status === 404 ? 404 : 502);
+  const ct = r.headers.get('Content-Type') || '';
+  if (/text\/html/i.test(ct)) return json(req, env, { error: 'ksf.surf sent a web page instead of the map file' }, 502);
+  const h = { 'Content-Type': 'application/zip', 'Cache-Control': 'public, max-age=86400' }; if (r.headers.get('Content-Length')) h['Content-Length'] = r.headers.get('Content-Length');
+  return new Response(r.body, { headers: cors(req, env, h) });
+}
+async function mapsIndex(env) { const o = await env.RECS.get(MAPS_INDEX); return o ? await o.json() : {}; }
+async function mapsList(req, env) {
+  const cache = caches.default, key = new Request('https://ksflogs-cache/maps-index');
+  let hit = await cache.match(key); if (hit) { hit = new Response(hit.body, hit); for (const [k, v] of Object.entries(cors(req, env))) hit.headers.set(k, v); return hit; }
+  const body = JSON.stringify({ maps: await mapsIndex(env) });
+  await cache.put(key, new Response(body, { headers: { 'Cache-Control': 'public, max-age=120' } }));
+  return new Response(body, { headers: cors(req, env, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' }) });
+}
+async function mapGet(req, env, map) {
+  if (!MAPNAME.test(map)) return json(req, env, { error: 'Bad map name' }, 400);
+  const o = await env.RECS.get('maps/' + map.toLowerCase() + '.ksfm');
+  if (!o) return json(req, env, { error: 'This map hasn’t been downloaded to KSFlogs yet' }, 404);
+  return new Response(o.body, { headers: cors(req, env, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=3600', ETag: o.httpEtag }) });
+}
+async function mapPut(req, env, map) {
+  if (!MAPNAME.test(map)) return json(req, env, { error: 'Bad map name' }, 400);
+  const admin = isAdmin(req, env);
+  const user = admin ? null : await readToken(env, (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')).catch(() => null);
+  if (!admin && !user) return json(req, env, { error: 'Sign in through Steam to add maps to KSFlogs' }, 401);
+  const key = 'maps/' + map.toLowerCase() + '.ksfm';
+  if (!admin && await env.RECS.head(key)) return json(req, env, { status: 'exists' });
+  const len = +req.headers.get('Content-Length') || 0; if (len > MAP_MAX) return json(req, env, { error: 'Too large' }, 413);
+  const u8 = new Uint8Array(await req.arrayBuffer());
+  if (u8.length > MAP_MAX || u8.length < 64) return json(req, env, { error: 'Bad size' }, 413);
+  if (u8[0] !== 0x1f || u8[1] !== 0x8b) return json(req, env, { error: 'Expected a gzipped KSFlogs map model' }, 422);
+  await ensureKv(env);
+  if (user) {
+    const r = await env.DB.prepare('INSERT INTO kv (k, v) VALUES (?, 1) ON CONFLICT(k) DO UPDATE SET v = v + 1 RETURNING v').bind('mp:' + user.sid + ':' + new Date().toISOString().slice(0, 10)).first();
+    if (r && r.v > MAPS_PER_DAY) return json(req, env, { error: `Daily limit reached (${MAPS_PER_DAY} maps per account per day)` }, 429);
+  }
+  const cap = +env.STORAGE_CAP_BYTES || 9.5e9, used = await kvGet(env, 'bytes');
+  if (used + u8.length > cap) return json(req, env, { error: 'Storage is full' }, 507);
+  const old = await env.RECS.head(key);
+  await env.RECS.put(key, u8, { httpMetadata: { contentType: 'application/octet-stream' }, customMetadata: { by: user ? user.sid : 'admin' } });
+  const idx = await mapsIndex(env); idx[map.toLowerCase()] = u8.length;
+  await env.RECS.put(MAPS_INDEX, JSON.stringify(idx), { httpMetadata: { contentType: 'application/json' } });
+  await caches.default.delete(new Request('https://ksflogs-cache/maps-index'));
+  await env.DB.prepare("UPDATE kv SET v = v + ? WHERE k = 'bytes'").bind(u8.length - (old ? old.size : 0)).run();
+  return json(req, env, { status: 'stored', bytes: u8.length }, 201);
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), p = url.pathname;
@@ -290,6 +344,10 @@ export default {
       if (p === '/api/me') return await me(req, env);
       if ((m0 = /^\/api\/ksf\/([^/]+)$/.exec(p)) && req.method === 'GET') return await ksfRelay(req, env, decodeURIComponent(m0[1]));
       if ((m0 = /^\/api\/import\/([^/]+)$/.exec(p)) && req.method === 'POST') return await importKsf(req, env, decodeURIComponent(m0[1]));
+      if (p === '/api/maps' && req.method === 'GET') return await mapsList(req, env);
+      if ((m0 = /^\/api\/mapzip\/([^/]+)$/.exec(p)) && req.method === 'GET') return await mapZip(req, env, decodeURIComponent(m0[1]));
+      if ((m0 = /^\/api\/map\/([^/]+)$/.exec(p)) && req.method === 'GET') return await mapGet(req, env, decodeURIComponent(m0[1]));
+      if ((m0 = /^\/api\/map\/([^/]+)$/.exec(p)) && req.method === 'POST') return await mapPut(req, env, decodeURIComponent(m0[1]));
       if (p === '/api/logs' && req.method === 'GET') return await list(req, env, url);
       let m;
       if ((m = /^\/api\/logs\/([^/]+)$/.exec(p)) && req.method === 'POST') return await upload(req, env, decodeURIComponent(m[1]));

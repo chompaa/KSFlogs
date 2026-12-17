@@ -103,8 +103,14 @@ async function loadLocalStore() {
   } catch (e) { console.warn('IndexedDB unavailable', e); }
   dataChanged();
 }
+// maps whose 3D model is stored on KSFlogs (name → bytes)
+let MAPS3D = {};
+let MAPVIEW = { geo: true, tex: true }; try { Object.assign(MAPVIEW, JSON.parse(localStorage.getItem('ksflogs.mapview') || '{}')); } catch (e) {}
+const GETTINGMAP = new Map();
+async function loadMaps3D() { if (!API) return; try { const r = await fetch(`${API}/api/maps`); if (r.ok) { MAPS3D = (await r.json()).maps || {}; if (Object.keys(MAPS3D).length && !(RV && RV.playing)) renderAll(); } } catch (e) { /* the viewer still works without */ } }
 async function loadHosted() {
   if (!API) return;
+  loadMaps3D();
   let after = 0;
   try {
     for (;;) {
@@ -420,7 +426,7 @@ const UP = { running: false, total: 0, done: 0, added: 0, dupes: 0, failed: 0, s
 async function handleFiles(files) {
   files = [...files];
   const bsp = files.filter(f => /\.(bsp|bz2)$/i.test(f.name) || (/\.zip$/i.test(f.name) && /surf_/i.test(f.name) && !/replay/i.test(f.name)));
-  for (const f of bsp) { try { S.mapGeo = await KSFBSP.loadMapFile(f); flash(`Loaded map geometry ${S.mapGeo.name} (${S.mapGeo.geo.tris.toLocaleString()} triangles)`); if (S.mode === 'replay') renderAll(); } catch (e) { flash(e.message, true); } }
+  for (const f of bsp) { try { S.mapGeo = (await KSFBSP.loadMapFile(f)).model; flash(`Loaded map ${S.mapGeo.name} (${Math.round(S.mapGeo.tris).toLocaleString()} triangles)`); if (S.mode === 'replay') renderAll(); } catch (e) { flash(e.message, true); } }
   const recs = await expandFiles(files.filter(f => !bsp.includes(f)));
   if (!recs.length) return;
   if (recs.length === 1) {
@@ -1183,10 +1189,25 @@ function coachAnalyse(A) {
   const mv = R.maxvel, capAxis = i => Math.max(Math.abs(F.vx[i]), Math.abs(F.vy[i])) >= mv - 1.5;
   const capHeld = (a, b) => { let n = 0, m = 0; for (let i = Math.max(1, a); i <= Math.min(a1, b); i++) { m++; if (capAxis(i)) n++; } return m > 0 && n / m > 0.8; };
   let absorbed = 0;
+  // the end of the ramp ride a moment belongs to (faces less than 6 ticks apart count as one ride)
+  const rideEnd = i => {
+    let r = R.ramps.find(r => i >= r.a - 3 && i <= r.b) || R.ramps.find(r => r.a >= i && r.a - i <= 30);
+    if (!r) return null;
+    let end = r.b; for (const q of R.ramps) if (q.a > r.a && q.a - end <= 6) end = Math.max(end, q.b);
+    return end;
+  };
+  const atCap = i => capAxis(i) || T.spd[i] >= mv * 0.995;
+  // reaching the cap again before leaving the same ramp (or by the end of a strafe) means the loss cost nothing at the exit
+  const recovered = m => {
+    const end = /ramp|slam/i.test(m.kind) ? rideEnd(m.focus) : m.kind === 'wall' ? null : m.i2;
+    if (end == null) return false;
+    for (let i = m.focus; i <= Math.min(a1, end + 5, m.focus + Math.round(4 / dt)); i++) if (atCap(i)) return true;
+    return false;
+  };
   const push = m => {
     m.focus = m.focus ?? m.i;
     // a loss that leaves you on the cap anyway (a slam that keeps your height, a seam, an unused strafe) isn't a loss
-    if (m.kind !== 'grid' && m.kind !== 'pre' && capHeld(m.focus - 10, m.focus + 25)) { absorbed++; return; }
+    if (m.kind !== 'grid' && m.kind !== 'pre' && (capHeld(m.focus - 10, m.focus + 25) || recovered(m))) { absorbed++; return; }
     m.zone = zoneOf(m.focus); m.t = T.t[m.focus] - T.t[a0]; m.worth = worth(m.dv, m.focus); out.push(m);
   };
 
@@ -1338,6 +1359,30 @@ function coachAnalyse(A) {
     });
   }
 
+  // ---- the line to follow for more off-grid speed: re-ride the same surface from the same spot with the same physics
+  // (gravity, surface clip, per-axis cap), easing the heading toward the diagonal at a turn a human can hold
+  function gridLine(f, end, sign, delta) {
+    const g = R.opt.gravity || 800, rate = delta / 0.15 * dt, h0 = Math.atan2(F.vy[f], F.vx[f]) * 180 / Math.PI, hT = h0 + sign * delta;
+    let x = F.x[f], y = F.y[f], z = F.z[f], vx = F.vx[f], vy = F.vy[f], vz = F.vz[f];
+    let n = T.kind[f] === K.RAMP ? [T.nx[f], T.ny[f], T.nz[f]] : null, pd = n ? n[0] * x + n[1] * y + n[2] * z : 0, off = 0;
+    const pts = [[x, y, z]], spd = [Math.hypot(vx, vy)];
+    end = Math.min(end, a1, f + 220);
+    for (let k = f + 1; k <= end; k++) {
+      // follow the real ride: a new face or leaving the ramp on the real run does the same here
+      if (T.kind[k] === K.RAMP) { const nn = [T.nx[k], T.ny[k], T.nz[k]]; if (!n || nn[0] * n[0] + nn[1] * n[1] + nn[2] * n[2] < 0.9995) { n = nn; pd = n[0] * x + n[1] * y + n[2] * z; } off = 0; }
+      else if (n && ++off > 6) n = null;
+      if (T.kind[k] === K.TELEPORT || T.kind[k] === K.GROUND || T.kind[k] === K.WALL) break;
+      const h = Math.atan2(vy, vx) * 180 / Math.PI, d = ((hT - h) % 360 + 540) % 360 - 180, turn = Math.max(-rate, Math.min(rate, d)) * Math.PI / 180;
+      const hv = Math.hypot(vx, vy), a = Math.atan2(vy, vx) + turn; vx = Math.cos(a) * hv; vy = Math.sin(a) * hv;
+      vz -= g * dt;
+      if (n) { const into = vx * n[0] + vy * n[1] + vz * n[2]; if (into < 0) { vx -= into * n[0]; vy -= into * n[1]; vz -= into * n[2]; } }
+      vx = Math.max(-mv, Math.min(mv, vx)); vy = Math.max(-mv, Math.min(mv, vy)); vz = Math.max(-mv, Math.min(mv, vz));
+      x += vx * dt; y += vy * dt; z += vz * dt;
+      if (n) { const s = n[0] * x + n[1] * y + n[2] * z - pd; if (s < 0) { x -= s * n[0]; y -= s * n[1]; z -= s * n[2]; } }
+      pts.push([x, y, z]); spd.push(Math.hypot(vx, vy));
+    }
+    return { f, pts, spd };
+  }
   // ---- maxvel: the cap is per axis, so riding further off the grid (toward a diagonal) carries more speed at the cap
   { let s0 = -1;
     for (let i = a0 + 1; i <= a1 + 1; i++) {
@@ -1351,10 +1396,11 @@ function coachAnalyse(A) {
         const delta = Math.min(6, 45 - th), now = mv / Math.cos(th * Math.PI / 180), better = mv / Math.cos((th + delta) * Math.PI / 180), dv = better - now;
         const mid = (s0 + i) >> 1, h = Math.atan2(F.vy[mid], F.vx[mid]) * 180 / Math.PI, diag = Math.atan2(Math.sign(F.vy[mid]) || 1, Math.sign(F.vx[mid]) || 1) * 180 / Math.PI;
         const dir = wrapD(diag - h) > 0 ? 'left' : 'right', axis = Math.abs(F.vx[mid]) >= Math.abs(F.vy[mid]) ? 'X' : 'Y', other = axis === 'X' ? 'Y' : 'X';
-        if (dv >= 25) push({ kind: 'grid', i: s0, i2: Math.min(i - 1, s0 + 60), focus: s0 + 10, dv, target: { grid: th + delta, diag },
+        const turnSign = dir === 'left' ? 1 : -1, line = gridLine(s0 + 10, Math.min(i - 1, s0 + 60) + 40, turnSign, delta);
+        if (dv >= 25) push({ kind: 'grid', i: s0, i2: Math.min(i - 1, s0 + 60), focus: s0 + 10, dv, target: { grid: th + delta, diag, line },
           title: `Off-grid maxvel: ${f0(now)} → ${f0(better)} u/s`,
           body: `You held the ${mv} cap on the ${axis} axis for ${(len * dt).toFixed(1)} s, riding close to the grid (${f0(now)} u/s). The cap is per axis, so the more diagonal you ride, the more speed you keep: a little more off-grid here is worth ≈${f0(dv)} u/s.`,
-          tips: [`Ease ${dir} toward the diagonal as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s, if the line allows`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'At the cap, slamming a ramp to stay high is fine: the speed it takes is speed the cap would remove anyway'] });
+          tips: ['Follow the pink line: it is this same ride with the heading eased toward the diagonal, and the pink dot is where you would be', `Ease ${dir} toward the diagonal as you reach the cap: +${dir} at cl_yawspeed ${yawspd(delta / 0.15)} for about 0.15 s, if the line allows`, `While you’re capped on ${axis}, strafe toward the diagonal: the strafe adds speed on ${other}, which isn’t capped`, 'At the cap, slamming a ramp to stay high is fine: the speed it takes is speed the cap would remove anyway'] });
       }
       s0 = -1;
     }
@@ -1402,7 +1448,7 @@ V.replay = () => {
   .coachtab td{padding:4px 8px}.coachtab tr{cursor:pointer}.coachtab tr:hover td{background:#141a24}.ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0}</style>
   <div class="ctl"><button class="btn on" id="rv-play" style="min-width:74px">▶ Play</button><select class="btn" id="rv-speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select><button class="btn cinebtn" id="rv-coach" title="A slow-motion walk through the parts of this run you could improve">🎬 Coach this run</button>
    <span style="color:#999;margin-left:6px">Camera</span>${['pov', 'chase', 'orbit', 'top'].map(c => `<button class="btn ${c === 'chase' ? 'on' : ''}" data-cam="${c}">${{ pov: 'First person', chase: 'Chase', orbit: 'Orbit', top: 'Top down' }[c]}</button>`).join('')}
-   <span style="flex:1"></span><label class="btn" for="fileMap">${S.mapGeo ? 'Map: ' + esc(S.mapGeo.name) : 'Load map geometry (.bsp / .zip)'}</label><input type="file" id="fileMap" accept=".bsp,.zip" hidden></div>
+   <span style="flex:1"></span><span id="rv-mapctl">${mapCtl()}</span><label class="btn" for="fileMap" title="Load the map from a .bsp or a ksf.surf map .zip on your computer">${S.mapGeo ? 'Map: ' + esc(S.mapGeo.name) : 'Map file…'}</label><input type="file" id="fileMap" accept=".bsp,.zip" hidden></div>
   <div class="ctl" id="botbar"><span style="color:#999">Bots in this replay:</span><span class="bot" style="border-color:#ffb100"><i style="background:#ffb100"></i>${esc(S.A.meta.player)} ${tfmt(S.A.sum.ticks * .015)}</span>${ghostList().map((g, k) => `<span class="bot" style="border-color:${GHOST_COL[k % GHOST_COL.length]}"><i style="background:${GHOST_COL[k % GHOST_COL.length]}"></i>${esc(g.meta.player)} ${tfmt(g.sum.ticks * .015)} <b data-rmghost="${k}" title="Remove from replay" role="button" aria-label="Remove ${esc(g.meta.player)}">✕</b></span>`).join('')}<span class="btn dd" id="addGhost">+ Add a run</span><input type="file" id="fileGhost" accept=".rec" multiple hidden></div>
   <div class="rv" id="rv"><div class="hud" style="left:50%;bottom:14px;transform:translateX(-50%);text-align:center" id="hud-c"></div><div class="hud" style="left:12px;top:10px" id="hud-l"></div><div class="hud" style="right:12px;top:10px;text-align:right" id="hud-r"></div><div class="hud" style="right:12px;bottom:12px;text-align:right" id="hud-g"></div><div id="rv-labels" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"></div>
    <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div>
@@ -1465,15 +1511,9 @@ function initReplay() {
     const lab = document.createElement('div'); lab.textContent = g.meta.player; lab.style.cssText = `position:absolute;transform:translate(-50%,-100%);font:bold 11px Verdana;color:${c};text-shadow:0 1px 2px #000;white-space:nowrap`; $('#rv-labels').appendChild(lab);
     return { g, mesh, lab, c };
   });
-  // map geometry (BSP) or reconstructed ramp surfaces
-  if (S.mapGeo) {
-    const G = S.mapGeo.geo, n = G.tris * 3, pos = new Float32Array(n * 3), nr = new Float32Array(n * 3), cl = new Float32Array(n * 3);
-    const KC2 = [[.42, .42, .44], [.22, .55, .62], [.3, .3, .33], [.2, .2, .22]];
-    for (let v = 0; v < n; v++) { pos[v * 3] = G.pos[v * 3]; pos[v * 3 + 1] = G.pos[v * 3 + 2]; pos[v * 3 + 2] = -G.pos[v * 3 + 1]; nr[v * 3] = G.nrm[v * 3]; nr[v * 3 + 1] = G.nrm[v * 3 + 2]; nr[v * 3 + 2] = -G.nrm[v * 3 + 1]; const c = KC2[G.kind[v]]; cl[v * 3] = c[0]; cl[v * 3 + 1] = c[1]; cl[v * 3 + 2] = c[2]; }
-    const mg = new THREE.BufferGeometry(); mg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); mg.setAttribute('normal', new THREE.BufferAttribute(nr, 3)); mg.setAttribute('color', new THREE.BufferAttribute(cl, 3));
-    scene.add(new THREE.Mesh(mg, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
-    $('#rv-msg').textContent = `${S.mapGeo.name}: ${G.tris.toLocaleString()} triangles (teal = surfable ramps)`;
-  } else {
+  // map: the stored 3D model (textures where the map ships them), or ramp surfaces rebuilt from the replay until it loads
+  const fallback = [];
+  {
     const rp = [], rc = [];
     for (const r of R.ramps) {
       const n = new THREE.Vector3(r.nx, r.nz, -r.ny);
@@ -1485,10 +1525,52 @@ function initReplay() {
       }
     }
     const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rg.setAttribute('color', new THREE.Float32BufferAttribute(rc, 3)); rg.computeVertexNormals();
-    scene.add(new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .45, side: THREE.DoubleSide })));
-    $('#rv-msg').innerHTML = 'Ramp surfaces reconstructed from the replay (where the player touched them). For the full map, drop its <b>.bsp</b> (or the map .zip from ksf.surf) here.';
-    const grid = new THREE.GridHelper(40000, 80, 0x1a2a40, 0x101826); let minZ = Infinity; for (let i = 0; i < N; i++) minZ = Math.min(minZ, F.z[i]); grid.position.y = minZ - 200; scene.add(grid);
+    fallback.push(new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .45, side: THREE.DoubleSide })));
+    const grid = new THREE.GridHelper(40000, 80, 0x1a2a40, 0x101826); let minZ = Infinity; for (let i = 0; i < N; i++) minZ = Math.min(minZ, F.z[i]); grid.position.y = minZ - 200; fallback.push(grid);
+    fallback.forEach(o => scene.add(o));
   }
+  let mapMesh = null, texMats = null, flatMat = null;
+  const mapMsg = () => {
+    const el = $('#rv-msg'); if (!el) return;
+    if (mapMesh) el.textContent = `${S.mapGeo.name}: ${Math.round(S.mapGeo.tris).toLocaleString()} triangles${MAPVIEW.tex ? ` · ${S.mapGeo.tex.length ? S.mapGeo.tex.length + ' textures from the map, other surfaces in their average colour' : 'surfaces in their average texture colour (this map ships no textures of its own)'}` : ' · teal = surfable ramps'}`;
+    else el.innerHTML = A.map && MAPS3D[A.map.name.toLowerCase()] ? 'Loading the map…' : `Ramp surfaces rebuilt from the replay (where the player touched them).${A.map ? ' <b>⬇ Download map</b> above adds the real map for everyone.' : ''}`;
+  };
+  function applyMapView() {
+    for (const o of fallback) o.visible = !mapMesh || !MAPVIEW.geo;
+    if (mapMesh) { mapMesh.visible = MAPVIEW.geo; mapMesh.material = MAPVIEW.tex ? texMats : flatMat; }
+    mapMsg();
+  }
+  function buildMap(M) {
+    const nV = M.pos.length / 3, pos = new Float32Array(nV * 3), nr = new Float32Array(nV * 3), cl = new Float32Array(nV * 3);
+    const KC2 = [[.42, .42, .44], [.22, .55, .62], [.3, .3, .33], [.2, .2, .22]];
+    for (let v = 0; v < nV; v++) {
+      pos[v * 3] = M.pos[v * 3]; pos[v * 3 + 1] = M.pos[v * 3 + 2]; pos[v * 3 + 2] = -M.pos[v * 3 + 1];
+      const nx = M.nrm[v * 3] / 127, ny = M.nrm[v * 3 + 1] / 127, nz = M.nrm[v * 3 + 2] / 127; nr[v * 3] = nx; nr[v * 3 + 1] = nz; nr[v * 3 + 2] = -ny;
+      const c = KC2[nz >= 0.7 ? 0 : nz > 0.05 ? 1 : Math.abs(nz) <= 0.05 ? 2 : 3]; cl[v * 3] = c[0]; cl[v * 3 + 1] = c[1]; cl[v * 3 + 2] = c[2];
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nr, 3)); g.setAttribute('color', new THREE.BufferAttribute(cl, 3)); g.setAttribute('uv', new THREE.BufferAttribute(M.uv, 2));
+    g.setIndex(new THREE.BufferAttribute(M.idx, 1));
+    M.groups.forEach((gr, k) => g.addGroup(gr.start, gr.n, k));
+    flatMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    const texs = M.tex.map(() => null);
+    texMats = M.groups.map(gr => new THREE.MeshLambertMaterial({ color: new THREE.Color(gr.c[0] / 255, gr.c[1] / 255, gr.c[2] / 255), side: THREE.DoubleSide, transparent: gr.a === 2, opacity: gr.a === 2 ? .6 : 1, depthWrite: gr.a !== 2, alphaTest: gr.a === 1 ? .5 : 0 }));
+    M.tex.forEach((t, k) => createImageBitmap(t.blob).then(bmp => {
+      const tx = new THREE.Texture(bmp); tx.flipY = false; tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.anisotropy = 4;
+      if ('colorSpace' in tx && THREE.SRGBColorSpace) tx.colorSpace = THREE.SRGBColorSpace; tx.needsUpdate = true; texs[k] = tx;
+      M.groups.forEach((gr, j) => { if (gr.t === k) { texMats[j].map = tx; texMats[j].color.setRGB(1, 1, 1); texMats[j].needsUpdate = true; } });
+      if (RV && !RV.playing && !RV.cine) frame();
+    }).catch(() => {}));
+    mapMesh = new THREE.Mesh(g, texMats); scene.add(mapMesh);
+    applyMapView();
+  }
+  const mapName = A.map ? A.map.name.toLowerCase() : null;
+  if (S.mapGeo && (!mapName || S.mapGeo.name.toLowerCase() === mapName)) buildMap(S.mapGeo);
+  else if (mapName && MAPS3D[mapName]) fetch(`${API}/api/map/${encodeURIComponent(mapName)}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status))).then(b => KSFBSP.unpack(b)).then(M => {
+    if (S.A !== A || !document.body.contains(host)) return;
+    S.mapGeo = M; buildMap(M); const c = $('#rv-mapctl'); if (c) c.innerHTML = mapCtl(); bindMapTog(); if (RV && !RV.playing && !RV.cine) frame();
+  }).catch(e => { const el = $('#rv-msg'); if (el) el.textContent = 'Couldn’t load the map: ' + e.message; });
+  mapMsg();
   // player hull + ghost
   const hull = new THREE.Mesh(new THREE.BoxGeometry(32, 72, 32), new THREE.MeshBasicMaterial({ color: 0xffb100, wireframe: true })); scene.add(hull);
   const vArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 120, 0x00e0b0); scene.add(vArrow);
@@ -1525,6 +1607,7 @@ function initReplay() {
       cineCamera(o, i);
       const m = RV.cine.list[RV.cine.k], live = m && RV.cine.phase !== 'outro' && i >= m.i - 10 && i <= m.i2 + 20, d = live ? sugDir(m, i) : null;
       sug.visible = !!d; if (d) { sug.position.copy(hull.position); sug.setDirection(V3(d[0], d[1], d[2]).normalize()); }
+      showLine(live && m.target && m.target.line ? m : null, i, fr);
       $('#cine-meter').innerHTML = live && RV.cine.phase === 'play' ? cineMeter(m, i) : '';
     }
     else if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
@@ -1551,9 +1634,32 @@ function initReplay() {
   $('#rv-speed').onchange = e => RV.speed = +e.target.value;
   $('#rv-slider').oninput = e => { S.cursor = +e.target.value; frame(); };
   document.querySelectorAll('[data-cam]').forEach(bn => bn.onclick = () => { RV.cam = bn.dataset.cam; document.querySelectorAll('[data-cam]').forEach(x => x.classList.toggle('on', x === bn)); frame(); });
-  $('#fileMap').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { S.mapGeo = await KSFBSP.loadMapFile(f); renderAll(); } catch (err) { $('#rv-msg').textContent = err.message; } };
+  $('#fileMap').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { S.mapGeo = (await KSFBSP.loadMapFile(f)).model; renderAll(); } catch (err) { $('#rv-msg').textContent = err.message; } };
+  function bindMapTog() { document.querySelectorAll('[data-rvtog]').forEach(bn => bn.onclick = () => { const k = bn.dataset.rvtog; MAPVIEW[k] = !MAPVIEW[k]; try { localStorage.setItem('ksflogs.mapview', JSON.stringify(MAPVIEW)); } catch (e) {} bn.classList.toggle('on', MAPVIEW[k]); applyMapView(); frame(); }); }
+  bindMapTog();
   // ---------- coach cinematic: slow motion through each moment with the advice on screen
   const sug = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 170, 0xff3df0, 34, 18); sug.visible = false; scene.add(sug);
+  // the optimal line (off-grid maxvel moments): a ribbon on the surface, and a marker riding it in time with you
+  const lineMesh = new Map(), lineDot = new THREE.Mesh(new THREE.SphereGeometry(11, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3df0 })); lineDot.visible = false; scene.add(lineDot);
+  function ribbon(L) {
+    const p = L.pts, pos = [];
+    for (let k = 1; k < p.length; k++) {
+      const a = p[k - 1], b = p[k], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, sx = -dy / l * 9, sy = dx / l * 9;
+      const q = [[a[0] + sx, a[1] + sy, a[2] + 3], [a[0] - sx, a[1] - sy, a[2] + 3], [b[0] + sx, b[1] + sy, b[2] + 3], [b[0] - sx, b[1] - sy, b[2] + 3]].map(v => V3(v[0], v[1], v[2]));
+      for (const v of [q[0], q[1], q[2], q[1], q[3], q[2]]) pos.push(v.x, v.y, v.z);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xff3df0, transparent: true, opacity: .55, side: THREE.DoubleSide, depthWrite: false }));
+    scene.add(mesh); return mesh;
+  }
+  function showLine(m, i, fr) {
+    for (const [k, mesh] of lineMesh) mesh.visible = m && k === m;
+    lineDot.visible = false; if (!m) return;
+    const L = m.target.line; if (!lineMesh.has(m)) lineMesh.set(m, ribbon(L));
+    const k = i - L.f; if (k < 0 || k >= L.pts.length) return;
+    const a = L.pts[k], b = L.pts[Math.min(L.pts.length - 1, k + 1)], v = V3(a[0] + (b[0] - a[0]) * fr, a[1] + (b[1] - a[1]) * fr, a[2] + (b[2] - a[2]) * fr + 36);
+    lineDot.position.copy(v); lineDot.visible = true;
+  }
   const COACH = coachAnalyse(A);
   let cine = null, camPos = null;
   function cineCamera(o, i) {
@@ -1589,7 +1695,8 @@ function initReplay() {
     if (m.kind === 'pre') return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd[i])} u/s</div>` + (isFinite(m.target.exit) ? cbar(T.spd[i], m.target.exit, m.target.exit * 1.15, `fast runs leave at ${f0(m.target.exit)}`) : '');
     if (m.kind === 'grid') {
       const ax = Math.abs(F.vx[i]), ay = Math.abs(F.vy[i]), th = Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI;
-      return `<div class="cm-l">Speed at the cap</div><div class="cm-v">${f0(T.spd[i])} u/s</div>` + cbar(th, m.target.grid, 45, `off-grid: ${th.toFixed(0)}° now, ${m.target.grid.toFixed(0)}° keeps ${f0(R.maxvel / Math.cos(m.target.grid * Math.PI / 180))} u/s`);
+      const L = m.target.line, k = L ? i - L.f : -1, ls = k >= 0 && k < L.spd.length ? L.spd[k] : NaN;
+      return `<div class="cm-l">Speed at the cap</div><div class="cm-v">${f0(T.spd[i])} u/s${isFinite(ls) ? ` <span style="font-size:14px;color:#ff9df5">· pink line ${f0(ls)}</span>` : ''}</div>` + cbar(th, m.target.grid, 45, `off-grid: ${th.toFixed(0)}° now, ${m.target.grid.toFixed(0)}° keeps ${f0(R.maxvel / Math.cos(m.target.grid * Math.PI / 180))} u/s`);
     }
     if (m.target && m.target.yaw) {
       let s = 0, n = 0; for (let k = Math.max(1, i - 4); k <= i; k++) { s += Math.abs(T.dyaw[k]); n++; }
@@ -1783,6 +1890,36 @@ async function requestLog(file) {
   } catch (err) { flash('Couldn’t get that replay: ' + err.message, true); }
   finally { GETTING.delete(file); }
 }
+// ---------- maps: download from ksf.surf once, keep the compact 3D model on KSFlogs for everyone
+const map3d = name => !!name && !!MAPS3D[name.toLowerCase()];
+function mapCtl() {
+  const A = S.A, name = A && A.map ? A.map.name : null, have = S.mapGeo && (!name || S.mapGeo.name.toLowerCase() === name.toLowerCase());
+  if (have || map3d(name)) return `<button class="btn ${MAPVIEW.geo ? 'on' : ''}" data-rvtog="geo" title="Show or hide the map">Geometry</button><button class="btn ${MAPVIEW.tex ? 'on' : ''}" data-rvtog="tex" title="Textures from the map (stock surfaces in their average colour), or flat colours with teal ramps">Textures</button>`;
+  return name ? mapGetBtn(name, 'btn') : '';
+}
+function mapGetBtn(name, cls) { const st = GETTINGMAP.get(name.toLowerCase()); return `<span class="${cls || 'getrec'}" data-getmap="${esc(name)}" title="Downloads ${esc(name)} from ksf.surf and keeps its 3D model on KSFlogs, so every replay of this map shows it">${st ? esc(st) + '…' : '⬇ Download map'}</span>`; }
+function mapBadge(map) { return map3d(map.name) ? ' · <span style="color:#2bdd66" title="Replays of this map show the real map">3D map ✓</span>' : ' · ' + mapGetBtn(map.name); }
+async function downloadMap(name) {
+  const key = name.toLowerCase(); if (GETTINGMAP.has(key)) return;
+  if (!ME && !adminToken()) { flash('Sign in through Steam (top right) to add maps to KSFlogs', true); return; }
+  const step = t => { GETTINGMAP.set(key, t); document.querySelectorAll(`[data-getmap="${CSS.escape(name)}"]`).forEach(el => el.textContent = t + '…'); };
+  try {
+    step('Downloading');
+    const res = await fetch(`${API}/api/mapzip/${encodeURIComponent(name)}`);
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+    const zip = new Uint8Array(await res.arrayBuffer());
+    const { gz, model } = await KSFBSP.fromZipOrBsp(zip, name + '.zip', t => step(t[0].toUpperCase() + t.slice(1)));
+    model.name = name;
+    step('Saving');
+    const up = await fetch(`${API}/api/map/${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Authorization: 'Bearer ' + (adminToken() || ME.tok) }, body: gz });
+    const j = await up.json().catch(() => ({}));
+    if (!up.ok) throw new Error(j.error || 'HTTP ' + up.status);
+    MAPS3D[key] = gz.byteLength; S.mapGeo = model;
+    flash(`${name} is on KSFlogs now: ${Math.round(model.tris).toLocaleString()} triangles, ${model.tex.length} textures, ${(gz.byteLength / 1e6).toFixed(1)} MB`);
+  } catch (err) { flash('Couldn’t add the map: ' + err.message, true); }
+  finally { GETTINGMAP.delete(key); renderAll(); }
+}
+document.addEventListener('click', e => { const g = e.target.closest('[data-getmap]'); if (g) { e.preventDefault(); e.stopPropagation(); downloadMap(g.dataset.getmap); } }, true);
 document.addEventListener('click', e => { const g = e.target.closest('[data-getrec]'); if (g) { e.preventDefault(); e.stopPropagation(); requestLog(g.dataset.getrec); } }, true);
 function playerRank(r) {
   const arr = mapBests(r.map);
@@ -1793,7 +1930,7 @@ const rankCell = r => { if (logFlag(r)) return '<span style="color:#666">—</sp
 function bestPerPlayer(runs) { const m = new Map(); for (const r of runs) { const c = m.get(r.pid); if (!c || r.time < c.time) m.set(r.pid, r); } return [...m.values()].sort((x, y) => x.time - y.time); }
 function zoneNames(map, n) { return Array.from({ length: n }, (_, k) => map && !map.linear ? 'Stage ' + (k + 1) : (k === 0 ? 'Start' : 'CP' + k) + ' → ' + (k === n - 1 ? 'End' : 'CP' + (k + 1))); }
 function mapHeader(map, title) {
-  return `<div class="chead">${mapThumb(map, 56, 256)}<div><div class="big">${title || esc(map.name)}</div><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a></div></div></div>`;
+  return `<div class="chead">${mapThumb(map, 56, 256)}<div><div class="big">${title || esc(map.name)}</div><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a>${mapBadge(map)}</div></div></div>`;
 }
 const MB_SORT = [['time', 'Time'], ['skill', 'Skill'], ['sync', 'Sync'], ['acc', 'Strafe Angle %'], ['airEff', 'Gain'], ['impMed', 'Boarding Angle']];
 function flaggedRows(map) {
