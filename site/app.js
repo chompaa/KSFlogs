@@ -1798,26 +1798,20 @@ function* coachSteps(A) {
       tips: ['Take a slightly wider line here; a few units of room is enough', 'Watch this section in first person to see where the edge comes from'] });
   }
 
-  // ---- slopes and floors: part of the map (slopes, autobhop zones), so never a "hit". Only how well they were used:
-  //  · the touch: velocity into the surface is lost, so arriving along the slope's fall line keeps it
-  //  · the time on it: every tick on the ground is friction, so leave (hop) on the first tick
+  // ---- slopes and floors: part of the map (slopes, autobhop zones), so never a "hit" or a mistake in itself.
+  // Touching one always costs the part of your velocity pointing into it (on a flat floor: all your vertical speed);
+  // that's the map, not you. What's yours is the rest: speed lost along the surface, i.e. friction from staying on it.
   for (const L of R.landings || []) {
-    if (L.i <= a0 || L.i > a1) continue;
-    const g = R.opt.gravity || 800;
-    const touch = Math.max(0, L.v0 - L.vLand), stay = Math.max(0, L.vLand - L.vOut);
-    const slope = L.slopeDeg >= 3, what = slope ? `the ${L.slopeDeg.toFixed(0)}° slope` : 'the floor', hop = bhopAt(L.i);
-    // a few u/s at the touch is unavoidable; long contact is the avoidable part
-    const touchX = Math.max(0, touch - Math.max(20, L.v0 * 0.02)), stayX = L.ticks > 2 ? stay : 0;
-    const dv = touchX + stayX; if (dv < 40) continue;
-    const tips = [];
-    if (touchX >= 30) tips.push(slope
-      ? `You came down at ${Math.max(0, L.fallDeg).toFixed(0)}° onto a ${L.slopeDeg.toFixed(0)}° slope and lost ${f0(touch)} u/s on contact: the part of your speed pointing into the slope is what goes. Arrive closer to the slope's own angle (drop onto it earlier, or meet it further down where you're falling less steeply)`
-      : `You landed falling at ${Math.max(0, L.fallDeg).toFixed(0)}° and lost ${f0(touch)} u/s on contact: a flatter arrival keeps more of it`);
-    if (stayX >= 20) tips.push(`You stayed on ${what} for ${L.ticks} ticks (${(L.ticks * dt).toFixed(3)} s) and friction took ${f0(stay)} u/s: ${L.jumped ? 'hop on the first tick you touch it (hold jump through the landing; autobhop zones do the rest)' : 'hold jump as you land so you leave on the first tick'}`);
-    tips.push(`Energy (as KSF shows it) went from ${f0(L.eK0)} to ${f0(L.eK1)} through this ${slope ? 'slope' : 'landing'}`);
+    if (L.i <= a0 || L.i > a1 || L.ticks < 2) continue;   // one tick on it = a clean hop/touch
+    const slope = L.slopeDeg >= 3, what = slope ? `the ${L.slopeDeg.toFixed(0)}° slope` : 'the floor', hop = bhopAt(L.i) || L.jumped;
+    const unavoidable = Math.max(0, L.v0 - L.vPlane), dv = Math.max(0, L.vPlane - L.vOut);
+    if (dv < 30) continue;
+    const tips = [`You stayed on ${what} for ${L.ticks} ticks (${(L.ticks * dt).toFixed(3)} s) and friction took ${f0(dv)} u/s: ${L.jumped ? 'hop on the first tick you touch it — hold jump through the landing (autobhop zones do the rest)' : 'hold jump as you land so you leave on the first tick'}`];
+    if (unavoidable >= 20) tips.push(`The ${f0(unavoidable)} u/s that pointed into the ${slope ? 'slope' : 'floor'} on contact isn’t counted: no landing keeps that part`);
+    tips.push(`Energy (as KSF shows it) went from ${f0(L.eK0)} to ${f0(L.eK1)} through this ${slope ? 'slope' : hop ? 'hop' : 'landing'}`);
     push({ kind: 'slope', i: L.i - 30, i2: L.out + 6, focus: L.i, dv,
-      title: `${hop ? 'Bhop' : slope ? 'Slope' : 'Landing'}: kept ${f0(L.vOut)} of ${f0(L.v0)} u/s`,
-      body: `${slope ? `This ${L.slopeDeg.toFixed(0)}° slope` : hop ? 'This bhop' : 'This floor'} is part of the map, so touching it isn't a mistake. How you used it cost ${f0(dv)} u/s more than a clean ${hop ? 'hop' : 'landing'} would: ${f0(touch)} u/s on contact${L.ticks > 1 ? `, ${f0(stay)} u/s over ${L.ticks} ticks on it` : ''}.`,
+      title: `${hop && !slope ? 'Bhop' : slope ? 'Slope' : 'Landing'}: ${L.ticks} ticks on it, −${f0(dv)} u/s`,
+      body: `${slope ? `This ${L.slopeDeg.toFixed(0)}° slope` : hop ? 'This bhop' : 'This floor'} is part of the map, so touching it isn’t a mistake. Staying on it ${L.ticks} ticks instead of one cost ${f0(dv)} u/s to friction.`,
       tips });
   }
 

@@ -523,9 +523,9 @@
     for (let i = Math.max(1, startI + 1); i <= Math.min(N - 1, endI); i++) {
       const k = T.kind[i]; if (k !== KIND.FLOOR && k !== KIND.GROUND) continue;
       const pk = T.kind[i - 1]; if (pk === KIND.FLOOR || pk === KIND.GROUND || pk === KIND.TELEPORT) continue;
-      let j = i, nz = 0, ground = 0, clip = 0;
+      let j = i, nz = 0, nx = 0, ny = 0, ground = 0, clip = 0;
       while (j <= Math.min(N - 1, endI) && (T.kind[j] === KIND.FLOOR || T.kind[j] === KIND.GROUND)) {
-        if (T.nz[j] > 0.69 && (nz === 0 || T.nz[j] < nz)) nz = T.nz[j];
+        if (T.nz[j] > 0.69 && (nz === 0 || T.nz[j] < nz)) { nz = T.nz[j]; nx = T.nx[j]; ny = T.ny[j]; }
         if (T.kind[j] === KIND.FLOOR) clip += T.dEclip[j]; else ground++;
         j++;
       }
@@ -533,8 +533,12 @@
       if (T.kind[out] === KIND.TELEPORT) { i = j; continue; }
       let jumped = false; for (let q = i - 3; q <= out; q++) if (q >= 0 && F.buttons[q] & IN.JUMP) jumped = true;
       const vz0 = F.vz[i - 1], vh0 = Math.hypot(F.vx[i - 1], F.vy[i - 1]);
+      // the part of the incoming velocity pointing into the surface is always lost on contact (flat floor: all of vz);
+      // what's left along the surface is what a perfect touch keeps
+      const n0 = nz ? [nx, ny, nz] : [0, 0, 1], into = F.vx[i - 1] * n0[0] + F.vy[i - 1] * n0[1] + vz0 * n0[2];
+      const vPlane = Math.sqrt(Math.max(0, T.spd3[i - 1] ** 2 - Math.min(0, into) ** 2));
       landings.push({ i, i2: out - 1, out, ticks: out - i, ground, jumped, nz: nz || 1, slopeDeg: Math.acos(Math.min(1, nz || 1)) * 180 / Math.PI,
-        v0: T.spd3[i - 1], vLand: T.spd3[i], vOut: T.spd3[out], vh0, vz0, fallDeg: Math.atan2(-vz0, vh0) * 180 / Math.PI, clip, eK0: T.Ek[i - 1], eK1: T.Ek[out] });
+        v0: T.spd3[i - 1], vLand: T.spd3[i], vOut: T.spd3[out], vh0, vz0, fallDeg: Math.atan2(-vz0, vh0) * 180 / Math.PI, vPlane, clip, eK0: T.Ek[i - 1], eK1: T.Ek[out] });
       i = j;
     }
 
