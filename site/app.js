@@ -1802,16 +1802,19 @@ function* coachSteps(A) {
   // Touching one always costs the part of your velocity pointing into it (on a flat floor: all your vertical speed);
   // that's the map, not you. What's yours is the rest: speed lost along the surface, i.e. friction from staying on it.
   for (const L of R.landings || []) {
-    if (L.i <= a0 || L.i > a1 || L.ticks < 2) continue;   // one tick on it = a clean hop/touch
+    // only ticks standing on it (the game's on-ground state) have friction; sliding along a slope is used like a ramp,
+    // and climbing one turns speed into height, which isn't lost: so the loss is measured as energy on the ground ticks
+    if (L.i <= a0 || L.i > a1 || L.ground < 2) continue;   // one tick on the ground = a clean hop
+    if (R.stages.some(z => L.i <= z.a && z.a - L.i < 400)) continue;   // standing in a stage start before the prestrafe
     const slope = L.slopeDeg >= 3, what = slope ? `the ${L.slopeDeg.toFixed(0)}° slope` : 'the floor', hop = bhopAt(L.i) || L.jumped;
-    const unavoidable = Math.max(0, L.v0 - L.vPlane), dv = Math.max(0, L.vPlane - L.vOut);
+    const unavoidable = Math.max(0, L.v0 - L.vPlane), dv = Math.max(0, -L.groundE) / Math.max(100, L.vOut);
     if (dv < 30) continue;
-    const tips = [`You stayed on ${what} for ${L.ticks} ticks (${(L.ticks * dt).toFixed(3)} s) and friction took ${f0(dv)} u/s: ${L.jumped ? 'hop on the first tick you touch it — hold jump through the landing (autobhop zones do the rest)' : 'hold jump as you land so you leave on the first tick'}`];
+    const tips = [`You stood on ${what} for ${L.ground} ticks (${(L.ground * dt).toFixed(3)} s) and ground friction took ${f0(dv)} u/s: ${L.jumped ? 'hop on the first tick you touch it — hold jump through the landing (autobhop zones do the rest)' : 'hold jump as you land so you leave on the first tick'}`];
     if (unavoidable >= 20) tips.push(`The ${f0(unavoidable)} u/s that pointed into the ${slope ? 'slope' : 'floor'} on contact isn’t counted: no landing keeps that part`);
     tips.push(`Energy (as KSF shows it) went from ${f0(L.eK0)} to ${f0(L.eK1)} through this ${slope ? 'slope' : hop ? 'hop' : 'landing'}`);
     push({ kind: 'slope', i: L.i - 30, i2: L.out + 6, focus: L.i, dv,
-      title: `${hop && !slope ? 'Bhop' : slope ? 'Slope' : 'Landing'}: ${L.ticks} ticks on it, −${f0(dv)} u/s`,
-      body: `${slope ? `This ${L.slopeDeg.toFixed(0)}° slope` : hop ? 'This bhop' : 'This floor'} is part of the map, so touching it isn’t a mistake. Staying on it ${L.ticks} ticks instead of one cost ${f0(dv)} u/s to friction.`,
+      title: `${hop && !slope ? 'Bhop' : slope ? 'Slope' : 'Landing'}: ${L.ground} ticks on the ground, −${f0(dv)} u/s`,
+      body: `${slope ? `This ${L.slopeDeg.toFixed(0)}° slope` : hop ? 'This bhop' : 'This floor'} is part of the map, so using it isn’t a mistake. Standing on it ${L.ground} ticks instead of one cost ${f0(dv)} u/s to friction.`,
       tips });
   }
 
