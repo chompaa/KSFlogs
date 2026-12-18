@@ -2580,7 +2580,7 @@ function initReplay() {
       const pov = (ex, ey, ez, yw, pt) => { const y = yw * Math.PI / 180, p = pt * Math.PI / 180, e = V3(ex, ey, ez + 64); cam.fov = 80; cam.aspect = asp; cam.up.set(0, 1, 0); cam.position.copy(e); cam.lookAt(e.clone().add(new THREE.Vector3(Math.cos(p) * Math.cos(y), -Math.sin(p), -Math.cos(p) * Math.sin(y)))); cam.updateProjectionMatrix(); };
       const hv = hull.visible; hull.visible = false; lineDot.visible = false;
       renderer.setScissorTest(true);
-      renderer.setViewport(0, 0, w2, vh); renderer.setScissor(0, 0, w2, vh); pov(lerpA(F.x, i, fr), lerpA(F.y, i, fr), lerpA(F.z, i, fr), F.yaw[i], F.pitch[i]); renderer.render(scene, cam);
+      renderer.setViewport(0, 0, w2, vh); renderer.setScissor(0, 0, w2, vh); pov(lerpA(F.x, i, fr), lerpA(F.y, i, fr), lerpA(F.z, i, fr), yaw * 180 / Math.PI, pit * 180 / Math.PI); renderer.render(scene, cam);   // view blended between ticks too
       // the skipper's view, blended between ticks like yours (slow motion would otherwise step at the tick rate)
       const k2 = Math.min(L.pts.length - 1, k + 1), t = Math.max(0, Math.min(1, fr)), P = L.pts[k], Q = L.pts[k2], mix = (a, b) => a + (b - a) * t;
       const yawB = L.yaw[k] + (((L.yaw[k2] - L.yaw[k] + 540) % 360) - 180) * t;
