@@ -2644,7 +2644,7 @@ function initReplay() {
         const [px, py, pz] = sm.p, [ex, ey, ez] = sm.e, [nx, ny, nz] = sm.n;
         // across = n × e (in the surface), the strip is 6 u wide and 400 u long, lifted 1.5 u off the face
         let ax = ny * ez - nz * ey, ay = nz * ex - nx * ez, az = nx * ey - ny * ex; const al = Math.hypot(ax, ay, az) || 1; ax /= al; ay /= al; az /= al;
-        const L = 200, W = 5, lift = 3, pt = (s, w) => V3(px + ex * s + ax * w + nx * lift, py + ey * s + ay * w + ny * lift, pz + ez * s + az * w + nz * lift);
+        const L = 220, W = 9, lift = 3, pt = (s, w) => V3(px + ex * s + ax * w + nx * lift, py + ey * s + ay * w + ny * lift, pz + ez * s + az * w + nz * lift);
         const v = [pt(-L, -W), pt(L, -W), pt(L, W), pt(-L, -W), pt(L, W), pt(-L, W)], pos = [];
         for (const q of v) pos.push(q.x, q.y, q.z);
         const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
