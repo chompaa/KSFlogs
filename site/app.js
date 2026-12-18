@@ -1441,12 +1441,14 @@ function seamFromGeo(M, ix, p, n0, n1) {
     // to the measured one (neighbouring faces differ by only a few degrees, so nearest-plane would pick the wrong one)
     const cand = [], planes = [];
     ix.near(p, 700, t => { let tn = [Nn[t * 3], Nn[t * 3 + 1], Nn[t * 3 + 2]]; const c = dot(tn, n); if (Math.abs(c) < 0.995) return; if (c < 0) tn = tn.map(q => -q);
-      const a = I[t * 3] * 3, d = tn[0] * P[a] + tn[1] * P[a + 1] + tn[2] * P[a + 2]; cand.push({ t, tn, d });
-      if (Math.abs(d - dot(tn, p)) > 48) return;
-      let pl = planes.find(x => dot(x.tn, tn) > 0.99995 && Math.abs(x.d - d) < 1); if (!pl) planes.push(pl = { tn, d, c: dot(tn, n) }); });
+      // a face is many triangles whose stored planes differ by rounding (far from the origin a tiny normal difference
+      // moves d by units), so they're grouped by their distance from the crossing point, not by d
+      const a = I[t * 3] * 3, d = tn[0] * P[a] + tn[1] * P[a + 1] + tn[2] * P[a + 2], off = d - dot(tn, p); cand.push({ t, tn, d, off });
+      if (Math.abs(off) > 48) return;
+      let pl = planes.find(x => dot(x.tn, tn) > 0.99993 && Math.abs(x.off - off) < 1.5); if (!pl) planes.push(pl = { tn, d, off, c: dot(tn, n) }); });
     if (!planes.length) return null;
     planes.sort((x, y) => y.c - x.c); const best = planes[0];
-    return { n: best.tn, d: best.d, tris: cand.filter(x => dot(x.tn, best.tn) > 0.99995 && Math.abs(x.d - best.d) < 1).map(x => x.t) };
+    return { n: best.tn, d: best.d, tris: cand.filter(x => dot(x.tn, best.tn) > 0.99993 && Math.abs(x.off - best.off) < 1.5).map(x => x.t) };
   };
   const f0 = pick(n0), f1 = pick(n1); if (!f0 || !f1) return null;
   n0 = f0.n; n1 = f1.n; if (dot(n0, n1) > 0.99999) return null;   // the same plane: no slit
