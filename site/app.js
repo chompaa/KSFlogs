@@ -1344,7 +1344,7 @@ function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.ra
 // Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
 // counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
 // and, on staged maps, the prestrafe out of each stage start. Each moment carries a rough speed value and concrete advice.
-const COACH_KIND = { incline: ['Maxvel incline', '#b48cff'], cmp: ['Top runs', '#e5cc80'], rampTech: ['Ramp technique', '#3db0ff'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], slope: ['Slope use', '#2bdd66'], ladder: ['Ladder', '#c8a25a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
+const COACH_KIND = { incline: ['Maxvel incline', '#b48cff'], cmp: ['Top runs', '#e5cc80'], skip: ['Skip', '#ff9b3d'], rampTech: ['Ramp technique', '#3db0ff'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], slope: ['Slope use', '#2bdd66'], ladder: ['Ladder', '#c8a25a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
 // turn rates are given as cl_yawspeed (degrees per second while holding +left/+right), rounded to 5
 const yawspd = degPerSec => Math.max(5, Math.round(degPerSec / 5) * 5);
 // ---------- map geometry queries (Source coordinates): a uniform grid over the model's triangles
@@ -2189,14 +2189,14 @@ async function coachCompareRun(A) {
       for (let i = sk.a; i <= sk.b; i++) grow(F.x[i], F.y[i], F.z[i]);
       for (let q = sk.ql; q <= sk.qr; q++) grow(FB.x[q], FB.y[q], FB.z[q]);
       const view = { c: [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2], r: Math.max(400, Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2), ang: Math.atan2(F.vy[sk.a], F.vx[sk.a]) + Math.PI * 0.8 };
-      const f = Math.max(za.a, sk.a - 40), qf = Math.max(zb.a, sk.ql - (sk.a - f)), pts = [], face = [], spd = [];
-      for (let q = qf; q <= Math.min(zb.b, sk.qr + 60); q++) { pts.push([FB.x[q], FB.y[q], FB.z[q]]); face.push(TB.kind[q] === K.RAMP ? [TB.nx[q], TB.ny[q], TB.nz[q]] : null); spd.push(TB.spd[q]); }
+      const f = Math.max(za.a, sk.a - 40), qf = Math.max(zb.a, sk.ql - (sk.a - f)), pts = [], face = [], spd = [], yaw = [], pitch = [];
+      for (let q = qf; q <= Math.min(zb.b, sk.qr + 60); q++) { pts.push([FB.x[q], FB.y[q], FB.z[q]]); face.push(TB.kind[q] === K.RAMP ? [TB.nx[q], TB.ny[q], TB.nz[q]] : null); spd.push(TB.spd[q]); yaw.push(FB.yaw[q]); pitch.push(FB.pitch[q]); }
       const tAt = i => (T.t[i] - T.t[R.startI]).toFixed(2);
-      A._cmp.push({ kind: 'cmp', i: f, i2: sk.b + 20, focus: sk.a, dv: 0, sec: sk.saves, worth: sk.saves, who: name, zone: za.name, t: T.t[sk.a] - T.t[R.startI],
-        target: { line: { f, pts, face, spd, cross: null, nN: null, gold: true }, who: name, skip: { view, mine: [sk.a, sk.b], theirs: [sk.ql - qf, sk.qr - qf] } },
+      A._cmp.push({ kind: 'skip', i: f, i2: sk.b + 20, focus: sk.a, dv: 0, sec: sk.saves, worth: sk.saves, who: name, zone: za.name, t: T.t[sk.a] - T.t[R.startI],
+        target: { line: { f, pts, face, spd, yaw, pitch, cross: null, nN: null, gold: true }, who: name, skip: { view, mine: [sk.a, sk.b], theirs: [sk.ql - qf, sk.qr - qf] } },
         title: `${za.name}: ${name} skips this part (${sk.saves.toFixed(2)} s faster)`,
         body: `From ${tAt(sk.a)} s to ${tAt(sk.b)} s you ride a part of the map ${name} never goes near: they leave your route here and rejoin it ${sk.their.toFixed(2)} s later, where it takes you ${sk.my.toFixed(2)} s. That’s a different route (a skip), not a worse line on the same ramps.`,
-        tips: [`The camera pulls back here to show both routes: yours, and ${name}’s in gold`, `${name} leaves your route at ${f0(TB.spd[sk.ql])} u/s, ${f0(FB.z[sk.ql] - F.z[sk.a - 1])} units ${FB.z[sk.ql] >= F.z[sk.a - 1] ? 'higher' : 'lower'} than you were when you went the other way`, `Learn the skip from ${name}’s replay: open it from the map page and watch from ${((sk.ql - RB.startI) * dt).toFixed(2)} s`] });
+        tips: [`Side by side: your view on the left, ${name}’s on the right, at the same moment`, `${name} leaves your route at ${f0(TB.spd[sk.ql])} u/s, ${f0(FB.z[sk.ql] - F.z[sk.a - 1])} units ${FB.z[sk.ql] >= F.z[sk.a - 1] ? 'higher' : 'lower'} than you were when you went the other way`, `Learn the skip from ${name}’s replay: open it from the map page and watch from ${((sk.ql - RB.startI) * dt).toFixed(2)} s`] });
     }
     const W = Math.min(za.b - za.a, Math.round(1.2 / dt)); let i0 = za.a, gw = -Infinity;
     for (let i = za.a; i + W <= za.b; i += 2) { const g = gap(i + W) - gap(i); if (g > gw) { gw = g; i0 = i; } }
@@ -2261,7 +2261,7 @@ function coachPanel(C) {
   if (!C) return panel('Coach', '', '<div style="color:#aaa">Analysing the run…</div>');
   if (!C.moments.length) return panel('Coach', '', `<div style="color:#aaa">${C.cmpPending ? 'Comparing with the top runs on this map… ' : ''}Nothing stood out in the physics: no big seam losses, idle air, yaw-speed or off-grid maxvel problems in this run.${C.absorbed ? ` ${C.absorbed} speed loss${C.absorbed === 1 ? ' was' : 'es were'} ignored because you stayed at the maxvel cap through ${C.absorbed === 1 ? 'it' : 'them'}.` : ''}</div>`);
   return panel('Coach', `${C.moments.length} thing${C.moments.length === 1 ? '' : 's'} to work on · ≈${f0(C.total)} u/s on the table${C.absorbed ? ` · ${C.absorbed} loss${C.absorbed === 1 ? '' : 'es'} ignored because you stayed at the maxvel cap` : ''} · click one to watch it`,
-    `<table class="coachtab"><tbody>${C.moments.map((m, k) => `<tr data-cine="${k}"><td class="num" style="color:#aaa">${tfmt(m.t)}</td><td style="color:#999">${esc(m.zone)}</td><td>${coachTag(m.kind)}</td><td>${esc(m.title)}</td><td class="r num" style="color:#2bdd66">${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</td><td class="r num" style="color:#888">${m.worth >= 0.005 ? '≈' + m.worth.toFixed(2) + ' s' : ''}</td></tr>`).join('')}</tbody></table>`);
+    `<table class="coachtab"><tbody>${C.moments.map((m, k) => `<tr data-cine="${k}"><td class="num" style="color:#aaa">${tfmt(m.t)}</td><td style="color:#999">${esc(m.zone)}</td><td>${coachTag(m.kind)}</td><td>${esc(m.title)}</td><td class="r num" style="color:#2bdd66">${m.kind === 'cmp' || m.kind === 'skip' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</td><td class="r num" style="color:#888">${m.worth >= 0.005 ? '≈' + m.worth.toFixed(2) + ' s' : ''}</td></tr>`).join('')}</tbody></table>`);
 }
 V.replay = () => {
   const R = S.A.R;
@@ -2274,6 +2274,9 @@ V.replay = () => {
   #cine-title{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%) scale(.96);text-align:center;opacity:0;transition:opacity .5s,transform .8s;z-index:4;pointer-events:none;text-shadow:0 2px 12px #000}
   #cine-title.on{opacity:1;transform:translate(-50%,-50%) scale(1)}#cine-title .ct-n{color:#bbb;font:11px Verdana;letter-spacing:2px;text-transform:uppercase;margin-bottom:8px}
   .ct-h{font:bold 28px Arial;color:#fff;margin-top:8px}.ctag{display:inline-block;border:1px solid;padding:1px 7px;border-radius:2px;font:bold 10px Verdana;letter-spacing:1px;text-transform:uppercase;background:#000a}
+  #rv-split{position:absolute;inset:0;pointer-events:none}#rv-split div{position:absolute;top:calc(9% + 8px);font:bold 13px Verdana;color:#fff;text-shadow:0 1px 2px #000;background:#0009;padding:3px 8px;border-radius:3px}
+  .rv.split::after{content:'';position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#e5cc80aa;pointer-events:none}
+  .rv.split #cine-card{top:auto;bottom:calc(9% + 8px);right:2%;width:min(420px,46%);max-height:34%}
   #cine-card{position:absolute;right:2%;top:12%;width:min(370px,44%);max-height:74%;overflow:auto;background:linear-gradient(160deg,#0b1626ee,#05080fee);border:1px solid #1f3b5b;border-left:3px solid #ffb100;padding:12px 14px;color:#ddd;font-size:12px;line-height:1.5;opacity:0;transform:translateX(16px);transition:opacity .45s,transform .45s;z-index:4;pointer-events:none;overscroll-behavior:contain}#cine-card.on{pointer-events:auto}
   #cine-card.on{opacity:1;transform:none}.cc-h{font:bold 16px Arial;color:#fff;margin:6px 0 4px}.cc-b{color:#c4cfdc}.cc-try{margin-top:8px;color:#ffb100;font:bold 10px Verdana;letter-spacing:1px;text-transform:uppercase}
   #cine-card ul{margin:4px 0 0;padding-left:18px}#cine-card li{margin:3px 0}.cc-v{display:flex;gap:10px;margin-top:8px;font:bold 12px Arial}.cc-v span:first-child{color:#2bdd66}.cc-v span+span{color:#9fb3c8}
@@ -2293,7 +2296,7 @@ V.replay = () => {
    <span style="flex:1"></span><span id="rv-mapctl">${mapCtl()}</span><label class="btn" for="fileMap" title="Load the map from a .bsp or a ksf.surf map .zip on your computer">${S.mapGeo ? 'Map: ' + esc(S.mapGeo.name) : 'Map file…'}</label><input type="file" id="fileMap" accept=".bsp,.zip" hidden></div>
   <div class="ctl" id="botbar"><span style="color:#999">Bots in this replay:</span><span class="bot" style="border-color:#ffb100"><i style="background:#ffb100"></i>${esc(S.A.meta.player)} ${tfmt(S.A.sum.ticks * .015)}</span>${ghostList().map((g, k) => `<span class="bot" style="border-color:${GHOST_COL[k % GHOST_COL.length]}"><i style="background:${GHOST_COL[k % GHOST_COL.length]}"></i>${esc(g.meta.player)} ${tfmt(g.sum.ticks * .015)} <b data-rmghost="${k}" title="Remove from replay" role="button" aria-label="Remove ${esc(g.meta.player)}">✕</b></span>`).join('')}<span class="btn dd" id="addGhost">+ Add a run</span><input type="file" id="fileGhost" accept=".rec" multiple hidden></div>
   <div class="rv" id="rv"><div class="hud" style="left:50%;bottom:14px;transform:translateX(-50%);text-align:center" id="hud-c"></div><div class="hud" style="left:12px;top:10px" id="hud-l"></div><div class="hud" style="right:12px;top:10px;text-align:right" id="hud-r"></div><div class="hud" style="right:12px;bottom:12px;text-align:right" id="hud-g"></div><div id="rv-labels" style="position:absolute;inset:0;pointer-events:none;overflow:hidden"></div>
-   <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div>
+   <div class="hud" id="rv-msg" style="left:12px;bottom:12px;color:#aaa;font-size:10.5px;max-width:46%"></div><div id="rv-split"></div>
    <div class="lbx t"></div><div class="lbx b"></div><div id="cine-title"></div><div id="cine-card"></div><div id="cine-meter"></div><div id="cine-out"></div><div id="cine-ctl"></div>
    <div id="rv-help" role="dialog" aria-label="Keyboard shortcuts"><div class="ct-h" style="font-size:16px;margin:0 0 8px">Keyboard</div><table>${[['Space', 'play / pause'], ['← →', 'one tick back / forward (Shift: one second)'], [', .', 'pause and step one tick'], ['Home End', 'start / finish of the run'], ['[ ]', 'slower / faster playback'], ['1 2 3 4', 'first person, chase, orbit, top down'], ['Drag · wheel', 'orbit around the player · zoom'], ['C', 'coach this run'], ['?', 'this list']].map(r => `<tr><td><kbd>${r[0]}</kbd></td><td>${r[1]}</td></tr>`).join('')}</table>
    <div class="ct-n" style="margin:10px 0 4px">In the coach walkthrough</div><table>${[['Space', 'pause / resume'], ['← →', 'previous / next moment'], ['Esc', 'leave the walkthrough']].map(r => `<tr><td><kbd>${r[0]}</kbd></td><td>${r[1]}</td></tr>`).join('')}</table></div></div>
@@ -2562,14 +2565,26 @@ function initReplay() {
       sug.visible = !!d; if (d) { sug.position.copy(hull.position); sug.setDirection(V3(d[0], d[1], d[2]).normalize()); }
       showLine(live && m.target && m.target.line ? m : null, i, fr);
       showSeams(live && m.target && m.target.seams ? m : null);
-      showSkip(live && m.target && m.target.skip ? m : null);
       setH(E.meter, live && RV.cine.phase === 'play' ? cineMeter(m, i) : '');
     }
     else if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
     else if (RV.cam === 'chase') { cam.fov = 75; const back = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)); cam.position.copy(unblock(eye, eye.clone().add(back.multiplyScalar(-260)).add(new THREE.Vector3(0, 90, 0)))); cam.lookAt(eye.clone().add(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)).multiplyScalar(300))); }
     else if (RV.cam === 'orbit') { cam.fov = 60; const ob = RV.orbit; cam.position.copy(unblock(eye, new THREE.Vector3(o.x + ob.dist * Math.cos(ob.pitch) * Math.cos(ob.yaw), o.y + ob.dist * Math.sin(ob.pitch), o.z + ob.dist * Math.cos(ob.pitch) * Math.sin(ob.yaw)))); cam.lookAt(o); }
     else { cam.fov = 60; cam.position.set(o.x, o.y + RV.orbit.dist * 4, o.z + 1); cam.lookAt(o); }
-    cam.updateProjectionMatrix(); renderer.render(scene, cam);
+    // a skip: side by side, your view (left) and the skipper's (right) at the same moment; a roofed map hides any
+    // outside shot, so this shows the two routes the way you'd see them
+    const skm = RV.cine && RV.cine.list[RV.cine.k], splitOn = !!(skm && skm.kind === 'skip' && RV.cine.phase !== 'outro' && i >= skm.i - 10 && i <= skm.i2 + 20);
+    host.classList.toggle('split', splitOn);
+    if (splitOn) {
+      const L = skm.target.line, k = Math.max(0, Math.min(L.pts.length - 1, i - L.f)), w2 = Math.floor(vw / 2), asp = w2 / vh;
+      const pov = (ex, ey, ez, yw, pt) => { const y = yw * Math.PI / 180, p = pt * Math.PI / 180, e = V3(ex, ey, ez + 64); cam.fov = 80; cam.aspect = asp; cam.up.set(0, 1, 0); cam.position.copy(e); cam.lookAt(e.clone().add(new THREE.Vector3(Math.cos(p) * Math.cos(y), -Math.sin(p), -Math.cos(p) * Math.sin(y)))); cam.updateProjectionMatrix(); };
+      const hv = hull.visible; hull.visible = false; lineDot.visible = false;
+      renderer.setScissorTest(true);
+      renderer.setViewport(0, 0, w2, vh); renderer.setScissor(0, 0, w2, vh); pov(lerpA(F.x, i, fr), lerpA(F.y, i, fr), lerpA(F.z, i, fr), F.yaw[i], F.pitch[i]); renderer.render(scene, cam);
+      const P = L.pts[k]; renderer.setViewport(w2, 0, vw - w2, vh); renderer.setScissor(w2, 0, vw - w2, vh); pov(P[0], P[1], P[2], L.yaw[k], L.pitch[k]); renderer.render(scene, cam);
+      renderer.setScissorTest(false); renderer.setViewport(0, 0, vw, vh); cam.aspect = vw / vh; hull.visible = hv;
+      setH($('#rv-split'), `<div style="left:12px">${esc(A.meta.player)} · ${f0(T.spd[i])} u/s</div><div style="left:calc(50% + 12px);color:#e5cc80">${esc(skm.who)} · ${f0(L.spd[k])} u/s</div>`);
+    } else { setH($('#rv-split'), ''); cam.updateProjectionMatrix(); renderer.render(scene, cam); }
     for (const G of GH) { const sp = _lab.copy(G.mesh.position).setY(G.mesh.position.y + 50).project(cam), w = vw, hgt = vh; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
     setH(E.g, GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s · <span style="color:#3db0ff">E ${f0(T.Ek[i])}</span></span></div>` + gRows.join('') + `<div style="color:#888;font-size:10px">ahead / behind ${esc(A.meta.player)} at the last ${A.map && !A.map.linear ? 'stage' : 'checkpoint'}</div>` : '');
     // HUD
@@ -2640,24 +2655,6 @@ function initReplay() {
       scene.add(grp); seamMesh.set(m, grp);
     }
   }
-  // a skip: both routes drawn through walls (yours pink, theirs gold) with markers where they leave and rejoin yours
-  const skipMesh = new Map();
-  function showSkip(m) {
-    for (const [k, g] of skipMesh) g.visible = m && k === m;
-    if (!m) { cam.up.set(0, 1, 0); return; }
-    if (skipMesh.has(m)) return;
-    const grp = new THREE.Group(), S0 = m.target.skip, L = m.target.line;
-    const tube = (pts, color) => {
-      const v = []; for (let k = 0; k < pts.length; k += 2) v.push(V3(pts[k][0], pts[k][1], pts[k][2] + 36));
-      if (v.length < 2) return;
-      const mesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(v), Math.min(600, v.length * 2), 14, 6, false), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.9 }));
-      mesh.renderOrder = 10; grp.add(mesh);
-    };
-    const mine = []; for (let i = Math.max(1, S0.mine[0] - 30); i <= Math.min(N - 1, S0.mine[1] + 30); i++) mine.push([F.x[i], F.y[i], F.z[i]]);
-    tube(mine, 0xff3df0); tube(L.pts.slice(Math.max(0, S0.theirs[0] - 30), S0.theirs[1] + 30), 0xe5cc80);
-    for (const k of [S0.theirs[0], S0.theirs[1]]) { const p = L.pts[Math.min(L.pts.length - 1, k)]; if (!p) continue; const b = new THREE.Mesh(new THREE.SphereGeometry(40, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.85 })); b.position.copy(V3(p[0], p[1], p[2] + 36)); b.renderOrder = 11; grp.add(b); }
-    scene.add(grp); skipMesh.set(m, grp);
-  }
   function showLine(m, i, fr) {
     for (const [k, mesh] of lineMesh) mesh.visible = m && k === m;
     lineDot.visible = false; if (!m) return;
@@ -2693,18 +2690,6 @@ function initReplay() {
     const m = cine.list[cine.k] || cine.list[cine.list.length - 1], slow = cine.slowMix;
     const v = Math.hypot(F.vx[i], F.vy[i]) > 30 ? Math.atan2(F.vy[i], F.vx[i]) : F.yaw[i] * Math.PI / 180;
     let a, dist, h;
-    if (m.kind === 'cmp' && m.target && m.target.skip) {
-      // a skip: a wide, high shot over both routes (the player's camera can't see the gold line from where they are)
-      // straight down from well above both routes (they're drawn through walls); the look point is shifted so the
-      // routes sit left of the info card
-      const V = m.target.skip.view, ang = V.ang + 0.15 * Math.sin(cine.clock * 0.12), h = V.r * 2.7 + 300;
-      const cpos = V3(V.c[0] - Math.cos(ang) * V.r * 0.25, V.c[1] - Math.sin(ang) * V.r * 0.25, V.c[2] + h);
-      if (!camPos || cine.cut) { camPos = cpos.clone(); cine.cut = false; } else camPos.lerp(cpos, 1 - Math.exp(-(cine.ms || 16) / 400));
-      cam.fov = 62; cam.position.copy(camPos);
-      const right = ang - Math.PI / 2;   // screen-right when looking down along ang
-      cam.up.set(Math.cos(ang), 0, -Math.sin(ang)); cam.lookAt(V3(V.c[0] + Math.cos(right) * V.r * 0.45, V.c[1] + Math.sin(right) * V.r * 0.45, V.c[2]));
-      return;
-    }
     if (m.kind === 'ramp' || m.kind === 'rampHold' || m.kind === 'rampTech' || m.kind === 'slam') {
       // look at the player against the ramp, from the open side of the surface
       const r = (m.target && m.target.ramp) || R.ramps.find(r => m.focus >= r.a - 10 && m.focus <= r.b + 10);
@@ -2712,7 +2697,6 @@ function initReplay() {
     } else if (m.kind === 'pre') { a = v + Math.PI * 0.78 + cine.clock * 0.12; dist = 360 - 60 * slow; h = 170; }
     else if (m.kind === 'grid') { a = v + Math.PI + 0.3 * Math.sin(cine.clock * 0.2); dist = 260; h = 520 - 80 * slow; }   // high and behind: shows the heading against the grid
     else { a = v + Math.PI * 0.82 + 0.5 * Math.sin(cine.clock * 0.2); dist = 390 - 120 * slow; h = 130 + 40 * slow; }
-    cam.up.set(0, 1, 0);   // (a skip shot turns it)
     const fr = cine.t - i, px = lerpA(F.x, i, fr), py = lerpA(F.y, i, fr), pz = lerpA(F.z, i, fr);
     const target = unblock(V3(px, py, pz + 48), V3(px + Math.cos(a) * dist, py + Math.sin(a) * dist, pz + h));
     if (!camPos || cine.cut) { camPos = target.clone(); cine.cut = false; } else camPos.lerp(target, 1 - Math.exp(-(cine.ms || 16) / 220));
@@ -2732,7 +2716,7 @@ function initReplay() {
   }
   const cbar = (v, tgt, max, label) => `<div class="cm-bar"><i style="width:${Math.max(0, Math.min(100, v / max * 100))}%"></i><b style="left:${Math.min(100, tgt / max * 100)}%"></b></div><div class="cm-s">${label}</div>`;
   function cineMeter(m, i) {
-    if (m.kind === 'cmp') { const L = m.target.line, k = i - L.f, ls = k >= 0 && k < L.spd.length ? L.spd[k] : NaN; return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd[i])} u/s${isFinite(ls) ? ` <span style="font-size:14px;color:#e5cc80">· ${esc(m.who)} ${f0(ls)}</span>` : ''}</div><div class="cm-s" style="color:#e5cc80">gold line and dot: ${esc(m.who)} at the same moment</div>`; }
+    if (m.kind === 'cmp' || m.kind === 'skip') { const L = m.target.line, k = i - L.f, ls = k >= 0 && k < L.spd.length ? L.spd[k] : NaN; return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd[i])} u/s${isFinite(ls) ? ` <span style="font-size:14px;color:#e5cc80">· ${esc(m.who)} ${f0(ls)}</span>` : ''}</div><div class="cm-s" style="color:#e5cc80">gold line and dot: ${esc(m.who)} at the same moment</div>`; }
     if (m.kind === 'pre') return `<div class="cm-l">Speed</div><div class="cm-v">${f0(T.spd[i])} u/s</div>` + (isFinite(m.target.exit) ? cbar(T.spd[i], m.target.exit, m.target.exit * 1.15, `fast runs leave at ${f0(m.target.exit)}`) : '');
     if (m.kind === 'grid') {
       const ax = Math.abs(F.vx[i]), ay = Math.abs(F.vy[i]), th = Math.atan2(Math.min(ax, ay), Math.max(ax, ay)) * 180 / Math.PI;
@@ -2767,10 +2751,10 @@ function initReplay() {
   }
   function cineOutro() {
     cine.phase = 'outro'; cine.k = cine.list.length;
-    const phys = cine.list.filter(m => m.kind !== 'cmp'), wt = cine.list.reduce((p, m) => p + (m.worth || 0), 0);
+    const phys = cine.list.filter(m => m.kind !== 'cmp' && m.kind !== 'skip'), wt = cine.list.reduce((p, m) => p + (m.worth || 0), 0);
     $('#cine-card').classList.remove('on'); $('#cine-title').classList.remove('on'); setH(E.meter, '');
     $('#cine-out').innerHTML = `<div class="ct-h">That’s the run</div><div class="co-s">${cine.list.length} thing${cine.list.length === 1 ? '' : 's'} to work on${phys.length ? ` · ≈${f0(phys.reduce((p, m) => p + m.dv, 0))} u/s you could carry` : ''}${wt >= 0.01 ? ` · worth up to ≈${wt.toFixed(2)} s` : ''}</div>
-      <ol>${cine.list.map((m, k) => `<li data-cgo="${k}">${coachTag(m.kind)} ${esc(m.title)} <span>${m.kind === 'cmp' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</span></li>`).join('')}</ol><div class="co-b"><button class="btn on" data-cgo="0">Watch again</button><button class="btn" data-cact="exit">Close</button></div>`;
+      <ol>${cine.list.map((m, k) => `<li data-cgo="${k}">${coachTag(m.kind)} ${esc(m.title)} <span>${m.kind === 'cmp' || m.kind === 'skip' ? '−' + m.sec.toFixed(2) + ' s' : '+' + f0(m.dv) + ' u/s'}</span></li>`).join('')}</ol><div class="co-b"><button class="btn on" data-cgo="0">Watch again</button><button class="btn" data-cact="exit">Close</button></div>`;
     $('#cine-out').classList.add('on'); cineCtl();
   }
   function cineStep(now) {
@@ -2807,7 +2791,7 @@ function initReplay() {
     if (!cine) return;
     cancelAnimationFrame(cine.raf); cine = null; RV.cine = null; camPos = null;
     host.classList.remove('cine'); ['#cine-title', '#cine-card', '#cine-out'].forEach(s => $(s).classList.remove('on')); setH(E.meter, ''); $('#cine-ctl').innerHTML = '';
-    $('#rv-coach').textContent = '🎬 Coach this run'; sug.visible = false; showLine(null); showSeams(null); showSkip(null); frame();
+    $('#rv-coach').textContent = '🎬 Coach this run'; sug.visible = false; showLine(null); showSeams(null); host.classList.remove('split'); frame();
   }
   host.addEventListener('click', e => {
     if (!cine) return;
