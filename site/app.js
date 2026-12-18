@@ -1825,10 +1825,11 @@ function* coachSteps(A) {
   for (const L of R.ladders || []) {
     if (L.a <= a0 || L.a > a1 || !L.up || L.climbTicks < 5) continue;
     const tips = []; let dv = 0;
-    const CLIMB = 390, side = L.sideShare >= 0.6, looking = L.pitch <= -35;
-    if (L.climbRate < CLIMB * 0.93 || !side || !looking) {
+    const CLIMB = 390, side = L.sideShare >= 0.6, looking = L.pitch <= -35, off = Math.abs(L.yawOff), faced = !isFinite(off) || (off >= 45 && off <= 75);
+    if (L.climbRate < CLIMB * 0.95 || !side || !looking) {
       dv += Math.max(0, CLIMB - L.climbRate);
-      tips.push(`Climb: you went up at ${f0(L.climbRate)} u/s${!side ? ' holding only W' : ''}${!looking ? `, looking ${f0(-L.pitch)}° up` : ''}. Hold W and a strafe key together (W+A or W+D) and look well up (45–65°): that climbs at about ${CLIMB} u/s`);
+      const away = L.key === 'A' ? 'right' : 'left';
+      tips.push(`Climb: you went up at ${f0(L.climbRate)} u/s${!side ? ' holding only W' : ''}${!looking ? `, looking only ${f0(-L.pitch)}° up` : ''}${side && !faced ? `, facing ${f0(off)}° off the ladder` : ''}. Fast climbs hold W and a strafe key together, look 45–65° up, and face about 55–65° off the ladder, turned away from the strafe key (holding ${L.key}: look ${away} of it): that climbs at about ${CLIMB} u/s`);
     }
     const exitGood = L.leaveVh >= 245;
     if (!exitGood) {

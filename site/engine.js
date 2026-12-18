@@ -496,9 +496,15 @@
           const up = []; let pit = [], side = 0, fwd = 0, n = 0, top = i;
           for (let k = Math.max(1, i); k <= j; k++) if (Math.abs(F.vz[k]) > 150 && vh(k) < 80 && Math.abs(F.vz[k] - F.vz[k - 1]) < 3) { up.push(Math.abs(F.vz[k])); pit.push(F.pitch[k]); n++; if (F.buttons[k] & IN.FORWARD) fwd++; if (F.buttons[k] & (IN.MOVELEFT | IN.MOVERIGHT)) side++; top = k; }
           up.sort((x, y) => x - y); pit.sort((x, y) => x - y);
+          // where you faced: the ladder's normal comes from the grab (a wall tick); fast climbs face ~55–65° off the ladder,
+          // turned away from the strafe key (A held: look right of it; D held: look left of it)
+          let into = NaN; for (let k = Math.max(1, i - 2); k <= Math.min(j, i + 3); k++) if (T.kind0[k] === KIND.WALL && Math.abs(T.nz[k]) < 0.1) { into = Math.atan2(-T.ny[k], -T.nx[k]) * 180 / Math.PI; break; }
+          const offs = []; let aK = 0, dK = 0;
+          for (let k = i; k <= j; k++) if (F.vz[k] > 150 && vh(k) < 80) { if (isFinite(into)) offs.push(wrap180(F.yaw[k] - into)); if (F.buttons[k] & IN.MOVELEFT) aK++; if (F.buttons[k] & IN.MOVERIGHT) dK++; }
+          offs.sort((x, y) => x - y);
           const out = Math.min(N - 1, j + 1);
           let jumped = false; for (let k = Math.max(i, j - 3); k <= Math.min(N - 1, out + 1); k++) if (F.buttons[k] & IN.JUMP) jumped = true;
-          ladders.push({ a: i, b: j, out, up: F.vz[top] >= 0, climbTicks: n, climbRate: up[up.length >> 1], climbAvg: (F.z[top] - F.z[i]) / Math.max(dt, (top - i) * dt), pitch: pit[pit.length >> 1], fwdShare: fwd / n, sideShare: side / n,
+          ladders.push({ a: i, b: j, out, up: F.vz[top] >= 0, yawOff: offs.length ? offs[offs.length >> 1] : NaN, key: aK >= dK ? 'A' : 'D', climbTicks: n, climbRate: up[up.length >> 1], climbAvg: (F.z[top] - F.z[i]) / Math.max(dt, (top - i) * dt), pitch: pit[pit.length >> 1], fwdShare: fwd / n, sideShare: side / n,
             topI: top, exitTicks: j - top, leaveVh: vh(out), leaveVz: F.vz[out], jumped, dz: F.z[out] - F.z[i] });
         }
         i = j;
