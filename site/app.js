@@ -2581,7 +2581,10 @@ function initReplay() {
       const hv = hull.visible; hull.visible = false; lineDot.visible = false;
       renderer.setScissorTest(true);
       renderer.setViewport(0, 0, w2, vh); renderer.setScissor(0, 0, w2, vh); pov(lerpA(F.x, i, fr), lerpA(F.y, i, fr), lerpA(F.z, i, fr), F.yaw[i], F.pitch[i]); renderer.render(scene, cam);
-      const P = L.pts[k]; renderer.setViewport(w2, 0, vw - w2, vh); renderer.setScissor(w2, 0, vw - w2, vh); pov(P[0], P[1], P[2], L.yaw[k], L.pitch[k]); renderer.render(scene, cam);
+      // the skipper's view, blended between ticks like yours (slow motion would otherwise step at the tick rate)
+      const k2 = Math.min(L.pts.length - 1, k + 1), t = Math.max(0, Math.min(1, fr)), P = L.pts[k], Q = L.pts[k2], mix = (a, b) => a + (b - a) * t;
+      const yawB = L.yaw[k] + (((L.yaw[k2] - L.yaw[k] + 540) % 360) - 180) * t;
+      renderer.setViewport(w2, 0, vw - w2, vh); renderer.setScissor(w2, 0, vw - w2, vh); pov(mix(P[0], Q[0]), mix(P[1], Q[1]), mix(P[2], Q[2]), yawB, mix(L.pitch[k], L.pitch[k2])); renderer.render(scene, cam);
       renderer.setScissorTest(false); renderer.setViewport(0, 0, vw, vh); cam.aspect = vw / vh; hull.visible = hv;
       setH($('#rv-split'), `<div style="left:25%">${esc(A.meta.player)} · ${f0(T.spd[i])} u/s</div><div style="left:75%;color:#e5cc80">${esc(skm.who)} · ${f0(L.spd[k])} u/s</div>`);
     } else { setH($('#rv-split'), ''); cam.updateProjectionMatrix(); renderer.render(scene, cam); }
