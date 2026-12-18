@@ -1798,7 +1798,7 @@ function* coachSteps(A) {
         }
         prev = i;
       }
-      target.seams = out;
+      target.seams = out; target.seamsExact = !!geo;
     }
     for (const x of headOn.slice(0, 1)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
     const fx = seams[0];
@@ -2717,6 +2717,7 @@ function initReplay() {
     if (!seamMesh.has(m)) {
       const grp = new THREE.Group();
       for (const sm of m.target.seams) {
+        if (m.target.seamsExact && !sm.a) continue;   // with the map loaded, only slits found in it (no guesses)
         // the slit from the map (exact, clipped to the ramp) or, without the map, ±150 u around the crossing
         let A, B; const [ex, ey, ez] = sm.e;
         if (sm.a) { A = sm.a; B = sm.b; } else { const [px, py, pz] = sm.p; A = [px - ex * 150, py - ey * 150, pz - ez * 150]; B = [px + ex * 150, py + ey * 150, pz + ez * 150]; }
@@ -2724,7 +2725,7 @@ function initReplay() {
         const dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2], len = Math.hypot(dx, dy, dz) || 1, ux = dx / len, uy = dy / len, uz = dz / len;
         let ax = ny * uz - nz * uy, ay = nz * ux - nx * uz, az = nx * uy - ny * ux; const al = Math.hypot(ax, ay, az) || 1; ax /= al; ay /= al; az /= al;
         // tap seams: bold 10 u black/white dashes; the others: a thin, quieter dashed line
-        const W = sm.tap ? 5 : 2, lift = sm.a ? 0.8 : 3, dash = sm.tap ? 14 : 10, pos = [[], []];
+        const W = sm.tap ? 5 : 3, lift = sm.a ? 0.8 : 3, dash = sm.tap ? 14 : 10, pos = [[], []];
         const pt = (s, w) => V3(A[0] + ux * s + ax * w + nx * lift, A[1] + uy * s + ay * w + ny * lift, A[2] + uz * s + az * w + nz * lift);
         for (let s0 = 0, k = 0; s0 < len; s0 += dash, k++) {
           const s1 = Math.min(len, s0 + dash), q = [pt(s0, -W), pt(s1, -W), pt(s1, W), pt(s0, -W), pt(s1, W), pt(s0, W)];
