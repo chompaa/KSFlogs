@@ -1556,8 +1556,9 @@ function* coachSteps(A) {
     let nRun = 0;
     // the best of each way of riding it (any key): a turnbind held through it, rampstrafing each face change with the
     // key held, or outward yaw taps with no strafe key during the tap
-    const methods = {};
-    const noteMethod = (name, o) => { const cur = methods[name]; if (!cur || o.u > cur.u + 0.5 || (o.u > cur.u - 0.5 && o.e > cur.e + 0.5)) methods[name] = o; };
+    const methodsAny = {}, methodsLevel = {};
+    const noteIn = (pool, name, o) => { const cur = pool[name]; if (!cur || o.u > cur.u + 0.5 || (o.u > cur.u - 0.5 && o.e > cur.e + 0.5)) pool[name] = o; };
+    const noteMethod = (name, o) => { noteIn(methodsAny, name, o); if (o.rise <= 8) noteIn(methodsLevel, name, o); };
     function* searchKey(key) {
       // on a curve you don't want to climb the ramp at all: prefer inputs that stay level (≤ 8 u of climbing), then speed
       let best = null, level = null;
@@ -1566,11 +1567,9 @@ function* coachSteps(A) {
         // ranked by energy at the exit, not speed: leaving a little higher and slower can be worth more on the next ramp
         // ...and only the energy you can still turn into speed under sv_maxvelocity counts; extra height above that only breaks ties
         const o = Object.assign({ v: res.v, e: res.e, u: Math.min(res.e, CEIL), rise: res.rise, key }, c), better = (x, y) => !y || x.u > y.u + 0.5 || (x.u > y.u - 0.5 && x.e > y.e + 0.5);
-        if (!isCurve || res.rise <= 8) {
-          if (c.taps === 'none' && Math.abs(c.rate) >= 1) noteMethod('turnbind', o);
-          else if (c.taps === 'strafe' && c.tk === key && !c.rate) noteMethod('strafe', o);
-          else if (c.taps === 'strafe' && c.tk === 0 && !c.rate) noteMethod('tapNoKey', o);
-        }
+        if (c.taps === 'none' && Math.abs(c.rate) >= 1) noteMethod('turnbind', o);
+        else if (c.taps === 'strafe' && c.tk === key && !c.rate) noteMethod('strafe', o);
+        else if (c.taps === 'strafe' && c.tk === 0 && !c.rate) noteMethod('tapNoKey', o);
         if (better(o, best)) best = o;
         if (res.rise <= 8 && better(o, level)) level = o;
       };
@@ -1612,6 +1611,8 @@ function* coachSteps(A) {
     if (bTurn && (!best || bTurn.u >= best.u - 2)) { alt = best ? { v: best.v, e: best.e, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
     else if (bTurn) alt = { v: bTurn.v, e: bTurn.e, rate: bTurn.rate, key: turnKey };
     if (!best) return null;
+    // on a curve each method's level version (≤ 8 u of climbing) is the one to use, when it has one
+    const methods = {}; for (const n of ['turnbind', 'strafe', 'tapNoKey']) { const o = isCurve && methodsLevel[n] ? methodsLevel[n] : methodsAny[n]; if (o) methods[n] = o; }
     return { best, mine, methods, key: useKey, into: key, alt, keyName: useKey > 0 ? 'D' : 'A', intoName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
   }
   // ---- ramp faces: one ramp often has several faces; a bend in the surface clips speed unless the aim follows it
