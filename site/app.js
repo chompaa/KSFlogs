@@ -1568,8 +1568,8 @@ function* coachSteps(A) {
         // ...and only the energy you can still turn into speed under sv_maxvelocity counts; extra height above that only breaks ties
         const o = Object.assign({ v: res.v, e: res.e, u: Math.min(res.e, CEIL), rise: res.rise, key }, c), better = (x, y) => !y || x.u > y.u + 0.5 || (x.u > y.u - 0.5 && x.e > y.e + 0.5);
         if (c.taps === 'none' && Math.abs(c.rate) >= 1) noteMethod('turnbind', o);
-        else if (c.taps === 'strafe' && c.tk === key && !c.rate) noteMethod('strafe', o);
-        else if (c.taps === 'strafe' && c.tk === 0 && !c.rate) noteMethod('tapNoKey', o);
+        else if (c.taps === 'strafe' && c.tk === key) noteMethod('strafe', o);      // (on a sharp curve the taps ride on top of a steady turn)
+        else if (c.taps === 'strafe' && c.tk === 0) noteMethod('tapNoKey', o);
         if (better(o, best)) best = o;
         if (res.rise <= 8 && better(o, level)) level = o;
       };
@@ -1692,8 +1692,8 @@ function* coachSteps(A) {
       const kn = k => k > 0 ? 'D' : 'A', side = sg => sg > 0 ? 'left' : 'right';
       const list = [
         methods.turnbind && { n: 'Turnbind', o: methods.turnbind, how: o => `hold ${kn(o.key)} and a turnbind (+${o.rate > 0 ? 'left' : 'right'}) at cl_yawspeed ${yawspd(Math.abs(o.rate))} through the whole ride` },
-        methods.strafe && { n: 'Rampstrafe each face (mouse)', o: methods.strafe, how: o => `hold ${kn(o.key)} and flick +${side(o.sg)} ${o.th}° over ${o.L} ticks (≈cl_yawspeed ${yawspd(o.th / (o.L * dt))}) ${o.m === 1 ? 'at every face change' : `at every ${o.m === 2 ? '2nd' : '3rd'} face change`}, ${o.o < 0 ? `ending ${-o.o} ticks before` : `ending ${o.o} tick${o.o === 1 ? '' : 's'} after`} the seam` },
-        methods.tapNoKey && { n: 'Outward yaw taps, no strafe key', o: methods.tapNoKey, how: o => `hold ${kn(o.key)} between taps, and at ${o.m === 1 ? 'every face change' : `every ${o.m === 2 ? '2nd' : '3rd'} face change`} let go of it and tap +${side(o.sg)} ${o.th}° over ${o.L} ticks (≈cl_yawspeed ${yawspd(o.th / (o.L * dt))})` },
+        methods.strafe && { n: 'Rampstrafe each face (mouse)', o: methods.strafe, how: o => `hold ${kn(o.key)}${Math.abs(o.rate) >= 1 ? ` turning +${o.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(o.rate))}` : ''} and flick +${side(o.sg)} ${o.th}° over ${o.L} ticks (≈cl_yawspeed ${yawspd(o.th / (o.L * dt))}) ${o.m === 1 ? 'at every face change' : `at every ${o.m === 2 ? '2nd' : '3rd'} face change`}, ${o.o < 0 ? `ending ${-o.o} ticks before` : `ending ${o.o} tick${o.o === 1 ? '' : 's'} after`} the seam` },
+        methods.tapNoKey && { n: 'Outward yaw taps, no strafe key', o: methods.tapNoKey, how: o => `hold ${kn(o.key)}${Math.abs(o.rate) >= 1 ? ` turning +${o.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(o.rate))}` : ''} between taps, and at ${o.m === 1 ? 'every face change' : `every ${o.m === 2 ? '2nd' : '3rd'} face change`} let go of it and tap +${side(o.sg)} ${o.th}° over ${o.L} ticks (≈cl_yawspeed ${yawspd(o.th / (o.L * dt))})` },
       ].filter(Boolean).sort((p, q) => q.o.u - p.o.u);
       if (list.length) {
         const top = list[0].o.u;
