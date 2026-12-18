@@ -1554,6 +1554,10 @@ function* coachSteps(A) {
     if (mine) mine.u = Math.min(mine.e, CEIL);
     if (!mine || Math.abs(mine.v - T.spd3[B0]) > Math.max(15, T.spd3[B0] * 0.02)) return null;   // the model doesn't match this ride: say nothing
     let nRun = 0;
+    // the best of each way of riding it (any key): a turnbind held through it, rampstrafing each face change with the
+    // key held, or outward yaw taps with no strafe key during the tap
+    const methods = {};
+    const noteMethod = (name, o) => { const cur = methods[name]; if (!cur || o.u > cur.u + 0.5 || (o.u > cur.u - 0.5 && o.e > cur.e + 0.5)) methods[name] = o; };
     function* searchKey(key) {
       // on a curve you don't want to climb the ramp at all: prefer inputs that stay level (≤ 8 u of climbing), then speed
       let best = null, level = null;
@@ -1561,7 +1565,12 @@ function* coachSteps(A) {
         if (!res || !res.ok) return;
         // ranked by energy at the exit, not speed: leaving a little higher and slower can be worth more on the next ramp
         // ...and only the energy you can still turn into speed under sv_maxvelocity counts; extra height above that only breaks ties
-        const o = Object.assign({ v: res.v, e: res.e, u: Math.min(res.e, CEIL), rise: res.rise }, c), better = (x, y) => !y || x.u > y.u + 0.5 || (x.u > y.u - 0.5 && x.e > y.e + 0.5);
+        const o = Object.assign({ v: res.v, e: res.e, u: Math.min(res.e, CEIL), rise: res.rise, key }, c), better = (x, y) => !y || x.u > y.u + 0.5 || (x.u > y.u - 0.5 && x.e > y.e + 0.5);
+        if (!isCurve || res.rise <= 8) {
+          if (c.taps === 'none' && Math.abs(c.rate) >= 1) noteMethod('turnbind', o);
+          else if (c.taps === 'strafe' && c.tk === key && !c.rate) noteMethod('strafe', o);
+          else if (c.taps === 'strafe' && c.tk === 0 && !c.rate) noteMethod('tapNoKey', o);
+        }
         if (better(o, best)) best = o;
         if (res.rise <= 8 && better(o, level)) level = o;
       };
@@ -1603,7 +1612,7 @@ function* coachSteps(A) {
     if (bTurn && (!best || bTurn.u >= best.u - 2)) { alt = best ? { v: best.v, e: best.e, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
     else if (bTurn) alt = { v: bTurn.v, e: bTurn.e, rate: bTurn.rate, key: turnKey };
     if (!best) return null;
-    return { best, mine, key: useKey, into: key, alt, keyName: useKey > 0 ? 'D' : 'A', intoName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
+    return { best, mine, methods, key: useKey, into: key, alt, keyName: useKey > 0 ? 'D' : 'A', intoName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
   }
   // ---- ramp faces: one ramp often has several faces; a bend in the surface clips speed unless the aim follows it
   const ramps = R.ramps.filter(r => r.a > a0 && r.b <= a1);
@@ -1667,7 +1676,7 @@ function* coachSteps(A) {
     const isCurve = curving.length >= 2 && curving.every(x => Math.sign(x.dRide) === Math.sign(curve)) && Math.abs(curve) >= 3;
     const ride = yield* rideSim(A0, B0, segs, isCurve, Math.sign(curve));
     if (!ride) continue;
-    const { best, mine, key, keyName, sideName, intoName, alt } = ride;
+    const { best, mine, key, keyName, sideName, intoName, alt, methods } = ride;
     const gain = best.u - mine.u, capped = isFinite(R.capCeil) && Math.max(best.e, mine.e) > R.capCeil;
     if (gain < 5) continue;
     const r = best.rate, rTxt = Math.abs(r) < 1 ? null : `+${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))}`;
@@ -1677,6 +1686,19 @@ function* coachSteps(A) {
     // (the taps below interrupt the key, and on a curve the other key is the one into the ramp: say so, don't contradict it)
     tips.push(`${keyLead} for the whole ${((B0 - A0) * dt).toFixed(2)} s ride${best.taps === 'none' || best.taps === 'strafe' && best.tk === key ? '' : ' apart from the taps below'}${rTxt ? `, turning ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps' : ', view still'}${keyName === intoName ? '. Holding the other key for long would take you off the ramp' : ''}`);
     tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`);
+    {
+      // every way of riding it, so you can pick the one you're comfortable with, and which one is fastest here
+      const kn = k => k > 0 ? 'D' : 'A', side = sg => sg > 0 ? 'left' : 'right';
+      const list = [
+        methods.turnbind && { n: 'Turnbind', o: methods.turnbind, how: o => `hold ${kn(o.key)} and a turnbind (+${o.rate > 0 ? 'left' : 'right'}) at cl_yawspeed ${yawspd(Math.abs(o.rate))} through the whole ride` },
+        methods.strafe && { n: 'Rampstrafe each face (mouse)', o: methods.strafe, how: o => `hold ${kn(o.key)} and flick +${side(o.sg)} ${o.th}° over ${o.L} ticks (≈cl_yawspeed ${yawspd(o.th / (o.L * dt))}) ${o.m === 1 ? 'at every face change' : `at every ${o.m === 2 ? '2nd' : '3rd'} face change`}, ${o.o < 0 ? `ending ${-o.o} ticks before` : `ending ${o.o} tick${o.o === 1 ? '' : 's'} after`} the seam` },
+        methods.tapNoKey && { n: 'Outward yaw taps, no strafe key', o: methods.tapNoKey, how: o => `hold ${kn(o.key)} between taps, and at ${o.m === 1 ? 'every face change' : `every ${o.m === 2 ? '2nd' : '3rd'} face change`} let go of it and tap +${side(o.sg)} ${o.th}° over ${o.L} ticks (≈cl_yawspeed ${yawspd(o.th / (o.L * dt))})` },
+      ].filter(Boolean).sort((p, q) => q.o.u - p.o.u);
+      if (list.length) {
+        const top = list[0].o.u;
+        tips.push(`Ways to ride it (re-simulated; your inputs leave with ${f0(mine.u)}): ` + list.map((x, k) => `${k === 0 ? '★ ' : ''}${x.n}: ${x.how(x.o)} → ${f0(x.o.u)} (${x.o.u >= mine.u ? '+' : ''}${f0(x.o.u - mine.u)}${k ? `, ${f0(top - x.o.u)} behind the best` : ', best here'})`).join(' · '));
+      }
+    }
     if (best.taps === 'strafe') {
       const kn = best.tk === key ? keyName : best.tk === 0 ? 'no key' : (keyName === 'A' ? 'D' : 'A'), side = best.sg > 0 ? 'left' : 'right';
       const at = segs.slice(1).filter((_, j) => j % best.m === best.ph), when = at.slice(0, 6).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').join(', ') + (at.length > 6 ? ', …' : '');
@@ -1697,6 +1719,13 @@ function* coachSteps(A) {
     }
     tips.push(`You turned ${Math.abs(turned).toFixed(0)}° ${turned >= 0 ? 'left' : 'right'} over the ride${rTxt ? ` (the suggestion turns ${Math.abs(r * (B0 - A0) * dt).toFixed(0)}° ${r > 0 ? 'left' : 'right'})` : ''}: simulated on the faces you rode, your inputs leave at ${f0(mine.v)} u/s with ${f0(mine.e)} energy (real ${f0(T.spd3[B0])} u/s), this leaves at ${f0(best.v)} u/s with ${f0(best.e)} energy${Math.abs(best.v - best.e) > 3 ? ` (energy counts the ${best.e > best.v ? 'extra height' : 'lower exit'} as speed: ${f0(Math.abs(best.e - best.v))} u/s)` : ''}`);
     target = rTxt ? { yaw: Math.abs(r), dir: Math.sign(r) } : { ramp: segs[1] };
+    // the seams (slits) on this ramp, to draw on it: where you crossed each face change, along the seam line.
+    // The hull touches a plane with its lowest corner, so the surface point is the origin minus 16·(|nx|+|ny|) along n.
+    {
+      const tapAt = best.taps === 'strafe' ? new Set(segs.slice(1).filter((_, j) => j % best.m === best.ph).map(g => g.a)) : null;
+      target.seams = seams.map(x => { const q = x.r1.a, n = [x.r1.nx, x.r1.ny, x.r1.nz], d = 16 * (Math.abs(n[0]) + Math.abs(n[1]));
+        return { p: [F.x[q] - n[0] * d, F.y[q] - n[1] * d, F.z[q] - n[2] * d], e: x.seam, n, tap: tapAt ? tapAt.has(q) : false }; });
+    }
     for (const x of headOn.slice(0, 1)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
     const fx = seams[0];
     push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target, ride: [A0, B0],
@@ -2132,10 +2161,46 @@ async function coachCompareRun(A) {
       j = bestJ; map[i - za.a] = j;
     }
     const gap = i => (i - za.a) - (map[i - za.a] - zb.a);   // ticks you're behind at this point
+    // ---- skips: a stretch of your run that passes nowhere near their route (> 400 u, at most > 600 u away) while they
+    // get from where they leave your route to where they rejoin it much faster. That's a different route, not a worse line.
+    const skips = [];
+    {
+      const C = 256, H = new Map(), key = (x, y, z) => Math.floor(x / C) + ',' + Math.floor(y / C) + ',' + Math.floor(z / C);
+      for (let q = zb.a; q <= zb.b; q++) { const k = key(FB.x[q], FB.y[q], FB.z[q]); if (!H.has(k)) H.set(k, []); H.get(k).push(q); }
+      const near = i => { let bd = Infinity, bj = -1; const cx = Math.floor(F.x[i] / C), cy = Math.floor(F.y[i] / C), cz = Math.floor(F.z[i] / C);
+        for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) for (let c = -2; c <= 2; c++) { const L = H.get((cx + a) + ',' + (cy + b) + ',' + (cz + c)); if (!L) continue; for (const q of L) { const d = (FB.x[q] - F.x[i]) ** 2 + (FB.y[q] - F.y[i]) ** 2 + (FB.z[q] - F.z[i]) ** 2; if (d < bd) { bd = d; bj = q; } } }
+        return [Math.sqrt(bd), bj]; };
+      let s0 = -1, mx = 0;
+      for (let i = za.a; i <= za.b; i++) {
+        const [d, q] = near(i);
+        if (d > 400) { if (s0 < 0) { s0 = i; mx = 0; } mx = Math.max(mx, d); continue; }
+        if (s0 >= 0) {
+          const ql = near(s0 - 1)[1], my = (i - s0) * dt, their = (q - ql) * dt;
+          if (mx > 600 && ql >= 0 && q > ql && my - their >= 0.75 && my / Math.max(0.1, their) >= 1.4) skips.push({ a: s0, b: i, ql, qr: q, my, their, saves: my - their });
+          s0 = -1;
+        }
+      }
+    }
+    for (const sk of skips) {
+      // the camera pulls back to show both routes: frame them together
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+      const grow = (x, y, z) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); z0 = Math.min(z0, z); x1 = Math.max(x1, x); y1 = Math.max(y1, y); z1 = Math.max(z1, z); };
+      for (let i = sk.a; i <= sk.b; i++) grow(F.x[i], F.y[i], F.z[i]);
+      for (let q = sk.ql; q <= sk.qr; q++) grow(FB.x[q], FB.y[q], FB.z[q]);
+      const view = { c: [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2], r: Math.max(400, Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2), ang: Math.atan2(F.vy[sk.a], F.vx[sk.a]) + Math.PI * 0.8 };
+      const f = Math.max(za.a, sk.a - 40), qf = Math.max(zb.a, sk.ql - (sk.a - f)), pts = [], face = [], spd = [];
+      for (let q = qf; q <= Math.min(zb.b, sk.qr + 60); q++) { pts.push([FB.x[q], FB.y[q], FB.z[q]]); face.push(TB.kind[q] === K.RAMP ? [TB.nx[q], TB.ny[q], TB.nz[q]] : null); spd.push(TB.spd[q]); }
+      const tAt = i => (T.t[i] - T.t[R.startI]).toFixed(2);
+      A._cmp.push({ kind: 'cmp', i: f, i2: sk.b + 20, focus: sk.a, dv: 0, sec: sk.saves, worth: sk.saves, who: name, zone: za.name, t: T.t[sk.a] - T.t[R.startI],
+        target: { line: { f, pts, face, spd, cross: null, nN: null, gold: true }, who: name, skip: { view } },
+        title: `${za.name}: ${name} skips this part (${sk.saves.toFixed(2)} s faster)`,
+        body: `From ${tAt(sk.a)} s to ${tAt(sk.b)} s you ride a part of the map ${name} never goes near: they leave your route here and rejoin it ${sk.their.toFixed(2)} s later, where it takes you ${sk.my.toFixed(2)} s. That’s a different route (a skip), not a worse line on the same ramps.`,
+        tips: [`The camera pulls back here to show both routes: yours, and ${name}’s in gold`, `${name} leaves your route at ${f0(TB.spd[sk.ql])} u/s, ${f0(FB.z[sk.ql] - F.z[sk.a - 1])} units ${FB.z[sk.ql] >= F.z[sk.a - 1] ? 'higher' : 'lower'} than you were when you went the other way`, `Learn the skip from ${name}’s replay: open it from the map page and watch from ${((sk.ql - RB.startI) * dt).toFixed(2)} s`] });
+    }
     const W = Math.min(za.b - za.a, Math.round(1.2 / dt)); let i0 = za.a, gw = -Infinity;
     for (let i = za.a; i + W <= za.b; i += 2) { const g = gap(i + W) - gap(i); if (g > gw) { gw = g; i0 = i; } }
     const i1 = i0 + W, j0 = map[i0 - za.a], j1 = map[i1 - za.a];
-    if (gw < 1) continue;
+    if (gw < 1 || skips.some(sk => i0 <= sk.b && i1 >= sk.a)) continue;   // that gap is the skip, already explained
     // what's different in that stretch
     const avg = (a, b, f) => { let s = 0, n = 0; for (let k = a; k <= b; k++) { const v = f(k); if (isFinite(v)) { s += v; n++; } } return n ? s / n : NaN; };
     const spdA = avg(i0, i1, k => T.spd[k]), spdB = avg(j0, j1, k => TB.spd[k]);
@@ -2495,6 +2560,7 @@ function initReplay() {
       const m = RV.cine.list[RV.cine.k], live = m && RV.cine.phase !== 'outro' && i >= m.i - 10 && i <= m.i2 + 20, d = live ? sugDir(m, i) : null;
       sug.visible = !!d; if (d) { sug.position.copy(hull.position); sug.setDirection(V3(d[0], d[1], d[2]).normalize()); }
       showLine(live && m.target && m.target.line ? m : null, i, fr);
+      showSeams(live && m.target && m.target.seams ? m : null);
       setH(E.meter, live && RV.cine.phase === 'play' ? cineMeter(m, i) : '');
     }
     else if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
@@ -2550,6 +2616,27 @@ function initReplay() {
     }
     scene.add(grp); return grp;
   }
+  // ramp seams of a ramp-technique moment: a strip along each seam line on the surface (bright where to rampstrafe)
+  const seamMesh = new Map();
+  function showSeams(m) {
+    for (const [k, mesh] of seamMesh) mesh.visible = m && k === m;
+    if (!m) return;
+    if (!seamMesh.has(m)) {
+      const grp = new THREE.Group();
+      for (const sm of m.target.seams) {
+        const [px, py, pz] = sm.p, [ex, ey, ez] = sm.e, [nx, ny, nz] = sm.n;
+        // across = n × e (in the surface), the strip is 6 u wide and 400 u long, lifted 1.5 u off the face
+        let ax = ny * ez - nz * ey, ay = nz * ex - nx * ez, az = nx * ey - ny * ex; const al = Math.hypot(ax, ay, az) || 1; ax /= al; ay /= al; az /= al;
+        const L = 200, W = 3, lift = 1.5, pt = (s, w) => V3(px + ex * s + ax * w + nx * lift, py + ey * s + ay * w + ny * lift, pz + ez * s + az * w + nz * lift);
+        const v = [pt(-L, -W), pt(L, -W), pt(L, W), pt(-L, -W), pt(L, W), pt(-L, W)], pos = [];
+        for (const q of v) pos.push(q.x, q.y, q.z);
+        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        const mat = new THREE.MeshBasicMaterial({ color: sm.tap ? 0xff3df0 : 0x3db0ff, transparent: true, opacity: sm.tap ? 0.95 : 0.55, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
+        grp.add(new THREE.Mesh(g, mat));
+      }
+      scene.add(grp); seamMesh.set(m, grp);
+    }
+  }
   function showLine(m, i, fr) {
     for (const [k, mesh] of lineMesh) mesh.visible = m && k === m;
     lineDot.visible = false; if (!m) return;
@@ -2585,6 +2672,14 @@ function initReplay() {
     const m = cine.list[cine.k] || cine.list[cine.list.length - 1], slow = cine.slowMix;
     const v = Math.hypot(F.vx[i], F.vy[i]) > 30 ? Math.atan2(F.vy[i], F.vx[i]) : F.yaw[i] * Math.PI / 180;
     let a, dist, h;
+    if (m.kind === 'cmp' && m.target && m.target.skip) {
+      // a skip: a wide, high shot over both routes (the player's camera can't see the gold line from where they are)
+      const V = m.target.skip.view, ang = V.ang + 0.25 * Math.sin(cine.clock * 0.15), d = V.r * 1.25;
+      const cpos = unblock(V3(V.c[0], V.c[1], V.c[2]), V3(V.c[0] + Math.cos(ang) * d, V.c[1] + Math.sin(ang) * d, V.c[2] + V.r * 1.1));
+      if (!camPos || cine.cut) { camPos = cpos.clone(); cine.cut = false; } else camPos.lerp(cpos, 1 - Math.exp(-(cine.ms || 16) / 400));
+      cam.fov = 62; cam.position.copy(camPos); cam.lookAt(V3(V.c[0], V.c[1], V.c[2]));
+      return;
+    }
     if (m.kind === 'ramp' || m.kind === 'rampHold' || m.kind === 'rampTech' || m.kind === 'slam') {
       // look at the player against the ramp, from the open side of the surface
       const r = (m.target && m.target.ramp) || R.ramps.find(r => m.focus >= r.a - 10 && m.focus <= r.b + 10);
@@ -2686,7 +2781,7 @@ function initReplay() {
     if (!cine) return;
     cancelAnimationFrame(cine.raf); cine = null; RV.cine = null; camPos = null;
     host.classList.remove('cine'); ['#cine-title', '#cine-card', '#cine-out'].forEach(s => $(s).classList.remove('on')); setH(E.meter, ''); $('#cine-ctl').innerHTML = '';
-    $('#rv-coach').textContent = '🎬 Coach this run'; sug.visible = false; frame();
+    $('#rv-coach').textContent = '🎬 Coach this run'; sug.visible = false; showLine(null); showSeams(null); frame();
   }
   host.addEventListener('click', e => {
     if (!cine) return;
