@@ -2629,12 +2629,13 @@ function initReplay() {
         const [px, py, pz] = sm.p, [ex, ey, ez] = sm.e, [nx, ny, nz] = sm.n;
         // across = n × e (in the surface), the strip is 6 u wide and 400 u long, lifted 1.5 u off the face
         let ax = ny * ez - nz * ey, ay = nz * ex - nx * ez, az = nx * ey - ny * ex; const al = Math.hypot(ax, ay, az) || 1; ax /= al; ay /= al; az /= al;
-        const L = 200, W = 3, lift = 1.5, pt = (s, w) => V3(px + ex * s + ax * w + nx * lift, py + ey * s + ay * w + ny * lift, pz + ez * s + az * w + nz * lift);
+        const L = 200, W = 5, lift = 3, pt = (s, w) => V3(px + ex * s + ax * w + nx * lift, py + ey * s + ay * w + ny * lift, pz + ez * s + az * w + nz * lift);
         const v = [pt(-L, -W), pt(L, -W), pt(L, W), pt(-L, -W), pt(L, W), pt(-L, W)], pos = [];
         for (const q of v) pos.push(q.x, q.y, q.z);
         const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-        const mat = new THREE.MeshBasicMaterial({ color: sm.tap ? 0xff3df0 : 0x3db0ff, transparent: true, opacity: sm.tap ? 0.95 : 0.55, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
-        grp.add(new THREE.Mesh(g, mat));
+        // drawn on top: the surface point is estimated from the hull, a few units can hide it under the face
+        const mat = new THREE.MeshBasicMaterial({ color: sm.tap ? 0xff3df0 : 0xffffff, transparent: true, opacity: sm.tap ? 0.95 : 0.6, side: THREE.DoubleSide, depthWrite: false, depthTest: false });
+        const mesh = new THREE.Mesh(g, mat); mesh.renderOrder = 9; grp.add(mesh);
       }
       scene.add(grp); seamMesh.set(m, grp);
     }
@@ -2696,7 +2697,7 @@ function initReplay() {
       // a skip: a wide, high shot over both routes (the player's camera can't see the gold line from where they are)
       // straight down from well above both routes (they're drawn through walls); the look point is shifted so the
       // routes sit left of the info card
-      const V = m.target.skip.view, ang = V.ang + 0.15 * Math.sin(cine.clock * 0.12), h = V.r * 2.1 + 200;
+      const V = m.target.skip.view, ang = V.ang + 0.15 * Math.sin(cine.clock * 0.12), h = V.r * 2.7 + 300;
       const cpos = V3(V.c[0] - Math.cos(ang) * V.r * 0.25, V.c[1] - Math.sin(ang) * V.r * 0.25, V.c[2] + h);
       if (!camPos || cine.cut) { camPos = cpos.clone(); cine.cut = false; } else camPos.lerp(cpos, 1 - Math.exp(-(cine.ms || 16) / 400));
       cam.fov = 62; cam.position.copy(camPos);
