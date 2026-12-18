@@ -532,8 +532,8 @@ async function handleFiles(files) {
   if (recs.length === 1) {
     try {
       const run = loadRun(await recs[0].read(), recs[0].name);
-      const fromPage = !!S.page; S.page = null; S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary'; syncHash(fromPage);
-      addRun(run, true);
+      S.page = null; S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary';
+      addRun(run, true); syncHash();
       if (!run.map) { flash('Which map is this replay from? Type it in the search box.'); prompt2(); }
     } catch (e) { flash(e.message, true); }
     return;
@@ -705,28 +705,56 @@ $('#viewTabs').innerHTML = VIEWS.map(([k, l]) => `<button class="itab" data-k="$
 $('#modeTabs').onclick = e => { const b = e.target.closest('.itab'); if (b) setMode(b.dataset.k); };
 $('#viewTabs').onclick = e => { const b = e.target.closest('.itab'); if (b) { S.view = b.dataset.k; S.mode = 'analyze'; syncHash(); renderAll(); } };
 $('#typeTabs').onclick = e => { const b = e.target.closest('.ttab'); if (b) { S.type = b.dataset.k; S.mode = 'analyze'; if (S.view === 'queries') S.view = 'tables'; syncHash(); renderAll(); } };
-function setMode(m) { const fromPage = !!S.page; S.page = null; S.mode = m; syncHash(fromPage); renderAll(); }
-const reportHash = () => S.mode === 'analyze' ? `${S.view}-${S.type}` : S.mode;
-function syncHash(push) { if (S.page) return; const h = reportHash(); if (location.hash.slice(1) !== h) history[push ? 'pushState' : 'replaceState'](null, '', '#' + h); }
+function setMode(m) { S.page = null; S.mode = m; syncHash(); renderAll(); }
+// Report addresses name the run they show, so back/forward and reloads always land on the same report:
+// #log/<file>/<view>[/<map>], view = tables-summary, timelines-gained, replay, compare, rankings …
+const viewPart = () => S.mode === 'analyze' ? `${S.view}-${S.type}` : S.mode;
+const logHash = (file, view, map) => `log/${enc(file)}/${view}${map ? '/' + enc(map) : ''}`;
+const reportHash = () => S.A ? logHash(S.A.name, viewPart(), S.A.map && S.A.map.name) : viewPart();
+const cleanUrl = h => location.pathname + '#' + h;   // no ?query: old ?rec= links are converted once on load
+// every move between reports, tabs and runs is its own history entry (push); only fix-ups replace
+function syncHash(push = true) { if (S.page || !S.A) return; const h = reportHash(); if (location.hash.slice(1) !== h || location.search) history[push && location.hash.slice(1) !== h ? 'pushState' : 'replaceState'](null, '', cleanUrl(h)); }
+function setView(part) {
+  if (part === 'replay' || MODES.some(m => m[0] === part)) { S.mode = part; return true; }
+  const [v, t] = part.split('-'); if (VIEWS.some(x => x[0] === v)) { S.mode = 'analyze'; S.view = v; if (TYPES.some(x => x[0] === t)) S.type = t; return true; }
+  return false;
+}
+// the run a #log address wants; loaded on demand (also when you go back to a report of another run)
+let LOADING = null, DATA_READY = null;
+async function ensureRun(file, map) {
+  const have = S.runs.find(x => x.name === file);
+  if (have) { if (S.A !== have) { S.A = have; S.seg = 0; S.range = null; S.cursor = have.R.startI; } return; }
+  if (LOADING === file) return;
+  LOADING = file;
+  try { if (DATA_READY) await DATA_READY; await openLibraryReplay(file, { map: map || undefined }); }
+  catch (err) { console.error(err); flash(err.message || 'Couldn’t open that log', true); if (location.hash.startsWith('#log/' + enc(file))) history.replaceState(null, '', cleanUrl('home')); }
+  finally { LOADING = null; readHash(); renderAll(); }
+}
 function readHash() {
   const h = location.hash.slice(1), parts = h.split('/').map(x => { try { return decodeURIComponent(x); } catch (e) { return x; } });
   S.page = null;
   if (h === '' || h === 'home') { S.page = { k: 'home' }; return; }
+  // a report: #log/<file>/<view>[/<map>] (a bare #log is the logs list, via the aliases below)
+  if (parts[0] === 'log' && parts[1]) {
+    const file = safeRec(parts[1]); if (!file) { S.page = { k: 'notfound' }; return; }
+    if (!setView(parts[2] || 'tables-summary')) setView('tables-summary');
+    if (!S.A || S.A.name !== file) ensureRun(file, parts[3]);
+    return;
+  }
   // friendly aliases for guessable addresses; #rankings is the report's Rankings tab only while a log is open
-  const alias = ROUTE_ALIAS[parts[0].toLowerCase()] || (parts[0] === 'rankings' && (parts.length > 1 || !S.A) ? 'players' : null);
-  if (alias) { history.replaceState(null, '', location.pathname + location.search + '#' + [alias].concat(h.split('/').slice(1)).join('/')); return readHash(); }
-  if (parts[0] === 'signin' && parts[1]) { const me = acceptSignIn(parts.slice(1).join('/')); history.replaceState(null, '', location.pathname + location.search + (me ? '#player/' + enc(me.pid) : '#home')); renderAcct(); return readHash(); }
-  if (parts[0] === 'signin-failed') { flash('Steam sign-in didn’t complete' + (parts[1] && parts[1] !== 'cancelled' ? ': ' + parts[1] : ''), true); history.replaceState(null, '', location.pathname + location.search + '#home'); return readHash(); }
+  const alias = ROUTE_ALIAS[parts[0].toLowerCase()] || (parts[0] === 'rankings' ? 'players' : null);
+  if (alias) { history.replaceState(null, '', location.pathname + '#' + [alias].concat(h.split('/').slice(1)).join('/')); return readHash(); }
+  if (parts[0] === 'signin' && parts[1]) { const me = acceptSignIn(parts.slice(1).join('/')); history.replaceState(null, '', location.pathname + (me ? '#player/' + enc(me.pid) : '#home')); renderAcct(); return readHash(); }
+  if (parts[0] === 'signin-failed') { flash('Steam sign-in didn’t complete' + (parts[1] && parts[1] !== 'cancelled' ? ': ' + parts[1] : ''), true); history.replaceState(null, '', cleanUrl('home')); return readHash(); }
   if (parts[0] === 'about' || parts[0] === 'privacy') { S.page = { k: parts[0] }; return; }
-  if (parts[0] === 'me') { if (ME) { history.replaceState(null, '', '#player/' + enc(ME.pid)); S.page = { k: 'player', pid: ME.pid }; } else { if (API) flash('Sign in through Steam (top right) to open your profile'); history.replaceState(null, '', location.pathname + location.search + '#home'); S.page = { k: 'home' }; } return; }
+  if (parts[0] === 'me') { if (ME) { history.replaceState(null, '', '#player/' + enc(ME.pid)); S.page = { k: 'player', pid: ME.pid }; } else { if (API) flash('Sign in through Steam (top right) to open your profile'); history.replaceState(null, '', cleanUrl('home')); S.page = { k: 'home' }; } return; }
   if (parts[0] === 'map' && parts[1]) { S.page = { k: 'map', map: parts[1], pid: normPid(parts[2]) || null }; return; }
   if (parts[0] === 'player' && parts[1]) { S.page = { k: 'player', pid: normPid(parts[1]) }; return; }
   if (parts[0] === 'players') { S.page = { k: 'players', board: parts[1], type: parts[2] }; return; }
   if (parts[0] === 'maps') { S.page = { k: 'maps' }; S.mf.tier = Math.min(8, +(parts[1] || '').replace(/\D/g, '') || 0); return; }
   if (parts[0] === 'uploads') { S.page = { k: 'uploads' }; return; }
   if (parts[0] === 'library') { S.page = { k: 'library' }; loadLibrary().then(() => { if (S.page && S.page.k === 'library') renderAll(); }); return; }
-  if (MODES.some(m => m[0] === h)) { S.mode = h; return; }
-  const [v, t] = h.split('-'); if (VIEWS.some(x => x[0] === v)) { S.mode = 'analyze'; S.view = v; if (TYPES.some(x => x[0] === t)) S.type = t; return; }
+  if (setView(h)) { if (S.A) history.replaceState(null, '', cleanUrl(reportHash())); else { S.page = { k: 'home' }; history.replaceState(null, '', cleanUrl('home')); } return; }
   if (h) S.page = { k: 'notfound' };
 }
 const ROUTE_ALIAS = { logs: 'library', log: 'library', upload: 'uploads', leaderboard: 'players', leaderboards: 'players', ranking: 'players', tiers: 'maps', profile: 'me' };
@@ -740,7 +768,7 @@ function renderTitle() {
     (S.runs.length > 1 ? ` · <span class="dd" id="runPick" style="color:#3db0ff">Switch log</span>` : '') +
     (isMod() ? ` · <span class="dd" data-flagfile="${esc(A.name)}" style="color:#e5cc80">⚐ ${MANUAL_FLAGS[A.name] ? { red: 'Flagged: cheated', yellow: 'Flagged: outdated', ok: 'Reviewed clean' }[MANUAL_FLAGS[A.name].l] + ' (change)' : 'Flag this log'}</span>` : '');
   const sl = $('#shareLnk'); if (sl) sl.onclick = async () => { const l = shareLink(A); try { await navigator.clipboard.writeText(l); flash('Report link copied'); } catch (e) { flash(l); } };
-  const rp = $('#runPick'); if (rp) rp.onclick = e => openMenu(e.currentTarget, S.runs.map(r => ({ label: `${esc(r.meta.player)} · ${esc(r.map ? r.map.name : '?')} · ${tfmt(r.sum.ticks * .015)}`, on: r === S.A, act: () => { S.A = r; S.seg = 0; S.range = null; S.cursor = r.R.startI; renderAll(); } })));
+  const rp = $('#runPick'); if (rp) rp.onclick = e => openMenu(e.currentTarget, S.runs.map(r => ({ label: `${esc(r.meta.player)} · ${esc(r.map ? r.map.name : '?')} · ${tfmt(r.sum.ticks * .015)}`, on: r === S.A, act: () => { S.A = r; S.seg = 0; S.range = null; S.cursor = r.R.startI; syncHash(); renderAll(); } })));
 }
 function renderChrome() {
   const A = S.A, R = A.R, m = A.map;
@@ -913,8 +941,8 @@ function renderAll() {
     try { html = (PAGES[S.page.k] || PAGES.notfound)(S.page); } catch (err) { console.error(err); html = errPanel(err); }
     $('#filters').innerHTML = ''; el.innerHTML = html; flushMounts(); setDocTitle(); return;
   }
-  if (!S.A && BOOT_REC) { $('#content').innerHTML = '<div style="padding:40px;color:#aaa;text-align:center">Loading report…</div>'; return; }   // a shared report is still loading
-  if (!S.A) { S.page = { k: 'home' }; history.replaceState(null, '', location.pathname + location.search + '#home'); return renderAll(); }
+  if (LOADING && (!S.A || S.A.name !== LOADING)) { $('#content').innerHTML = '<div style="padding:40px;color:#aaa;text-align:center">Loading report…</div>'; return; }
+  if (!S.A) { S.page = { k: 'home' }; history.replaceState(null, '', cleanUrl('home')); return renderAll(); }
   renderChrome();
   let html = '';
   try {
@@ -982,7 +1010,7 @@ V.summary = () => {
   const pm = P.metrics, tp = P.time;
   const kp = (l, v, d, p, tip) => `<div${tipAttr(tip)}><div class="l">${l}</div><div class="v num" style="color:${isFinite(p) ? QCOL(p) : '#fff'}">${v}</div><div class="d">${d}${isFinite(p) ? ` · parse ${Math.floor(p)}` : ''}</div></div>`;
   const mt = k => { const m = METRICS.find(x => x.k === k); return m ? metricTip(m, pm[k]) : ptip('Average Speed Performance Comparison', pm.avg.p, pm.avg.scope, pm.avg.n); };
-  return runCard(A) + (A.map && !isMe(runPid(A)) ? meStrip(A.map, A.ref ? A.ref.time : A.sum.ticks * 0.015) : '') + graphPanel({ a, b, height: 190, yLabel: 'Speed (u/s)', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal speed', C.s1], ['3D speed', C.s2], ['Energy (speed + height)', '#e5cc80'], ...(nearCeil(R) ? [['Maxvel ceiling', '#ff6b6b']] : []), ['Ramp contact', 'rgba(0,168,136,.6)'], ['Slammed board', 'rgba(235,98,99,.7)']], series: [{ name: 'Energy', color: '#e5cc80', get: i => T.Eu[i], width: 1 }, ...(nearCeil(R) ? [{ name: 'Maxvel ceiling', color: '#ff6b6b', get: () => R.capCeil, width: 0.8 }] : []), { name: '3D speed', color: C.s2, get: i => T.spd3[i], width: 1.2 }, { name: 'Horizontal', color: C.s1, get: i => T.spd[i], fill: true }] }) +
+  return runCard(A) + (A.map && !isMe(runPid(A)) ? meStrip(A.map, A.ref ? A.ref.time : A.sum.ticks * 0.015) : '') + graphPanel({ a, b, height: 190, yLabel: 'Speed (u/s)', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal speed', C.s1], ['3D speed', C.s2], ['Run energy (speed + height)', '#e5cc80'], ...(nearCeil(R) ? [['Maxvel ceiling', '#ff6b6b']] : []), ['Ramp contact', 'rgba(0,168,136,.6)'], ['Slammed board', 'rgba(235,98,99,.7)']], series: [{ name: 'Run energy', color: '#e5cc80', get: i => T.Eu[i], width: 1 }, ...(nearCeil(R) ? [{ name: 'Maxvel ceiling', color: '#ff6b6b', get: () => R.capCeil, width: 0.8 }] : []), { name: '3D speed', color: C.s2, get: i => T.spd3[i], width: 1.2 }, { name: 'Horizontal', color: C.s1, get: i => T.spd[i], fill: true }] }) +
   `<div class="kp">
     ${S.range || R.segments[S.seg].kind !== 'run' ? kp('Time', tfmt(s.time), `${s.ticks} ticks`, NaN) : kp('Time', tfmt(s.time), tp && tp.note ? esc(tp.note) : `${s.ticks} ticks`, tp && tp.p, tp && tp.tip)}
     ${kp('Avg speed', f0(s.avgSpd), `u/s · ${f1(s.avgSpd * .015)} units/tick`, pm.avg.p, mt('avg'))}
@@ -1107,7 +1135,7 @@ V.losses = () => {
 V.resources = () => {
   const R = S.A.R, T = R.T, F = R.rec.frames, [a, b] = cur();
   const KE = i => .5 * T.spd3[i] ** 2, PE = i => R.opt.gravity * (F.z[i] - F.z[R.startI]);
-  return graphPanel({ a, b, height: 190, yLabel: 'u/s', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal', C.s1], ['3D', C.s2], ['Energy (speed + height)', '#e5cc80'], ['KSF energy (from last jump)', '#8a7a45'], ...(nearCeil(R) ? [['Maxvel ceiling', '#ff6b6b']] : [])], series: [{ name: 'Horizontal', color: C.s1, get: i => T.spd[i] }, { name: '3D', color: C.s2, get: i => T.spd3[i], width: 1.1 }, { name: 'Energy', color: '#e5cc80', get: i => T.Eu[i], width: 1.1 }, { name: 'KSF energy', color: '#8a7a45', get: i => T.Ek[i], width: 1 }, ...(nearCeil(R) ? [{ name: 'Maxvel ceiling', color: '#ff6b6b', get: () => R.capCeil, width: 0.8 }] : [])], extra: i => `<div style="color:#aaa">${f2(T.spd3[i] * .015)} units/tick · vx ${f0(F.vx[i])} vy ${f0(F.vy[i])} vz ${f0(F.vz[i])}</div>` }) +
+  return graphPanel({ a, b, height: 190, yLabel: 'u/s', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal', C.s1], ['3D', C.s2], ['Run energy (speed + height)', '#e5cc80'], ...(nearCeil(R) ? [['Maxvel ceiling', '#ff6b6b']] : [])], series: [{ name: 'Horizontal', color: C.s1, get: i => T.spd[i] }, { name: '3D', color: C.s2, get: i => T.spd3[i], width: 1.1 }, { name: 'Run energy', color: '#e5cc80', get: i => T.Eu[i], width: 1.1 }, ...(nearCeil(R) ? [{ name: 'Maxvel ceiling', color: '#ff6b6b', get: () => R.capCeil, width: 0.8 }] : [])], extra: i => `<div style="color:#aaa">${f2(T.spd3[i] * .015)} units/tick · vx ${f0(F.vx[i])} vy ${f0(F.vy[i])} vz ${f0(F.vz[i])}</div>` }) + graphPanel({ a, b, height: 150, yLabel: 'Energy (units)', markers: zoneMarkers(), bands: rampBands(), legend: [['Energy, as KSF shows it', '#3db0ff']], series: [{ name: 'Energy', color: '#3db0ff', get: i => T.Ek[i], width: 1.2 }], extra: i => `<div style="color:#aaa">speed²/2g ${f0(T.spd3[i] ** 2 / (2 * (R.opt.gravity || 800)))} + height ${f0(T.Ek[i] - T.spd3[i] ** 2 / (2 * (R.opt.gravity || 800)))} above the zone exit or last jump</div>` }) +
     panel('Energy', 'kinetic ½v², potential g·Δz and their sum (thousands of u²/s²) — the total only drops to walls, seams, slams and the velocity cap', mount('c-e', el => new TimeChart(el, { a, b, height: 200, yFmt: kE, markers: zoneMarkers(), series: [{ name: 'Kinetic', color: C.s2, get: KE, fmt: kE }, { name: 'Potential', color: C.s1, get: PE, fmt: kE }, { name: 'Total', color: '#eee', get: i => KE(i) + PE(i), fmt: kE, width: 1.1 }] })) + legend([['Kinetic', C.s2], ['Potential', C.s1], ['Total', '#eee']])) +
     panel('Velocity per axis', `sv_maxvelocity clamps each axis at ±${R.maxvel} separately`, mount('c-v', el => new TimeChart(el, { a, b, height: 190, zero: true, area: { lo: () => -R.maxvel, hi: () => R.maxvel, color: 'rgba(255,255,255,.02)' }, series: [{ name: 'vx', color: C.s1, get: i => F.vx[i] }, { name: 'vy', color: C.s2, get: i => F.vy[i] }, { name: 'vz', color: C.s7, get: i => F.vz[i] }] })) + legend([['vx', C.s1], ['vy', C.s2], ['vz', C.s7]])) +
     panel('Height', '', mount('c-h', el => new TimeChart(el, { a, b, height: 150, markers: zoneMarkers(), bands: rampBands(), series: [{ name: 'z', color: C.s7, get: i => F.z[i] }] })));
@@ -2412,7 +2440,7 @@ function initReplay() {
       let gap = null; const done = R.stages.filter(z => z.b <= i).length;
       if (done && B.R.stages[done - 1]) gap = (R.stages[done - 1].b - R.startI - (B.R.stages[done - 1].b - B.R.startI)) * R.opt.dt;
       const fin = j >= B.R.endI;
-      gRows.push(`<div style="color:${G.c}">${esc(B.meta.player)} <span class="num" style="color:#ddd">${fin ? 'finished ' + tfmt(B.sum.ticks * .015) : f0(B.R.T.spd[j]) + ' u/s · <span style="color:#e5cc80">E ' + f0(Math.sqrt(Math.max(0, B.R.T.spd3[j] ** 2 + 2 * (R.opt.gravity || 800) * (B.R.rec.frames.z[j] - R.zRef)))) + '</span>'}</span>${gap !== null ? ` <span class="num" style="color:${gap > 0 ? '#2bdd66' : gap < 0 ? '#ff6b6b' : '#aaa'}">${gap > 0 ? 'ahead ' : gap < 0 ? 'behind ' : ''}${gap ? (gap > 0 ? '−' : '+') + f3(Math.abs(gap)) : '±0'}</span>` : ''}</div>`);
+      gRows.push(`<div style="color:${G.c}">${esc(B.meta.player)} <span class="num" style="color:#ddd">${fin ? 'finished ' + tfmt(B.sum.ticks * .015) : f0(B.R.T.spd[j]) + ' u/s · <span style="color:#3db0ff">E ' + f0(B.R.T.Ek[j]) + '</span>'}</span>${gap !== null ? ` <span class="num" style="color:${gap > 0 ? '#2bdd66' : gap < 0 ? '#ff6b6b' : '#aaa'}">${gap > 0 ? 'ahead ' : gap < 0 ? 'behind ' : ''}${gap ? (gap > 0 ? '−' : '+') + f3(Math.abs(gap)) : '±0'}</span>` : ''}</div>`);
     }
     const eye = new THREE.Vector3(o.x, o.y + (ducked ? 46 : 64), o.z);
     const look = new THREE.Vector3(Math.cos(pit) * Math.cos(yaw), -Math.sin(pit), -Math.cos(pit) * Math.sin(yaw));
@@ -2430,15 +2458,15 @@ function initReplay() {
     else { cam.fov = 60; cam.position.set(o.x, o.y + RV.orbit.dist * 4, o.z + 1); cam.lookAt(o); }
     cam.updateProjectionMatrix(); renderer.render(scene, cam);
     for (const G of GH) { const sp = _lab.copy(G.mesh.position).setY(G.mesh.position.y + 50).project(cam), w = vw, hgt = vh; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
-    setH(E.g, GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s · <span style="color:#e5cc80">E ${f0(T.Eu[i])}</span></span></div>` + gRows.join('') + `<div style="color:#888;font-size:10px">ahead / behind ${esc(A.meta.player)} at the last ${A.map && !A.map.linear ? 'stage' : 'checkpoint'}</div>` : '');
+    setH(E.g, GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s · <span style="color:#3db0ff">E ${f0(T.Ek[i])}</span></span></div>` + gRows.join('') + `<div style="color:#888;font-size:10px">ahead / behind ${esc(A.meta.player)} at the last ${A.map && !A.map.linear ? 'stage' : 'checkpoint'}</div>` : '');
     // HUD
     const b = F.buttons[i], key = (l, m) => `<span class="key ${b & m ? 'on' : ''}">${l}</span>`;
     const dev = T.angDev[i], win = T.kind[i] === 0 && T.spd[i - 1] > 30 ? Math.asin(30 / T.spd[i - 1]) * 180 / Math.PI : 1, pos = isFinite(dev) ? Math.max(-1, Math.min(1, dev / (win * 2))) : 0;
-    setH(E.c, `<div class="spd num">${f0(T.spd[i])}</div><div class="num" style="color:#e5cc80;font-size:11px">energy <span style="color:${T.Eu[i] > R.capCeil ? '#ff6b6b' : '#e5cc80'}">${f0(T.Eu[i])}</span> · KSF ${f0(T.Ek[i])}</div><div style="display:grid;grid-template-columns:repeat(3,30px);gap:3px;justify-content:center;margin:6px 0">${'<span></span>' + key('W', IN.FORWARD) + '<span></span>' + key('A', IN.MOVELEFT) + key('S', IN.BACK) + key('D', IN.MOVERIGHT)}</div><div style="display:flex;gap:3px;justify-content:center">${key('CTL', IN.DUCK)}${key('SPC', IN.JUMP)}${key('◀', IN.LEFT)}${key('▶', IN.RIGHT)}${key('M1', IN.ATTACK)}</div>
+    setH(E.c, `<div class="spd num">${f0(T.spd[i])}</div><div class="num" style="color:#3db0ff;font:bold 15px Arial" title="Energy, as KSF shows it: speed²/2g plus your height above where you left the zone or last jumped, in units of height">${f0(T.Ek[i])}</div><div style="display:grid;grid-template-columns:repeat(3,30px);gap:3px;justify-content:center;margin:6px 0">${'<span></span>' + key('W', IN.FORWARD) + '<span></span>' + key('A', IN.MOVELEFT) + key('S', IN.BACK) + key('D', IN.MOVERIGHT)}</div><div style="display:flex;gap:3px;justify-content:center">${key('CTL', IN.DUCK)}${key('SPC', IN.JUMP)}${key('◀', IN.LEFT)}${key('▶', IN.RIGHT)}${key('M1', IN.ATTACK)}</div>
       <div style="width:220px;height:10px;margin:8px auto 0;background:linear-gradient(90deg,#5a1515,#151a22 25%,#0f4a2e 50%,#151a22 75%,#5a1515);position:relative;border:1px solid #333"><div style="position:absolute;left:${50 + pos * 50}%;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:${isFinite(dev) ? '#ffb100' : '#555'}"></div></div><div style="font-size:10px;color:#ccc">${isFinite(dev) ? 'angle error ' + sgn(dev, f2) + '°' : KSF.KIND_NAMES[T.kind[i]]}${T.sync[i] < 0 ? ' · <span style="color:#ff6b6b">desync</span>' : ''}</div>`);
     const zi = R.stages.findIndex(z => i >= z.a && i <= z.b);
     setH(E.l, `<div style="font:bold 15px Arial">${tfmt(Math.max(0, relT(i)))}</div><div style="color:#ccc">${zi >= 0 ? esc(R.stages[zi].name) : i < R.startI ? 'Start zone' : 'Finished'}</div>${R.stages.filter(z => z.b <= i).map((z, k) => `<div style="color:#9f9">${esc(z.name.split(' → ')[1] || z.name)} ${tfmt(relT(z.b))}${A.parses.zones[k] ? ` <span style="color:${QCOL(A.parses.zones[k].p)}">${Math.floor(A.parses.zones[k].p)}</span>` : ''}</div>`).join('')}`);
-    setH(E.r, `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#e5cc80" title="Energy: speed plus height, as the speed you would have at this run's lowest surface. It only falls at real losses, so it compares across the whole run.${isFinite(R.capCeil) ? ' Above the ' + f0(R.capCeil) + ' u/s maxvel ceiling (red) it can only be kept as height: turned into speed, the cap deletes it.' : ''}">energy <span style="color:${T.Eu[i] > R.capCeil ? '#ff6b6b' : '#e5cc80'}">${f0(T.Eu[i])}</span> u/s</div><div style="color:#c9b46a" title="KSF's in-game energy: measured from the height you last left the ground at, so it resets at every jump, bhop, zone exit and teleport">KSF energy ${f0(T.Ek[i])}</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`);
+    setH(E.r, `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#3db0ff" title="Energy, as KSF shows it: speed²/2g plus your height above where you left the zone or last jumped, in units of height">energy ${f0(T.Ek[i])}</div><div style="color:#aaa" title="Run energy: speed and height as one speed, measured from this run's lowest surface. It never resets, so it compares across the whole run; the coach uses it.${isFinite(R.capCeil) ? ' Red: above the ' + f0(R.capCeil) + ' u/s maxvel ceiling, where it can only be kept as height (turned into speed, the cap deletes it).' : ''}">run energy <span style="color:${T.Eu[i] > R.capCeil ? '#ff6b6b' : '#aaa'}">${f0(T.Eu[i])}</span> u/s</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`);
     E.slider.value = i; if (RVT) RVT.follow();
   }
   // seeking during the walkthrough moves the walkthrough's own clock (it would snap back otherwise)
@@ -2698,15 +2726,15 @@ async function openLibraryReplay(file, meta) {
   const run = loadRun(await fetchRec(f), f, Object.assign({ lib: true }, meta || {}));
   addRun(run, true);
   presetMine(run);
-  const u = new URL(location.href); u.searchParams.set('rec', f); history.replaceState(null, '', u.pathname + u.search + location.hash); renderTitle();
+  renderTitle();
 }
-function shareLink(run) { const u = new URL(location.href); u.hash = S.page ? 'tables-summary' : reportHash(); u.search = ''; u.searchParams.set('rec', run.name); if (run.map) u.searchParams.set('map', run.map.name); return u.href; }
+function shareLink(run) { return location.origin + location.pathname + '#' + logHash(run.name, S.page ? 'tables-summary' : viewPart(), run.map && run.map.name); }
 // a report can be shared when anyone can fetch its replay: hosted on this site or stored on the KSFlogs API
 const canShare = run => !!run && ((LIB && LIB.some(e => e.file === run.name)) || (API && HOSTED.has(run.name)));
 V.library = () => {
   const rows = (LIB || []);
   return panel('Replay library', 'replays hosted on this site · open one to get a report you can share as a link', rows.length ? `<table id="libtbl"><thead><tr><th>Map</th><th>Player</th><th class="r">Time</th><th class="r">Rank</th><th></th><th></th></tr></thead><tbody>${rows.map((e, k) => `<tr><td>${mapLink(e.map)}</td><td>${e.file && pidOf(e.file) ? `<a href="#player/${enc(pidOf(e.file))}">${esc(e.player)}</a>` : esc(e.player)}</td><td class="r num">${tfmt(e.time)}</td><td class="r">${e.rank ? '#' + esc(e.rank) : ''}</td><td><span class="dd" data-open="${k}" style="color:#3db0ff">Open report</span></td><td>${e.source ? `<a href="${esc(e.source)}">source ↗</a>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div style="color:#888">No replays are hosted with this copy of the site. <a href="#uploads">Upload a .rec</a> to get a report.</div>') +
-    mount('m-lib', () => { const t = $('#libtbl'); if (t) t.onclick = async e => { const d = e.target.closest('[data-open]'); if (!d) return; const en = LIB[+d.dataset.open]; try { S.page = null; await openLibraryReplay(en.file, { map: en.map, player: en.player }); S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary'; history.pushState(null, '', location.pathname + location.search + '#tables-summary'); renderAll(); } catch (err) { flash(err.message, true); } }; });
+    mount('m-lib', () => { const t = $('#libtbl'); if (t) t.onclick = async e => { const d = e.target.closest('[data-open]'); if (!d) return; const en = LIB[+d.dataset.open]; try { S.page = null; await openLibraryReplay(en.file, { map: en.map, player: en.player }); S.mode = 'analyze'; S.view = 'tables'; S.type = 'summary'; history.pushState(null, '', location.pathname + '#log/' + enc(en.file) + '/tables-summary'); renderAll(); } catch (err) { flash(err.message, true); } }; });
 };
 
 
@@ -2727,13 +2755,11 @@ document.addEventListener('click', e => {
 document.addEventListener('click', e => { const d = e.target.closest('[data-showall]'); if (!d) return; document.querySelectorAll(`#${d.dataset.showall} tr[hidden]`).forEach(t => t.hidden = false); d.remove(); });
 document.addEventListener('click', async e => {
   const d = e.target.closest('[data-openfile]'); if (!d || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return; e.preventDefault();
-  const file = d.dataset.openfile, have = S.runs.find(x => x.name === file);
-  const to = d.dataset.to || 'tables';
-  S.page = null; S.type = 'summary'; if (to === 'replay') { S.mode = 'replay'; } else { S.mode = 'analyze'; S.view = to; }
-  history.pushState(null, '', location.pathname + location.search + '#' + reportHash());
-  if (have) { S.A = have; S.seg = 0; S.range = null; S.cursor = have.R.startI; renderAll(); return; }
-  else { try { await openLibraryReplay(file, { map: d.dataset.map, player: d.dataset.player }); } catch (err) { flash(err.message, true); renderAll(); } }
-  scrollTo(0, 0);
+  const file = d.dataset.openfile, to = d.dataset.to || 'tables';
+  // opening a log is a normal navigation: the hash router loads the run, and back returns here
+  const h = '#' + logHash(file, to === 'replay' ? 'replay' : to + '-summary', d.dataset.map);
+  if (location.search) history.pushState(null, '', location.pathname + h); else if (location.hash !== h) { location.hash = h; return; }
+  readHash(); renderAll(); scrollTo(0, 0);
 });
 const ksfReplay = r => `https://ksf.surf/replays/${enc(r.map)}/${enc(r.file)}`;
 // a log's name opens its full report when the replay is stored, otherwise the player's breakdown on that map
@@ -2747,7 +2773,7 @@ function metricCell(r, k) {
 const isSnapshot = r => !!r.rank && !r.hosted && !r.local && !HOSTED.has(r.file);
 const hasRec = r => S.runs.some(x => x.name === r.file) || HOSTED.has(r.file) || LOCALREC.has(r.file) || (LIB && LIB.some(e => e.file === r.file));
 // a real address for every "open report" link, so ctrl/middle-click and "copy link" work; a plain click stays in the page
-const recHref = (r, to) => esc(`?rec=${encodeURIComponent(r.file)}${r.map ? '&map=' + encodeURIComponent(r.map) : ''}#${to === 'replay' ? 'replay' : (to || 'tables') + '-summary'}`);
+const recHref = (r, to) => esc('#' + logHash(r.file, to === 'replay' ? 'replay' : (to || 'tables') + '-summary', r.map));
 const openLink = (r, to, label, cls) => `<a href="${recHref(r, to)}" class="${cls || ''}" data-openfile="${esc(r.file)}" data-to="${to}" data-map="${esc(r.map)}" data-player="${esc(r.player)}">${label}</a>`;
 function reportCell(r) {
   if (hasRec(r)) return openLink(r, 'tables', 'Report') + ' · ' + openLink(r, 'replay', '▶ Replay');
@@ -3232,23 +3258,19 @@ PAGES.privacy = () => `<div class="doc"><h1>Privacy</h1>
 PAGES.notfound = () => `<div class="doc" style="text-align:center"><h1>Page not found</h1><p>That link doesn’t lead anywhere on KSFlogs.</p><p><a class="hbtn pri" href="#home">Go to the home page</a> <a class="hbtn" href="#maps">Browse maps</a></p></div>`;
 
 // ------------------------------------------------------------------ boot
-var BOOT_REC = null;   // var: renderAll may run before this line
 (async () => {
-  const want = BOOT_REC = safeRec(new URLSearchParams(location.search).get('rec'));
-  if (want && !location.hash) history.replaceState(null, '', location.pathname + location.search + '#tables-summary');
-  renderAcct(); checkSession();
-  const dataReady = Promise.all([loadLocalStore(), loadHosted(), loadLibrary()]);
-  dataReady.then(renderAcct);
+  const q = new URLSearchParams(location.search), want = safeRec(q.get('rec'));
   if (want) {
-    // a shared report: needs the full log list first, for its parses and to find the replay
-    $('#content').innerHTML = '<div style="padding:40px;color:#aaa;text-align:center">Loading report…</div>';
-    await dataReady;
-    try { await openLibraryReplay(want, { map: new URLSearchParams(location.search).get('map') || undefined }); BOOT_REC = null; return; }
-    catch (err) { console.error(err); flash(err.message, true); }
-    BOOT_REC = null;
-  }
+    // old share links (?rec=…#tables-summary / #replay) open that report; a stray ?rec on any other page is just dropped
+    const old = location.hash.slice(1), isView = !old || MODES.some(m => m[0] === old) || VIEWS.some(v => v[0] === old.split('-')[0]);
+    history.replaceState(null, '', isView ? cleanUrl(logHash(want, old || 'tables-summary', q.get('map'))) : location.pathname + location.hash);
+  } else if (location.search) history.replaceState(null, '', location.pathname + location.hash);
+  renderAcct(); checkSession();
+  // a report needs the full log list first, for its parses and to find the replay
+  const dataReady = DATA_READY = Promise.all([loadLocalStore(), loadHosted(), loadLibrary()]);
+  dataReady.then(renderAcct);
   readHashOnce();
-  if (!S.page) { history.replaceState(null, '', location.pathname + location.search + '#home'); readHash(); }
+  if (!S.page && !LOADING && !S.A) { history.replaceState(null, '', cleanUrl('home')); readHash(); }
   renderAll();
   dataReady.then(() => renderAll());
 })();

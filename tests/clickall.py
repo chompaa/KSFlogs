@@ -1,3 +1,4 @@
+import re
 # Click-through test: every view x tab, every page, link, menu and filter. Run: pip install playwright && playwright install chromium && python3 tests/clickall.py
 import asyncio, sys, json
 from playwright.async_api import async_playwright
@@ -76,7 +77,7 @@ async def main():
             await pg.wait_for_timeout(60)
         await pg.wait_for_timeout(2500)
         h=await pg.evaluate('location.hash'); print('SHARE #replay ->', h)
-        if h!='#replay' or not await pg.query_selector('#rv-play'): problems.append(('shared replay link lost its page',h))
+        if h.split('/')[2:3]!=['replay'] or not await pg.query_selector('#rv-play'): problems.append(('shared replay link lost its page',h))
         await pg.goto(BASE+'index.html?rec=replay_css_3737_0_712551_1797295436.rec'); await pg.wait_for_timeout(1500)
         views=['tables','timelines','events','queries']; types=['summary','gained','lost','strafes','ramps','angles','losses','resources','inputs']
         # click every view x type via the real buttons
@@ -86,7 +87,7 @@ async def main():
             for t in types:
                 await pg.click(f'#typeTabs .ttab[data-k="{t}"]'); await pg.wait_for_timeout(200)
                 r=await check(f'{v}/{t}')
-                if r['hash']!=f'#{v}-{t}': problems.append((f'{v}/{t} hash',r['hash']))
+                if not re.match(r'^#log/[^/]+\.rec/'+v+'-'+t+'(/|$)', r['hash']): problems.append((f'{v}/{t} hash',r['hash']))
                 if v=='timelines':
                     n=await pg.evaluate("document.querySelectorAll('.tl-names > div').length")
                     if n<3: problems.append((f'{v}/{t} timeline rows',n))
@@ -119,7 +120,7 @@ async def main():
         # events row -> replay
         await pg.goto(BASE+'index.html?rec=replay_css_3737_0_712551_1797295436.rec#events-summary'); await pg.wait_for_timeout(1200)
         await pg.click('#ev-f [data-t="Press"]'); await pg.click('#ev-b tr td:nth-child(3)'); await pg.wait_for_timeout(500)
-        if (await pg.evaluate('location.hash'))!='#replay': problems.append(('events row->replay', await pg.evaluate('location.hash')))
+        if not (await pg.evaluate('location.hash')).split('/')[2:3]==['replay']: problems.append(('events row->replay', await pg.evaluate('location.hash')))
         # boss menu, player name, X
         await pg.click('#modeTabs .itab[data-k="analyze"]')
         await pg.click('#boss'); await pg.wait_for_timeout(100); await pg.click('#menu div[data-k="0"]'); await pg.wait_for_timeout(500)
@@ -161,6 +162,20 @@ async def main():
         await pg.click('#shareLnk') if await pg.query_selector('#shareLnk') else problems.append(('no share link',''))
         # report Rankings mode link to player breakdown
         await pg.click('#modeTabs .itab[data-k="rankings"]'); await pg.wait_for_timeout(400); await pg.click('#content a.plink'); await pg.wait_for_timeout(400); print('RANK->', await pg.evaluate('location.hash'))
+        # history: every report tab is a step, back/forward walk them, and a reload of any step shows the same run
+        F='replay_css_3737_0_712551_1797295436.rec'
+        await pg.goto(BASE+'index.html#log/'+F+'/tables-summary'); await pg.wait_for_timeout(1800)
+        await pg.click('#modeTabs .itab[data-k="replay"]'); await pg.wait_for_timeout(900)
+        await pg.click('a[href="#maps"] >> nth=0'); await pg.wait_for_timeout(500)
+        steps=[await pg.evaluate('location.hash')]
+        await pg.go_back(); await pg.wait_for_timeout(900); steps.append(await pg.evaluate('location.hash'))
+        rv=bool(await pg.query_selector('#rv-play'))
+        await pg.go_back(); await pg.wait_for_timeout(900); steps.append(await pg.evaluate('location.hash'))
+        tb=await pg.evaluate("getComputedStyle(document.querySelector('#rep')).display")!='none'
+        await pg.go_forward(); await pg.wait_for_timeout(900); steps.append(await pg.evaluate('location.hash'))
+        await pg.reload(); await pg.wait_for_timeout(2000); rel=await pg.evaluate("(KSFDEBUG().S.A||{}).name"); rvr=bool(await pg.query_selector('#rv-play'))
+        print('HISTORY', steps, rv, tb, rel, rvr, 'search=', await pg.evaluate('location.search'))
+        if steps[0]!='#maps' or steps[1].split('/')[2:3]!=['replay'] or not rv or '/tables-summary' not in steps[2] or not tb or steps[3].split('/')[2:3]!=['replay'] or rel!=F or not rvr or await pg.evaluate('location.search'): problems.append(('history walk',steps,rv,tb,rel,rvr))
         # back button returns to report
         await pg.go_back(); await pg.wait_for_timeout(500); print('BACK ->', await pg.evaluate('location.hash'), await pg.evaluate("getComputedStyle(document.querySelector('#rep')).display"))
         # unknown routes
@@ -185,7 +200,7 @@ async def main():
         # report links are real addresses (ctrl/middle-click work)
         await pg.goto(BASE+'index.html#map/surf_lovetunnel'); await pg.wait_for_timeout(900)
         href=await pg.evaluate("document.querySelector('a[data-openfile]').getAttribute('href')"); print('REPORT HREF', href)
-        if not href.startswith('?rec='): problems.append(('report link href',href))
+        if not re.match(r'^#log/[^/]+\.rec/tables-summary', href): problems.append(('report link href',href))
         # keyboard: "/" focuses the home search, arrows + Enter pick a suggestion
         await pg.goto(BASE+'index.html#home'); await pg.wait_for_timeout(900); await pg.click('.hero h1') if await pg.query_selector('.hero h1') else None
         await pg.keyboard.press('/'); await pg.wait_for_timeout(100)

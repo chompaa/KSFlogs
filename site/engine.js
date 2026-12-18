@@ -504,13 +504,14 @@
     if (!isFinite(zRef)) { zRef = Infinity; for (let i = 0; i < N; i++) if (F.z[i] < zRef) zRef = F.z[i]; }
     T.Eu = new Float32Array(N);
     for (let i = 0; i < N; i++) T.Eu[i] = Math.sqrt(Math.max(0, T.spd3[i] * T.spd3[i] + 2 * g * (F.z[i] - zRef)));
-    // KSF's in-game energy: the same sum, but measured from the height you last left the ground at (a jump or bhop, the
-    // zone exit, a teleport). It resets at each of those, and can go below zero after a long descent (shown signed).
+    // KSF's in-game energy (ksf.surf replay viewer, SurfTimer HUD): height-equivalent energy in units,
+    // v²/2g + (z − z₀), z₀ = height at the zone exit, reset at each jump/bhop (jump pressed while on the ground).
+    // Matches ksf.surf tick for tick (surf_lovetunnel: 141 at the exit, 111 at the bottom of the first ramp).
     T.Ek = new Float32Array(N);
     for (let i = 0, zj = F.z[0]; i < N; i++) {
       const k = T.kind[i], kp = i ? T.kind[i - 1] : k;
-      if (i <= startI || k === KIND.TELEPORT || kp === KIND.TELEPORT || ((kp === KIND.GROUND || kp === KIND.FLOOR) && k === KIND.AIR)) zj = F.z[i];
-      const raw = T.spd3[i] * T.spd3[i] + 2 * g * (F.z[i] - zj); T.Ek[i] = raw < 0 ? -Math.sqrt(-raw) : Math.sqrt(raw);
+      if (i <= startI || ((kp === KIND.GROUND || kp === KIND.FLOOR) && k === KIND.AIR && (F.buttons[i] & IN.JUMP || F.buttons[i - 1] & IN.JUMP))) zj = F.z[i];
+      T.Ek[i] = T.spd3[i] * T.spd3[i] / (2 * g) + F.z[i] - zj;
     }
     // under sv_maxvelocity no speed beyond √2·cap can be held horizontally: energy above that only helps while it stays height
     const capCeil = opt.maxvel > 0 ? opt.maxvel * Math.SQRT2 : Infinity;
