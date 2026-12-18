@@ -1428,6 +1428,54 @@ function mapIndexQuery(M, C, Nn, cells, big, key) {
   }
   return { Nn, near, seg, nT };
 }
+// The slit between two ramp faces, from the map's triangles: the line where the two face planes meet, clipped to the
+// part both plates actually cover (so it stops at the ramp's edges). p = where the player crossed; n0/n1 = the faces'
+// normals. Returns { a, b } (endpoints) or null when the faces can't be found near p.
+function seamFromGeo(M, ix, p, n0, n1) {
+  const P = M.pos, I = M.idx, Nn = ix.Nn, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  // the plane of each face nearest the player's crossing (same normal, within 48 u), and its triangles
+  const pick = n => {
+    let bestD = Infinity, d0 = NaN; const tris = [];
+    ix.near(p, 700, t => { const tn = [Nn[t * 3], Nn[t * 3 + 1], Nn[t * 3 + 2]]; if (Math.abs(dot(tn, n)) < 0.9995) return; tris.push(t); const a = I[t * 3] * 3, d = n[0] * P[a] + n[1] * P[a + 1] + n[2] * P[a + 2], off = Math.abs(d - dot(n, p)); if (off < bestD) { bestD = off; d0 = d; } });
+    if (!(bestD < 48)) return null;
+    return { d: d0, tris: tris.filter(t => { const a = I[t * 3] * 3; return Math.abs(n[0] * P[a] + n[1] * P[a + 1] + n[2] * P[a + 2] - d0) < 1; }) };
+  };
+  const f0 = pick(n0), f1 = pick(n1); if (!f0 || !f1) return null;
+  const e = [n0[1] * n1[2] - n0[2] * n1[1], n0[2] * n1[0] - n0[0] * n1[2], n0[0] * n1[1] - n0[1] * n1[0]], el = Math.hypot(...e); if (el < 1e-4) return null;
+  e[0] /= el; e[1] /= el; e[2] /= el;
+  const c = dot(n0, n1), det = 1 - c * c, k0 = (f0.d - f1.d * c) / det, k1 = (f1.d - f0.d * c) / det;
+  const x0 = [k0 * n0[0] + k1 * n1[0], k0 * n0[1] + k1 * n1[1], k0 * n0[2] + k1 * n1[2]];
+  const sP = dot([p[0] - x0[0], p[1] - x0[1], p[2] - x0[2]], e);
+  // the stretch of the line inside each triangle of a face (clip against its 3 edges, 1.5 u of slack), merged
+  const cover = (f, n) => {
+    const iv = [];
+    for (const t of f.tris) {
+      let lo = -Infinity, hi = Infinity;
+      const v = [0, 1, 2].map(j => { const a = I[t * 3 + j] * 3; return [P[a], P[a + 1], P[a + 2]]; });
+      for (let j = 0; j < 3 && lo <= hi; j++) {
+        const A = v[j], B = v[(j + 1) % 3], Cc = v[(j + 2) % 3], ed = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
+        let m = [n[1] * ed[2] - n[2] * ed[1], n[2] * ed[0] - n[0] * ed[2], n[0] * ed[1] - n[1] * ed[0]]; const ml = Math.hypot(...m) || 1; m = m.map(q => q / ml);
+        if (dot(m, [Cc[0] - A[0], Cc[1] - A[1], Cc[2] - A[2]]) < 0) m = m.map(q => -q);
+        // m·(x0 + s e − A) ≥ −1.5
+        const a0 = dot(m, [x0[0] - A[0], x0[1] - A[1], x0[2] - A[2]]) + 1.5, b0 = dot(m, e);
+        if (Math.abs(b0) < 1e-9) { if (a0 < 0) hi = -Infinity; continue; }
+        const s0 = -a0 / b0; if (b0 > 0) lo = Math.max(lo, s0); else hi = Math.min(hi, s0);
+      }
+      if (lo < hi && isFinite(lo) && isFinite(hi)) iv.push([lo, hi]);
+    }
+    iv.sort((a, b) => a[0] - b[0]); const out = [];
+    for (const r of iv) { const L = out[out.length - 1]; if (L && r[0] <= L[1] + 2) L[1] = Math.max(L[1], r[1]); else out.push(r.slice()); }
+    return out;
+  };
+  const c0 = cover(f0, n0), c1 = cover(f1, n1), both = [];
+  for (const a of c0) for (const b of c1) { const lo = Math.max(a[0], b[0]), hi = Math.min(a[1], b[1]); if (hi - lo > 8) both.push([lo, hi]); }
+  if (!both.length) return null;
+  // the piece of the slit the player crossed (or the nearest one within 96 u)
+  let seg = null, bd = Infinity; for (const r of both) { const d = sP < r[0] ? r[0] - sP : sP > r[1] ? sP - r[1] : 0; if (d < bd) { bd = d; seg = r; } }
+  if (bd > 96) return null;
+  const at = s => [x0[0] + e[0] * s, x0[1] + e[1] * s, x0[2] + e[2] * s];
+  return { a: at(seg[0]), b: at(seg[1]) };
+}
 // would this path (origins, tick by tick) put the hull into a wall, ceiling or floor where the real path didn't?
 function pathBlocked(ix, pts, ref) {
   const hits = (a, b) => {
@@ -1724,8 +1772,11 @@ function* coachSteps(A) {
     // The hull touches a plane with its lowest corner, so the surface point is the origin minus 16·(|nx|+|ny|) along n.
     {
       const tapAt = best.taps === 'strafe' ? new Set(segs.slice(1).filter((_, j) => j % best.m === best.ph).map(g => g.a)) : null;
-      target.seams = seams.map(x => { const q = x.r1.a, n = [x.r1.nx, x.r1.ny, x.r1.nz], d = 16 * (Math.abs(n[0]) + Math.abs(n[1]));
-        return { p: [F.x[q] - n[0] * d, F.y[q] - n[1] * d, F.z[q] - n[2] * d], e: x.seam, n, tap: tapAt ? tapAt.has(q) : false }; });
+      target.seams = seams.map(x => { const q = x.r1.a, n = [x.r1.nx, x.r1.ny, x.r1.nz], n0 = [x.r0.nx, x.r0.ny, x.r0.nz], d = 16 * (Math.abs(n[0]) + Math.abs(n[1]));
+        const p = [F.x[q] - n[0] * d, F.y[q] - n[1] * d, F.z[q] - n[2] * d], o = { p, e: x.seam, n, tap: tapAt ? tapAt.has(q) : false };
+        // with the map loaded: the real slit (where the two plates meet, clipped to the ramp)
+        if (geo) { const g = seamFromGeo(geoM, geo, p, n0, n); if (g) { o.a = g.a; o.b = g.b; o.n = [(n0[0] + n[0]) / 2, (n0[1] + n[1]) / 2, (n0[2] + n[2]) / 2]; } }
+        return o; });
     }
     for (const x of headOn.slice(0, 1)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
     const fx = seams[0];
@@ -2644,16 +2695,23 @@ function initReplay() {
     if (!seamMesh.has(m)) {
       const grp = new THREE.Group();
       for (const sm of m.target.seams) {
-        const [px, py, pz] = sm.p, [ex, ey, ez] = sm.e, [nx, ny, nz] = sm.n;
-        // across = n × e (in the surface), the strip is 6 u wide and 400 u long, lifted 1.5 u off the face
-        let ax = ny * ez - nz * ey, ay = nz * ex - nx * ez, az = nx * ey - ny * ex; const al = Math.hypot(ax, ay, az) || 1; ax /= al; ay /= al; az /= al;
-        const L = 220, W = 9, lift = 3, pt = (s, w) => V3(px + ex * s + ax * w + nx * lift, py + ey * s + ay * w + ny * lift, pz + ez * s + az * w + nz * lift);
-        const v = [pt(-L, -W), pt(L, -W), pt(L, W), pt(-L, -W), pt(L, W), pt(-L, W)], pos = [];
-        for (const q of v) pos.push(q.x, q.y, q.z);
-        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-        // drawn on top: the surface point is estimated from the hull, a few units can hide it under the face
-        const mat = new THREE.MeshBasicMaterial({ color: sm.tap ? 0xff3df0 : 0xffffff, transparent: true, opacity: sm.tap ? 0.95 : 0.6, side: THREE.DoubleSide, depthWrite: false, depthTest: false });
-        const mesh = new THREE.Mesh(g, mat); mesh.renderOrder = 9; grp.add(mesh);
+        // the slit from the map (exact, clipped to the ramp) or, without the map, ±150 u around the crossing
+        let A, B; const [ex, ey, ez] = sm.e;
+        if (sm.a) { A = sm.a; B = sm.b; } else { const [px, py, pz] = sm.p; A = [px - ex * 150, py - ey * 150, pz - ez * 150]; B = [px + ex * 150, py + ey * 150, pz + ez * 150]; }
+        const nl = Math.hypot(...sm.n) || 1, nx = sm.n[0] / nl, ny = sm.n[1] / nl, nz = sm.n[2] / nl;
+        const dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2], len = Math.hypot(dx, dy, dz) || 1, ux = dx / len, uy = dy / len, uz = dz / len;
+        let ax = ny * uz - nz * uy, ay = nz * ux - nx * uz, az = nx * uy - ny * ux; const al = Math.hypot(ax, ay, az) || 1; ax /= al; ay /= al; az /= al;
+        // tap seams: bold 10 u black/white dashes; the others: a thin, quieter dashed line
+        const W = sm.tap ? 5 : 2, lift = sm.a ? 0.8 : 3, dash = sm.tap ? 14 : 10, pos = [[], []];
+        const pt = (s, w) => V3(A[0] + ux * s + ax * w + nx * lift, A[1] + uy * s + ay * w + ny * lift, A[2] + uz * s + az * w + nz * lift);
+        for (let s0 = 0, k = 0; s0 < len; s0 += dash, k++) {
+          const s1 = Math.min(len, s0 + dash), q = [pt(s0, -W), pt(s1, -W), pt(s1, W), pt(s0, -W), pt(s1, W), pt(s0, W)];
+          for (const v of q) pos[k & 1].push(v.x, v.y, v.z);
+        }
+        const mk = (arr, color, op) => { if (!arr.length) return; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+          const mat = new THREE.MeshBasicMaterial({ color, transparent: op < 1, opacity: op, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6, depthTest: !!sm.a });
+          const mesh = new THREE.Mesh(g, mat); mesh.renderOrder = 9; grp.add(mesh); };
+        mk(pos[0], 0xffffff, sm.tap ? 1 : 0.75); mk(pos[1], 0x0b0b0b, sm.tap ? 1 : 0.6);
       }
       scene.add(grp); seamMesh.set(m, grp);
     }
