@@ -2193,7 +2193,7 @@ async function coachCompareRun(A) {
       for (let q = qf; q <= Math.min(zb.b, sk.qr + 60); q++) { pts.push([FB.x[q], FB.y[q], FB.z[q]]); face.push(TB.kind[q] === K.RAMP ? [TB.nx[q], TB.ny[q], TB.nz[q]] : null); spd.push(TB.spd[q]); }
       const tAt = i => (T.t[i] - T.t[R.startI]).toFixed(2);
       A._cmp.push({ kind: 'cmp', i: f, i2: sk.b + 20, focus: sk.a, dv: 0, sec: sk.saves, worth: sk.saves, who: name, zone: za.name, t: T.t[sk.a] - T.t[R.startI],
-        target: { line: { f, pts, face, spd, cross: null, nN: null, gold: true }, who: name, skip: { view } },
+        target: { line: { f, pts, face, spd, cross: null, nN: null, gold: true }, who: name, skip: { view, mine: [sk.a, sk.b], theirs: [sk.ql - qf, sk.qr - qf] } },
         title: `${za.name}: ${name} skips this part (${sk.saves.toFixed(2)} s faster)`,
         body: `From ${tAt(sk.a)} s to ${tAt(sk.b)} s you ride a part of the map ${name} never goes near: they leave your route here and rejoin it ${sk.their.toFixed(2)} s later, where it takes you ${sk.my.toFixed(2)} s. That’s a different route (a skip), not a worse line on the same ramps.`,
         tips: [`The camera pulls back here to show both routes: yours, and ${name}’s in gold`, `${name} leaves your route at ${f0(TB.spd[sk.ql])} u/s, ${f0(FB.z[sk.ql] - F.z[sk.a - 1])} units ${FB.z[sk.ql] >= F.z[sk.a - 1] ? 'higher' : 'lower'} than you were when you went the other way`, `Learn the skip from ${name}’s replay: open it from the map page and watch from ${((sk.ql - RB.startI) * dt).toFixed(2)} s`] });
@@ -2562,6 +2562,7 @@ function initReplay() {
       sug.visible = !!d; if (d) { sug.position.copy(hull.position); sug.setDirection(V3(d[0], d[1], d[2]).normalize()); }
       showLine(live && m.target && m.target.line ? m : null, i, fr);
       showSeams(live && m.target && m.target.seams ? m : null);
+      showSkip(live && m.target && m.target.skip ? m : null);
       setH(E.meter, live && RV.cine.phase === 'play' ? cineMeter(m, i) : '');
     }
     else if (RV.cam === 'pov') { cam.fov = 90; cam.position.copy(eye); cam.lookAt(eye.clone().add(look)); }
@@ -2638,6 +2639,24 @@ function initReplay() {
       scene.add(grp); seamMesh.set(m, grp);
     }
   }
+  // a skip: both routes drawn through walls (yours pink, theirs gold) with markers where they leave and rejoin yours
+  const skipMesh = new Map();
+  function showSkip(m) {
+    for (const [k, g] of skipMesh) g.visible = m && k === m;
+    if (!m) { cam.up.set(0, 1, 0); return; }
+    if (skipMesh.has(m)) return;
+    const grp = new THREE.Group(), S0 = m.target.skip, L = m.target.line;
+    const tube = (pts, color) => {
+      const v = []; for (let k = 0; k < pts.length; k += 2) v.push(V3(pts[k][0], pts[k][1], pts[k][2] + 36));
+      if (v.length < 2) return;
+      const mesh = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(v), Math.min(600, v.length * 2), 14, 6, false), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.9 }));
+      mesh.renderOrder = 10; grp.add(mesh);
+    };
+    const mine = []; for (let i = Math.max(1, S0.mine[0] - 30); i <= Math.min(N - 1, S0.mine[1] + 30); i++) mine.push([F.x[i], F.y[i], F.z[i]]);
+    tube(mine, 0xff3df0); tube(L.pts.slice(Math.max(0, S0.theirs[0] - 30), S0.theirs[1] + 30), 0xe5cc80);
+    for (const k of [S0.theirs[0], S0.theirs[1]]) { const p = L.pts[Math.min(L.pts.length - 1, k)]; if (!p) continue; const b = new THREE.Mesh(new THREE.SphereGeometry(40, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.85 })); b.position.copy(V3(p[0], p[1], p[2] + 36)); b.renderOrder = 11; grp.add(b); }
+    scene.add(grp); skipMesh.set(m, grp);
+  }
   function showLine(m, i, fr) {
     for (const [k, mesh] of lineMesh) mesh.visible = m && k === m;
     lineDot.visible = false; if (!m) return;
@@ -2675,10 +2694,14 @@ function initReplay() {
     let a, dist, h;
     if (m.kind === 'cmp' && m.target && m.target.skip) {
       // a skip: a wide, high shot over both routes (the player's camera can't see the gold line from where they are)
-      const V = m.target.skip.view, ang = V.ang + 0.25 * Math.sin(cine.clock * 0.15), d = V.r * 1.25;
-      const cpos = unblock(V3(V.c[0], V.c[1], V.c[2]), V3(V.c[0] + Math.cos(ang) * d, V.c[1] + Math.sin(ang) * d, V.c[2] + V.r * 1.1));
+      // straight down from well above both routes (they're drawn through walls); the look point is shifted so the
+      // routes sit left of the info card
+      const V = m.target.skip.view, ang = V.ang + 0.15 * Math.sin(cine.clock * 0.12), h = V.r * 2.1 + 200;
+      const cpos = V3(V.c[0] - Math.cos(ang) * V.r * 0.25, V.c[1] - Math.sin(ang) * V.r * 0.25, V.c[2] + h);
       if (!camPos || cine.cut) { camPos = cpos.clone(); cine.cut = false; } else camPos.lerp(cpos, 1 - Math.exp(-(cine.ms || 16) / 400));
-      cam.fov = 62; cam.position.copy(camPos); cam.lookAt(V3(V.c[0], V.c[1], V.c[2]));
+      cam.fov = 62; cam.position.copy(camPos);
+      const right = ang - Math.PI / 2;   // screen-right when looking down along ang
+      cam.up.set(Math.cos(ang), 0, -Math.sin(ang)); cam.lookAt(V3(V.c[0] + Math.cos(right) * V.r * 0.45, V.c[1] + Math.sin(right) * V.r * 0.45, V.c[2]));
       return;
     }
     if (m.kind === 'ramp' || m.kind === 'rampHold' || m.kind === 'rampTech' || m.kind === 'slam') {
@@ -2688,6 +2711,7 @@ function initReplay() {
     } else if (m.kind === 'pre') { a = v + Math.PI * 0.78 + cine.clock * 0.12; dist = 360 - 60 * slow; h = 170; }
     else if (m.kind === 'grid') { a = v + Math.PI + 0.3 * Math.sin(cine.clock * 0.2); dist = 260; h = 520 - 80 * slow; }   // high and behind: shows the heading against the grid
     else { a = v + Math.PI * 0.82 + 0.5 * Math.sin(cine.clock * 0.2); dist = 390 - 120 * slow; h = 130 + 40 * slow; }
+    cam.up.set(0, 1, 0);   // (a skip shot turns it)
     const fr = cine.t - i, px = lerpA(F.x, i, fr), py = lerpA(F.y, i, fr), pz = lerpA(F.z, i, fr);
     const target = unblock(V3(px, py, pz + 48), V3(px + Math.cos(a) * dist, py + Math.sin(a) * dist, pz + h));
     if (!camPos || cine.cut) { camPos = target.clone(); cine.cut = false; } else camPos.lerp(target, 1 - Math.exp(-(cine.ms || 16) / 220));
@@ -2782,7 +2806,7 @@ function initReplay() {
     if (!cine) return;
     cancelAnimationFrame(cine.raf); cine = null; RV.cine = null; camPos = null;
     host.classList.remove('cine'); ['#cine-title', '#cine-card', '#cine-out'].forEach(s => $(s).classList.remove('on')); setH(E.meter, ''); $('#cine-ctl').innerHTML = '';
-    $('#rv-coach').textContent = '🎬 Coach this run'; sug.visible = false; showLine(null); showSeams(null); frame();
+    $('#rv-coach').textContent = '🎬 Coach this run'; sug.visible = false; showLine(null); showSeams(null); showSkip(null); frame();
   }
   host.addEventListener('click', e => {
     if (!cine) return;
