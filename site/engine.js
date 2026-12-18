@@ -497,7 +497,14 @@
       else lossesM.push(Object.assign({ i2: l.i, ticks: 1 }, l));
     }
 
-    const res = { rec, opt, T, maxvel: opt.maxvel, staged: stagedLog, segments, stages, strafes, ramps: rampsF, losses: lossesM, startI, endI, yawUnit, KIND, KIND_NAMES };
+    // Energy in speed units: the speed you would have if all your height above the run's lowest touched surface turned into
+    // speed, √(v² + 2g·(z − zRef)). Being higher with less speed can be worth as much as being lower and faster; this says how much.
+    let zRef = Infinity;
+    for (let i = Math.max(0, startI); i <= Math.min(N - 1, endI); i++) { const k = T.kind[i]; if ((k === KIND.RAMP || k === KIND.GROUND || k === KIND.FLOOR) && F.z[i] < zRef) zRef = F.z[i]; }
+    if (!isFinite(zRef)) { zRef = Infinity; for (let i = 0; i < N; i++) if (F.z[i] < zRef) zRef = F.z[i]; }
+    T.Eu = new Float32Array(N);
+    for (let i = 0; i < N; i++) T.Eu[i] = Math.sqrt(Math.max(0, T.spd3[i] * T.spd3[i] + 2 * g * (F.z[i] - zRef)));
+    const res = { rec, opt, T, maxvel: opt.maxvel, zRef, staged: stagedLog, segments, stages, strafes, ramps: rampsF, losses: lossesM, startI, endI, yawUnit, KIND, KIND_NAMES };
     res.stats = (a, b) => segStats(res, a, b);
     return res;
   }
