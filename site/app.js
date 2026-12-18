@@ -1444,10 +1444,10 @@ function seamFromGeo(M, ix, p, n0, n1) {
       // a face is many triangles whose stored planes differ by rounding (far from the origin a tiny normal difference
       // moves d by units), so they're grouped by their distance from the crossing point, not by d
       const a = I[t * 3] * 3, d = tn[0] * P[a] + tn[1] * P[a + 1] + tn[2] * P[a + 2], off = d - dot(tn, p); cand.push({ t, tn, d, off });
-      if (Math.abs(off) > 48) return;
+      if (Math.abs(off) > 6) return;   // at a slit the crossing point lies on both faces
       let pl = planes.find(x => dot(x.tn, tn) > 0.99993 && Math.abs(x.off - off) < 1.5); if (!pl) planes.push(pl = { tn, d, off, c: dot(tn, n) }); });
     if (!planes.length) return null;
-    planes.sort((x, y) => y.c - x.c); const best = planes[0];
+    planes.sort((x, y) => y.c - x.c); const best = planes[0]; if (best.c < 0.9995) return null;
     return { n: best.tn, d: best.d, tris: cand.filter(x => dot(x.tn, best.tn) > 0.99993 && Math.abs(x.off - best.off) < 1.5).map(x => x.t) };
   };
   const f0 = pick(n0), f1 = pick(n1); if (!f0 || !f1) return null;
@@ -1784,11 +1784,21 @@ function* coachSteps(A) {
     // The hull touches a plane with its lowest corner, so the surface point is the origin minus 16·(|nx|+|ny|) along n.
     {
       const tapAt = best.taps === 'strafe' ? new Set(segs.slice(1).filter((_, j) => j % best.m === best.ph).map(g => g.a)) : null;
-      target.seams = seams.map(x => { const q = x.r1.a, n = [x.r1.nx, x.r1.ny, x.r1.nz], n0 = [x.r0.nx, x.r0.ny, x.r0.nz], d = 16 * (Math.abs(n[0]) + Math.abs(n[1]));
-        const p = [F.x[q] - n[0] * d, F.y[q] - n[1] * d, F.z[q] - n[2] * d], o = { p, e: x.seam, n, tap: tapAt ? tapAt.has(q) : false };
-        // with the map loaded: the real slit (where the two plates meet, clipped to the ramp)
-        if (geo) { const g = seamFromGeo(geoM, geo, p, n0, n); if (g) { o.a = g.a; o.b = g.b; o.n = g.n; } }
-        return o; });
+      // every slit actually crossed: each change of face between ramp ticks over the ride (the coach's seam list merges
+      // faces closer than ~2°, so it can skip slits). A slit is marked bold where the best method taps.
+      const out = []; let prev = -1;
+      for (let i = A0 - 2; i <= B0 && out.length < 40; i++) {
+        if (T.kind[i] !== K.RAMP) continue;
+        if (prev >= 0 && T.nx[i] * T.nx[prev] + T.ny[i] * T.ny[prev] + T.nz[i] * T.nz[prev] < 0.99995 && i - prev <= 6) {
+          const n0 = [T.nx[prev], T.ny[prev], T.nz[prev]], n = [T.nx[i], T.ny[i], T.nz[i]], d = 16 * (Math.abs(n[0]) + Math.abs(n[1]));
+          let e = [n0[1] * n[2] - n0[2] * n[1], n0[2] * n[0] - n0[0] * n[2], n0[0] * n[1] - n0[1] * n[0]]; const el = Math.hypot(...e) || 1; e = e.map(q => q / el);
+          const p = [F.x[i] - n[0] * d, F.y[i] - n[1] * d, F.z[i] - n[2] * d], o = { p, e, n, tap: tapAt ? [...tapAt].some(t => t >= prev - 3 && t <= i + 3) : false };
+          if (geo) { const g = seamFromGeo(geoM, geo, p, n0, n); if (g) { o.a = g.a; o.b = g.b; o.n = g.n; } }
+          out.push(o);
+        }
+        prev = i;
+      }
+      target.seams = out;
     }
     for (const x of headOn.slice(0, 1)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
     const fx = seams[0];
