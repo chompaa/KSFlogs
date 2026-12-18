@@ -504,7 +504,17 @@
     if (!isFinite(zRef)) { zRef = Infinity; for (let i = 0; i < N; i++) if (F.z[i] < zRef) zRef = F.z[i]; }
     T.Eu = new Float32Array(N);
     for (let i = 0; i < N; i++) T.Eu[i] = Math.sqrt(Math.max(0, T.spd3[i] * T.spd3[i] + 2 * g * (F.z[i] - zRef)));
-    const res = { rec, opt, T, maxvel: opt.maxvel, zRef, staged: stagedLog, segments, stages, strafes, ramps: rampsF, losses: lossesM, startI, endI, yawUnit, KIND, KIND_NAMES };
+    // KSF's in-game energy: the same sum, but measured from the height you last left the ground at (a jump or bhop, the
+    // zone exit, a teleport). It resets at each of those, and can go below zero after a long descent (shown signed).
+    T.Ek = new Float32Array(N);
+    for (let i = 0, zj = F.z[0]; i < N; i++) {
+      const k = T.kind[i], kp = i ? T.kind[i - 1] : k;
+      if (i <= startI || k === KIND.TELEPORT || kp === KIND.TELEPORT || ((kp === KIND.GROUND || kp === KIND.FLOOR) && k === KIND.AIR)) zj = F.z[i];
+      const raw = T.spd3[i] * T.spd3[i] + 2 * g * (F.z[i] - zj); T.Ek[i] = raw < 0 ? -Math.sqrt(-raw) : Math.sqrt(raw);
+    }
+    // under sv_maxvelocity no speed beyond √2·cap can be held horizontally: energy above that only helps while it stays height
+    const capCeil = opt.maxvel > 0 ? opt.maxvel * Math.SQRT2 : Infinity;
+    const res = { rec, opt, T, maxvel: opt.maxvel, zRef, capCeil, staged: stagedLog, segments, stages, strafes, ramps: rampsF, losses: lossesM, startI, endI, yawUnit, KIND, KIND_NAMES };
     res.stats = (a, b) => segStats(res, a, b);
     return res;
   }

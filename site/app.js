@@ -982,7 +982,7 @@ V.summary = () => {
   const pm = P.metrics, tp = P.time;
   const kp = (l, v, d, p, tip) => `<div${tipAttr(tip)}><div class="l">${l}</div><div class="v num" style="color:${isFinite(p) ? QCOL(p) : '#fff'}">${v}</div><div class="d">${d}${isFinite(p) ? ` · parse ${Math.floor(p)}` : ''}</div></div>`;
   const mt = k => { const m = METRICS.find(x => x.k === k); return m ? metricTip(m, pm[k]) : ptip('Average Speed Performance Comparison', pm.avg.p, pm.avg.scope, pm.avg.n); };
-  return runCard(A) + (A.map && !isMe(runPid(A)) ? meStrip(A.map, A.ref ? A.ref.time : A.sum.ticks * 0.015) : '') + graphPanel({ a, b, height: 190, yLabel: 'Speed (u/s)', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal speed', C.s1], ['3D speed', C.s2], ['Energy (speed + height)', '#e5cc80'], ['Ramp contact', 'rgba(0,168,136,.6)'], ['Slammed board', 'rgba(235,98,99,.7)']], series: [{ name: 'Energy', color: '#e5cc80', get: i => T.Eu[i], width: 1 }, { name: '3D speed', color: C.s2, get: i => T.spd3[i], width: 1.2 }, { name: 'Horizontal', color: C.s1, get: i => T.spd[i], fill: true }] }) +
+  return runCard(A) + (A.map && !isMe(runPid(A)) ? meStrip(A.map, A.ref ? A.ref.time : A.sum.ticks * 0.015) : '') + graphPanel({ a, b, height: 190, yLabel: 'Speed (u/s)', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal speed', C.s1], ['3D speed', C.s2], ['Energy (speed + height)', '#e5cc80'], ...(nearCeil(R) ? [['Maxvel ceiling', '#ff6b6b']] : []), ['Ramp contact', 'rgba(0,168,136,.6)'], ['Slammed board', 'rgba(235,98,99,.7)']], series: [{ name: 'Energy', color: '#e5cc80', get: i => T.Eu[i], width: 1 }, ...(nearCeil(R) ? [{ name: 'Maxvel ceiling', color: '#ff6b6b', get: () => R.capCeil, width: 0.8 }] : []), { name: '3D speed', color: C.s2, get: i => T.spd3[i], width: 1.2 }, { name: 'Horizontal', color: C.s1, get: i => T.spd[i], fill: true }] }) +
   `<div class="kp">
     ${S.range || R.segments[S.seg].kind !== 'run' ? kp('Time', tfmt(s.time), `${s.ticks} ticks`, NaN) : kp('Time', tfmt(s.time), tp && tp.note ? esc(tp.note) : `${s.ticks} ticks`, tp && tp.p, tp && tp.tip)}
     ${kp('Avg speed', f0(s.avgSpd), `u/s · ${f1(s.avgSpd * .015)} units/tick`, pm.avg.p, mt('avg'))}
@@ -1107,7 +1107,7 @@ V.losses = () => {
 V.resources = () => {
   const R = S.A.R, T = R.T, F = R.rec.frames, [a, b] = cur();
   const KE = i => .5 * T.spd3[i] ** 2, PE = i => R.opt.gravity * (F.z[i] - F.z[R.startI]);
-  return graphPanel({ a, b, height: 190, yLabel: 'u/s', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal', C.s1], ['3D', C.s2], ['Energy (speed + height)', '#e5cc80']], series: [{ name: 'Horizontal', color: C.s1, get: i => T.spd[i] }, { name: '3D', color: C.s2, get: i => T.spd3[i], width: 1.1 }, { name: 'Energy', color: '#e5cc80', get: i => T.Eu[i], width: 1.1 }], extra: i => `<div style="color:#aaa">${f2(T.spd3[i] * .015)} units/tick · vx ${f0(F.vx[i])} vy ${f0(F.vy[i])} vz ${f0(F.vz[i])}</div>` }) +
+  return graphPanel({ a, b, height: 190, yLabel: 'u/s', markers: zoneMarkers(), bands: rampBands(), legend: [['Horizontal', C.s1], ['3D', C.s2], ['Energy (speed + height)', '#e5cc80'], ['KSF energy (from last jump)', '#8a7a45'], ...(nearCeil(R) ? [['Maxvel ceiling', '#ff6b6b']] : [])], series: [{ name: 'Horizontal', color: C.s1, get: i => T.spd[i] }, { name: '3D', color: C.s2, get: i => T.spd3[i], width: 1.1 }, { name: 'Energy', color: '#e5cc80', get: i => T.Eu[i], width: 1.1 }, { name: 'KSF energy', color: '#8a7a45', get: i => T.Ek[i], width: 1 }, ...(nearCeil(R) ? [{ name: 'Maxvel ceiling', color: '#ff6b6b', get: () => R.capCeil, width: 0.8 }] : [])], extra: i => `<div style="color:#aaa">${f2(T.spd3[i] * .015)} units/tick · vx ${f0(F.vx[i])} vy ${f0(F.vy[i])} vz ${f0(F.vz[i])}</div>` }) +
     panel('Energy', 'kinetic ½v², potential g·Δz and their sum (thousands of u²/s²) — the total only drops to walls, seams, slams and the velocity cap', mount('c-e', el => new TimeChart(el, { a, b, height: 200, yFmt: kE, markers: zoneMarkers(), series: [{ name: 'Kinetic', color: C.s2, get: KE, fmt: kE }, { name: 'Potential', color: C.s1, get: PE, fmt: kE }, { name: 'Total', color: '#eee', get: i => KE(i) + PE(i), fmt: kE, width: 1.1 }] })) + legend([['Kinetic', C.s2], ['Potential', C.s1], ['Total', '#eee']])) +
     panel('Velocity per axis', `sv_maxvelocity clamps each axis at ±${R.maxvel} separately`, mount('c-v', el => new TimeChart(el, { a, b, height: 190, zero: true, area: { lo: () => -R.maxvel, hi: () => R.maxvel, color: 'rgba(255,255,255,.02)' }, series: [{ name: 'vx', color: C.s1, get: i => F.vx[i] }, { name: 'vy', color: C.s2, get: i => F.vy[i] }, { name: 'vz', color: C.s7, get: i => F.vz[i] }] })) + legend([['vx', C.s1], ['vy', C.s2], ['vz', C.s7]])) +
     panel('Height', '', mount('c-h', el => new TimeChart(el, { a, b, height: 150, markers: zoneMarkers(), bands: rampBands(), series: [{ name: 'z', color: C.s7, get: i => F.z[i] }] })));
@@ -1145,6 +1145,8 @@ function timelineRows(type) {
   if (type && TL_FOR[type]) rows = rows.filter(TL_FOR[type]);
   return rows;
 }
+// draw the maxvel ceiling on speed/energy graphs only when this run's energy comes near it
+const nearCeil = R => { if (!isFinite(R.capCeil)) return false; if (R._nearCeil === undefined) { let m = 0; for (let i = R.startI; i <= R.endI; i++) if (R.T.Eu[i] > m) m = R.T.Eu[i]; R._nearCeil = m > R.capCeil * 0.9; } return R._nearCeil; };
 function mountTimeline(el, opts) {
   const R = S.A.R, F = R.rec.frames, T = R.T, rows = timelineRows(opts.type), RH = 20, LW = 180, RUL = 30;
   const [a, b] = opts.range;
@@ -1485,7 +1487,7 @@ function* coachSteps(A) {
   // ---- re-ride a stretch of ramp with other inputs (CS:S CGameMovement air move, as the engine reproduces it)
   // (a generator: it yields every few dozen re-rides so the search runs in slices)
   function* rideSim(A0, B0, segs, isCurve, curveSign) {
-    const g = R.opt.gravity || 800, hg = g * dt * 0.5, aa = R.opt.aa || 150, cap = R.opt.cap || 30, maxs = R.opt.maxspeed || 250;
+    const g = R.opt.gravity || 800, hg = g * dt * 0.5, aa = R.opt.aa || 150, cap = R.opt.cap || 30, maxs = R.opt.maxspeed || 250, CEIL = R.capCeil || Infinity;
     const seamT = segs.slice(1).map(x => x.a), faceGeo = facesKnown(A0, B0);
     // which key pushes into the ramp: the one pointing against the face's level normal
     const y0 = F.yaw[A0] * Math.PI / 180, rx = Math.sin(y0), ry = -Math.cos(y0), n0 = segs[0];
@@ -1521,6 +1523,7 @@ function* coachSteps(A) {
       return { v, e: Math.sqrt(Math.max(0, v * v + 2 * g * (z - F.z[B0]))), ok: dh <= 4 && dp <= 96, rise };
     }
     const mine = run(k => ({ yaw: F.yaw[k], fm: F.fm[k - 1], sm: F.sm[k - 1] }));
+    if (mine) mine.u = Math.min(mine.e, CEIL);
     if (!mine || Math.abs(mine.v - T.spd3[B0]) > Math.max(15, T.spd3[B0] * 0.02)) return null;   // the model doesn't match this ride: say nothing
     let nRun = 0;
     function* searchKey(key) {
@@ -1529,9 +1532,10 @@ function* coachSteps(A) {
       const consider = (res, c) => {
         if (!res || !res.ok) return;
         // ranked by energy at the exit, not speed: leaving a little higher and slower can be worth more on the next ramp
-        const o = Object.assign({ v: res.v, e: res.e, rise: res.rise }, c);
-        if (!best || res.e > best.e + 0.5) best = o;
-        if (res.rise <= 8 && (!level || res.e > level.e + 0.5)) level = o;
+        // ...and only the energy you can still turn into speed under sv_maxvelocity counts; extra height above that only breaks ties
+        const o = Object.assign({ v: res.v, e: res.e, u: Math.min(res.e, CEIL), rise: res.rise }, c), better = (x, y) => !y || x.u > y.u + 0.5 || (x.u > y.u - 0.5 && x.e > y.e + 0.5);
+        if (better(o, best)) best = o;
+        if (res.rise <= 8 && better(o, level)) level = o;
       };
       const RMAX = isCurve ? 120 : 45;
       for (let rate = -RMAX; rate <= RMAX; rate += 2.5) for (const taps of ['none', 'opp', 'release']) {
@@ -1568,7 +1572,7 @@ function* coachSteps(A) {
     const bInto = yield* searchKey(key), bTurn = turnKey !== null && turnKey !== key ? yield* searchKey(turnKey) : null;
     let best = bInto, useKey = key, alt = null;
     // a tie goes to strafing into the turn, the usual curve technique
-    if (bTurn && (!best || bTurn.e >= best.e - 2)) { alt = best ? { v: best.v, e: best.e, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
+    if (bTurn && (!best || bTurn.u >= best.u - 2)) { alt = best ? { v: best.v, e: best.e, rate: best.rate, key } : null; best = bTurn; useKey = turnKey; }
     else if (bTurn) alt = { v: bTurn.v, e: bTurn.e, rate: bTurn.rate, key: turnKey };
     if (!best) return null;
     return { best, mine, key: useKey, into: key, alt, keyName: useKey > 0 ? 'D' : 'A', intoName: key > 0 ? 'D' : 'A', sideName: key > 0 ? 'right' : 'left' };
@@ -1636,7 +1640,7 @@ function* coachSteps(A) {
     const ride = yield* rideSim(A0, B0, segs, isCurve, Math.sign(curve));
     if (!ride) continue;
     const { best, mine, key, keyName, sideName, intoName, alt } = ride;
-    const gain = best.e - mine.e;
+    const gain = best.u - mine.u, capped = isFinite(R.capCeil) && Math.max(best.e, mine.e) > R.capCeil;
     if (gain < 5) continue;
     const r = best.rate, rTxt = Math.abs(r) < 1 ? null : `+${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))}`;
     tech = best.taps === 'strafe' ? `rampstrafe ${best.m === 1 ? 'every face change' : best.m === 2 ? 'every 2nd face change' : 'every 3rd face change'}` : best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? `hold ${keyName} and a yaw` : `hold ${keyName} the whole ramp`;
@@ -1669,7 +1673,7 @@ function* coachSteps(A) {
     const fx = seams[0];
     push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target, ride: [A0, B0],
       title: `Bumpy ramp (${seams.length} face change${seams.length === 1 ? '' : 's'}): ${tech}`,
-      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(2)} s and the seams cost ${f0(dvSum)} u/s together. Re-riding these faces with the game’s movement physics, the inputs below leave the ramp with ${f0(dv)} u/s more energy than yours (speed plus height, so it all carries into the next ramp), on the same exit line.`,
+      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(2)} s and the seams cost ${f0(dvSum)} u/s together. Re-riding these faces with the game’s movement physics, the inputs below leave the ramp with ${f0(dv)} u/s more ${capped ? 'usable ' : ''}energy than yours (speed plus height), on the same exit line.${capped ? ` Only energy up to the ${f0(R.capCeil)} u/s maxvel ceiling is counted: beyond that the cap deletes it as soon as it turns into speed.` : ''}`,
       tips });
   }
 
@@ -2063,7 +2067,7 @@ async function coachCompareRun(A) {
     const avg = (a, b, f) => { let s = 0, n = 0; for (let k = a; k <= b; k++) { const v = f(k); if (isFinite(v)) { s += v; n++; } } return n ? s / n : NaN; };
     const spdA = avg(i0, i1, k => T.spd[k]), spdB = avg(j0, j1, k => TB.spd[k]);
     // energy measured against the same height for both runs (yours), so a higher, slower line and a lower, faster one compare fairly
-    const gE = R.opt.gravity || 800, zr = R.zRef, eu = (v, z) => Math.sqrt(Math.max(0, v * v + 2 * gE * (z - zr)));
+    const gE = R.opt.gravity || 800, zr = R.zRef, eu = (v, z) => Math.min(R.capCeil || Infinity, Math.sqrt(Math.max(0, v * v + 2 * gE * (z - zr))));   // usable: capped at the maxvel ceiling
     const enA = avg(i0, i1, k => eu(T.spd3[k], F.z[k])), enB = avg(j0, j1, k => eu(TB.spd3[k], FB.z[k]));
     const distA = T.dist[i1] - T.dist[i0], distB = TB.dist[j1] - TB.dist[j0];
     const dz = avg(i0, i1, k => FB.z[map[k - za.a]] - F.z[k]);
@@ -2073,7 +2077,7 @@ async function coachCompareRun(A) {
     const strafes = (RR, a, b) => RR.strafes.filter(s => s.a >= a && s.b <= b).length;
     const tips = [];
     if (distB < distA * 0.97) tips.push(`${name} takes a tighter line: ${f0(distA - distB)} units shorter through here`);
-    if (enB > enA + 15) tips.push(`${name} carries ${f0(enB - enA)} u/s more energy through here (speed and height together: ${f0(enB)} against your ${f0(enA)})${spdB < spdA ? `, even though you’re ${f0(spdA - spdB)} u/s faster: ${name} keeps it as height` : ''}`);
+    if (enB > enA + 15) tips.push(`${name} carries ${f0(enB - enA)} u/s more usable energy through here (speed and height together, up to the maxvel ceiling: ${f0(enB)} against your ${f0(enA)})${spdB < spdA ? `, even though you’re ${f0(spdA - spdB)} u/s faster: ${name} keeps it as height` : ''}`);
     else if (spdB > spdA * 1.015) tips.push(`${name} is ${f0(spdB - spdA)} u/s faster through here, but your energy is ${enA >= enB ? 'the same or higher' : 'within ' + f0(enB - enA) + ' u/s'}: you’re higher up, so that speed is still yours to take on the way down`);
     if (isFinite(capA) && isFinite(capB) && capB > capA + 3) tips.push(`At the cap ${name} rides ${capB.toFixed(0)}° off the grid (you ${capA.toFixed(0)}°): that's ${f0(mv / Math.cos(capB * Math.PI / 180) - mv / Math.cos(capA * Math.PI / 180))} u/s more for free`);
     if (Math.abs(dz) > 64) tips.push(`${name} rides about ${f0(Math.abs(dz))} units ${dz > 0 ? 'higher' : 'lower'} through here`);
@@ -2430,11 +2434,11 @@ function initReplay() {
     // HUD
     const b = F.buttons[i], key = (l, m) => `<span class="key ${b & m ? 'on' : ''}">${l}</span>`;
     const dev = T.angDev[i], win = T.kind[i] === 0 && T.spd[i - 1] > 30 ? Math.asin(30 / T.spd[i - 1]) * 180 / Math.PI : 1, pos = isFinite(dev) ? Math.max(-1, Math.min(1, dev / (win * 2))) : 0;
-    setH(E.c, `<div class="spd num">${f0(T.spd[i])}</div><div class="num" style="color:#e5cc80;font-size:11px">energy ${f0(T.Eu[i])}</div><div style="display:grid;grid-template-columns:repeat(3,30px);gap:3px;justify-content:center;margin:6px 0">${'<span></span>' + key('W', IN.FORWARD) + '<span></span>' + key('A', IN.MOVELEFT) + key('S', IN.BACK) + key('D', IN.MOVERIGHT)}</div><div style="display:flex;gap:3px;justify-content:center">${key('CTL', IN.DUCK)}${key('SPC', IN.JUMP)}${key('◀', IN.LEFT)}${key('▶', IN.RIGHT)}${key('M1', IN.ATTACK)}</div>
+    setH(E.c, `<div class="spd num">${f0(T.spd[i])}</div><div class="num" style="color:#e5cc80;font-size:11px">energy <span style="color:${T.Eu[i] > R.capCeil ? '#ff6b6b' : '#e5cc80'}">${f0(T.Eu[i])}</span> · KSF ${f0(T.Ek[i])}</div><div style="display:grid;grid-template-columns:repeat(3,30px);gap:3px;justify-content:center;margin:6px 0">${'<span></span>' + key('W', IN.FORWARD) + '<span></span>' + key('A', IN.MOVELEFT) + key('S', IN.BACK) + key('D', IN.MOVERIGHT)}</div><div style="display:flex;gap:3px;justify-content:center">${key('CTL', IN.DUCK)}${key('SPC', IN.JUMP)}${key('◀', IN.LEFT)}${key('▶', IN.RIGHT)}${key('M1', IN.ATTACK)}</div>
       <div style="width:220px;height:10px;margin:8px auto 0;background:linear-gradient(90deg,#5a1515,#151a22 25%,#0f4a2e 50%,#151a22 75%,#5a1515);position:relative;border:1px solid #333"><div style="position:absolute;left:${50 + pos * 50}%;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:${isFinite(dev) ? '#ffb100' : '#555'}"></div></div><div style="font-size:10px;color:#ccc">${isFinite(dev) ? 'angle error ' + sgn(dev, f2) + '°' : KSF.KIND_NAMES[T.kind[i]]}${T.sync[i] < 0 ? ' · <span style="color:#ff6b6b">desync</span>' : ''}</div>`);
     const zi = R.stages.findIndex(z => i >= z.a && i <= z.b);
     setH(E.l, `<div style="font:bold 15px Arial">${tfmt(Math.max(0, relT(i)))}</div><div style="color:#ccc">${zi >= 0 ? esc(R.stages[zi].name) : i < R.startI ? 'Start zone' : 'Finished'}</div>${R.stages.filter(z => z.b <= i).map((z, k) => `<div style="color:#9f9">${esc(z.name.split(' → ')[1] || z.name)} ${tfmt(relT(z.b))}${A.parses.zones[k] ? ` <span style="color:${QCOL(A.parses.zones[k].p)}">${Math.floor(A.parses.zones[k].p)}</span>` : ''}</div>`).join('')}`);
-    setH(E.r, `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#e5cc80"${''} title="Energy: the speed you would have if your height above this run's lowest surface turned into speed">energy ${f0(T.Eu[i])} u/s</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`);
+    setH(E.r, `<div>3D ${f0(T.spd3[i])} u/s</div><div style="color:#e5cc80" title="Energy: speed plus height, as the speed you would have at this run's lowest surface. It only falls at real losses, so it compares across the whole run.${isFinite(R.capCeil) ? ' Above the ' + f0(R.capCeil) + ' u/s maxvel ceiling (red) it can only be kept as height: turned into speed, the cap deletes it.' : ''}">energy <span style="color:${T.Eu[i] > R.capCeil ? '#ff6b6b' : '#e5cc80'}">${f0(T.Eu[i])}</span> u/s</div><div style="color:#c9b46a" title="KSF's in-game energy: measured from the height you last left the ground at, so it resets at every jump, bhop, zone exit and teleport">KSF energy ${f0(T.Ek[i])}</div><div style="color:#aaa">z ${f0(F.z[i])} · ${KSF.KIND_NAMES[T.kind[i]]}</div><div style="color:#aaa">yaw ${f2(F.yaw[i])}° pitch ${f2(F.pitch[i])}°</div><div style="color:#aaa">${f0(T.mouse[i])} mouse counts</div>`);
     E.slider.value = i; if (RVT) RVT.follow();
   }
   // seeking during the walkthrough moves the walkthrough's own clock (it would snap back otherwise)
