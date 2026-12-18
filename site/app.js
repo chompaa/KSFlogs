@@ -913,6 +913,7 @@ function renderAll() {
     try { html = (PAGES[S.page.k] || PAGES.notfound)(S.page); } catch (err) { console.error(err); html = errPanel(err); }
     $('#filters').innerHTML = ''; el.innerHTML = html; flushMounts(); setDocTitle(); return;
   }
+  if (!S.A && BOOT_REC) { $('#content').innerHTML = '<div style="padding:40px;color:#aaa;text-align:center">Loading report…</div>'; return; }   // a shared report is still loading
   if (!S.A) { S.page = { k: 'home' }; history.replaceState(null, '', location.pathname + location.search + '#home'); return renderAll(); }
   renderChrome();
   let html = '';
@@ -3227,8 +3228,9 @@ PAGES.privacy = () => `<div class="doc"><h1>Privacy</h1>
 PAGES.notfound = () => `<div class="doc" style="text-align:center"><h1>Page not found</h1><p>That link doesn’t lead anywhere on KSFlogs.</p><p><a class="hbtn pri" href="#home">Go to the home page</a> <a class="hbtn" href="#maps">Browse maps</a></p></div>`;
 
 // ------------------------------------------------------------------ boot
+var BOOT_REC = null;   // var: renderAll may run before this line
 (async () => {
-  const want = safeRec(new URLSearchParams(location.search).get('rec'));
+  const want = BOOT_REC = safeRec(new URLSearchParams(location.search).get('rec'));
   if (want && !location.hash) history.replaceState(null, '', location.pathname + location.search + '#tables-summary');
   renderAcct(); checkSession();
   const dataReady = Promise.all([loadLocalStore(), loadHosted(), loadLibrary()]);
@@ -3237,8 +3239,9 @@ PAGES.notfound = () => `<div class="doc" style="text-align:center"><h1>Page not 
     // a shared report: needs the full log list first, for its parses and to find the replay
     $('#content').innerHTML = '<div style="padding:40px;color:#aaa;text-align:center">Loading report…</div>';
     await dataReady;
-    try { await openLibraryReplay(want, { map: new URLSearchParams(location.search).get('map') || undefined }); return; }
+    try { await openLibraryReplay(want, { map: new URLSearchParams(location.search).get('map') || undefined }); BOOT_REC = null; return; }
     catch (err) { console.error(err); flash(err.message, true); }
+    BOOT_REC = null;
   }
   readHashOnce();
   if (!S.page) { history.replaceState(null, '', location.pathname + location.search + '#home'); readHash(); }

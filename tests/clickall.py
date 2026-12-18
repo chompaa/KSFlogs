@@ -68,6 +68,15 @@ async def main():
         await pg.set_input_files('#fileA', os.path.join(ROOT,'samples')+'/replay_css_3737_0_712551_1797295436.rec'); await pg.wait_for_timeout(1500)
         r=await check('upload from home'); print('UPLOAD ->', r['hash'])
         await pg.goto(BASE+'index.html?rec=replay_css_3737_0_712551_1797295436.rec'); await pg.wait_for_timeout(1500); r=await check('share link'); print('SHARE ->', r['hash'])
+        # a shared replay link must still open the replay when something re-renders while the run is loading
+        await pg.goto(BASE+'index.html?rec=replay_css_3737_0_712551_1797295436.rec#replay', wait_until='commit')
+        for _ in range(6):
+            try: await pg.evaluate("dispatchEvent(new HashChangeEvent('hashchange'))")
+            except Exception: pass
+            await pg.wait_for_timeout(60)
+        await pg.wait_for_timeout(2500)
+        h=await pg.evaluate('location.hash'); print('SHARE #replay ->', h)
+        if h!='#replay' or not await pg.query_selector('#rv-play'): problems.append(('shared replay link lost its page',h))
         await pg.goto(BASE+'index.html?rec=replay_css_3737_0_712551_1797295436.rec'); await pg.wait_for_timeout(1500)
         views=['tables','timelines','events','queries']; types=['summary','gained','lost','strafes','ramps','angles','losses','resources','inputs']
         # click every view x type via the real buttons
