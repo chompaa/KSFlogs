@@ -1433,14 +1433,19 @@ function mapIndexQuery(M, C, Nn, cells, big, key) {
 // normals. Returns { a, b } (endpoints) or null when the faces can't be found near p.
 function seamFromGeo(M, ix, p, n0, n1) {
   const P = M.pos, I = M.idx, Nn = ix.Nn, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  // the plane of each face nearest the player's crossing (same normal, within 48 u), and its triangles
+  // the plane of each face nearest the player's crossing: triangles within ~4° of the measured normal (it's
+  // reconstructed from the player's velocity), the nearest plane within 48 u, then the map's exact normal and all
+  // triangles of that plane
   const pick = n => {
-    let bestD = Infinity, d0 = NaN; const tris = [];
-    ix.near(p, 700, t => { const tn = [Nn[t * 3], Nn[t * 3 + 1], Nn[t * 3 + 2]]; if (Math.abs(dot(tn, n)) < 0.9995) return; tris.push(t); const a = I[t * 3] * 3, d = n[0] * P[a] + n[1] * P[a + 1] + n[2] * P[a + 2], off = Math.abs(d - dot(n, p)); if (off < bestD) { bestD = off; d0 = d; } });
-    if (!(bestD < 48)) return null;
-    return { d: d0, tris: tris.filter(t => { const a = I[t * 3] * 3; return Math.abs(n[0] * P[a] + n[1] * P[a + 1] + n[2] * P[a + 2] - d0) < 1; }) };
+    let best = null; const cand = [];
+    ix.near(p, 700, t => { let tn = [Nn[t * 3], Nn[t * 3 + 1], Nn[t * 3 + 2]]; const c = dot(tn, n); if (Math.abs(c) < 0.9975) return; if (c < 0) tn = tn.map(q => -q);
+      const a = I[t * 3] * 3, d = tn[0] * P[a] + tn[1] * P[a + 1] + tn[2] * P[a + 2], off = Math.abs(d - dot(tn, p)); cand.push({ t, tn, d });
+      if (!best || off < best.off) best = { off, tn, d }; });
+    if (!best || best.off > 48) return null;
+    return { n: best.tn, d: best.d, tris: cand.filter(x => dot(x.tn, best.tn) > 0.99995 && Math.abs(x.d - best.d) < 1).map(x => x.t) };
   };
   const f0 = pick(n0), f1 = pick(n1); if (!f0 || !f1) return null;
+  n0 = f0.n; n1 = f1.n; if (dot(n0, n1) > 0.99999) return null;   // the same plane: no slit
   const e = [n0[1] * n1[2] - n0[2] * n1[1], n0[2] * n1[0] - n0[0] * n1[2], n0[0] * n1[1] - n0[1] * n1[0]], el = Math.hypot(...e); if (el < 1e-4) return null;
   e[0] /= el; e[1] /= el; e[2] /= el;
   const c = dot(n0, n1), det = 1 - c * c, k0 = (f0.d - f1.d * c) / det, k1 = (f1.d - f0.d * c) / det;
@@ -1474,7 +1479,8 @@ function seamFromGeo(M, ix, p, n0, n1) {
   let seg = null, bd = Infinity; for (const r of both) { const d = sP < r[0] ? r[0] - sP : sP > r[1] ? sP - r[1] : 0; if (d < bd) { bd = d; seg = r; } }
   if (bd > 96) return null;
   const at = s => [x0[0] + e[0] * s, x0[1] + e[1] * s, x0[2] + e[2] * s];
-  return { a: at(seg[0]), b: at(seg[1]) };
+  // keep to the ramp you rode: at most 900 u either side of the crossing
+  return { a: at(Math.max(seg[0], sP - 900)), b: at(Math.min(seg[1], sP + 900)), n: [(n0[0] + n1[0]) / 2, (n0[1] + n1[1]) / 2, (n0[2] + n1[2]) / 2] };
 }
 // would this path (origins, tick by tick) put the hull into a wall, ceiling or floor where the real path didn't?
 function pathBlocked(ix, pts, ref) {
@@ -1775,7 +1781,7 @@ function* coachSteps(A) {
       target.seams = seams.map(x => { const q = x.r1.a, n = [x.r1.nx, x.r1.ny, x.r1.nz], n0 = [x.r0.nx, x.r0.ny, x.r0.nz], d = 16 * (Math.abs(n[0]) + Math.abs(n[1]));
         const p = [F.x[q] - n[0] * d, F.y[q] - n[1] * d, F.z[q] - n[2] * d], o = { p, e: x.seam, n, tap: tapAt ? tapAt.has(q) : false };
         // with the map loaded: the real slit (where the two plates meet, clipped to the ramp)
-        if (geo) { const g = seamFromGeo(geoM, geo, p, n0, n); if (g) { o.a = g.a; o.b = g.b; o.n = [(n0[0] + n[0]) / 2, (n0[1] + n[1]) / 2, (n0[2] + n[2]) / 2]; } }
+        if (geo) { const g = seamFromGeo(geoM, geo, p, n0, n); if (g) { o.a = g.a; o.b = g.b; o.n = g.n; } }
         return o; });
     }
     for (const x of headOn.slice(0, 1)) tips.push(`${x.at.toFixed(2)} s in the ramp gets ${x.steeper > 0 ? 'steeper' : 'flatter'} (${x.bend.toFixed(1)}°) right across your path: no strafe fixes that; ${x.steeper < 0 ? 'ease off the strafe key for 1–2 ticks as you cross so you don’t press into the flatter face' : 'it’s the line into the ramp that decides it'}`);
