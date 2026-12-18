@@ -1005,7 +1005,7 @@ V.summary = () => {
   const A = S.A, R = A.R, T = R.T, [a, b] = cur(), s = R.stats(a, b), P = A.parses, bud = s.budget;
   const gains = [['Gravity (height → speed)', bud.gravity, C.s1, 'GRV'], ['Air strafing', bud.airGain, '#3ecf5e', 'AIR'], ['Ramp strafing', bud.rampGain, C.s3, 'RMP'], ['Boosters / pushes', bud.push, C.s7, 'PSH']].filter(x => x[1] > 0);
   const spent = [['Boarding ramps (clean)', bud.boarding, C.s3, 'BRD'], ['Riding ramps (surface clip)', bud.riding, C.s3, 'RID'], ['Steering into ramps', bud.steer, C.s4, 'STR'], ['sv_maxvelocity cap (' + R.maxvel + '/axis)', bud.cap, '#777', 'CAP'], ['Teleports', bud.teleport, C.s7, 'TP']].filter(x => Math.abs(x[1]) > 1);
-  const lost = [['Ramp seams & multi-plane hits', bud.seam, C.s5, 'SEM'], ['Slammed boards', bud.slam, C.s8, 'SLM'], ['Air strafe errors', bud.airErr, C.s2, 'AIR'], ['Ramp strafe errors', bud.rampErr, C.s3, 'RMP'], ['Walls & ceilings', bud.wall, C.s8, 'WAL'], ['Landings', bud.floor, C.s2, 'LND'], ['Ground friction', bud.ground, C.s4, 'GND']].filter(x => x[1] < -1);
+  const lost = [['Ramp seams & multi-plane hits', bud.seam, C.s5, 'SEM'], ['Slammed boards', bud.slam, C.s8, 'SLM'], ['Air strafe errors', bud.airErr, C.s2, 'AIR'], ['Ramp strafe errors', bud.rampErr, C.s3, 'RMP'], ['Walls & ceilings', bud.wall, C.s8, 'WAL'], ['Ground friction', bud.ground, C.s4, 'GND']].filter(x => x[1] < -1);
   const table = (rows, sign) => { const sum = rows.reduce((p, x) => p + Math.abs(x[1]), 0) || 1, mx = Math.max(1, ...rows.map(x => Math.abs(x[1]))); return `<table><thead><tr><th>Name</th><th>Amount</th><th class="r">%</th></tr></thead><tbody>${rows.map(([n, v, c, t]) => `<tr><td>${ic(t)}<span class="ab">${n}</span></td><td style="width:58%">${barCell(v, mx, c, (v > 0 ? '+' : '') + kE(v))}</td><td class="r num">${pc(Math.abs(v) / sum)}</td></tr>`).join('') || '<tr><td colspan=3 style="color:#777">None</td></tr>'}</tbody></table>`; };
   const pm = P.metrics, tp = P.time;
   const kp = (l, v, d, p, tip) => `<div${tipAttr(tip)}><div class="l">${l}</div><div class="v num" style="color:${isFinite(p) ? QCOL(p) : '#fff'}">${v}</div><div class="d">${d}${isFinite(p) ? ` · parse ${Math.floor(p)}` : ''}</div></div>`;
@@ -1066,8 +1066,8 @@ V.lost = () => {
     { n: 'Slammed boards (excess)', t: 'SLM', v: bud.slam, c: C.s8, d: `Board energy beyond a clean ≤${R.opt.slamDeg}° landing`, cls: 'lost' },
     { n: 'Air strafe errors', t: 'AIR', v: bud.airErr, c: C.s2, d: 'Ticks where the wish angle was outside the gain window', cls: 'lost' },
     { n: 'Ramp strafe errors', t: 'RMP', v: bud.rampErr, c: C.s3, d: 'Input that cost energy through the clip', cls: 'lost' },
-    { n: 'Walls & ceilings', t: 'WAL', v: bud.wall, c: C.s8, cls: 'lost' }, { n: 'Landings', t: 'LND', v: bud.floor, c: C.s2, cls: 'lost' }, { n: 'Ground friction', t: 'GND', v: bud.ground, c: C.s4, cls: 'lost' },
-    { n: 'Boarding ramps (clean, required)', t: 'BRD', v: bud.boarding, c: '#3a6b62', cls: 'spent' }, { n: 'Riding ramps (surface clip)', t: 'RID', v: bud.riding, c: '#3a6b62', cls: 'spent' },
+    { n: 'Walls & ceilings', t: 'WAL', v: bud.wall, c: C.s8, cls: 'lost' }, { n: 'Ground friction', t: 'GND', v: bud.ground, c: C.s4, cls: 'lost' },
+    { n: 'Landing on slopes & floors (part of the map)', t: 'LND', v: bud.floor, c: '#3a6b62', d: 'Slopes and autobhop floors are built into KSF maps: touching them is how the map is meant to be ridden. How well you used them is in the coach.', cls: 'spent' }, { n: 'Boarding ramps (clean, required)', t: 'BRD', v: bud.boarding, c: '#3a6b62', cls: 'spent' }, { n: 'Riding ramps (surface clip)', t: 'RID', v: bud.riding, c: '#3a6b62', cls: 'spent' },
     { n: 'Steering into ramps', t: 'STR', v: bud.steer, c: '#7a6420', cls: 'spent' }, { n: `sv_maxvelocity cap (${R.maxvel}/axis)`, t: 'CAP', v: bud.cap, c: '#555', cls: 'spent' }, { n: 'Teleports', t: 'TP', v: bud.teleport, c: '#555', cls: 'spent' }
   ].filter(r => r.v < -1);
   const mx = Math.max(1, ...rows.map(r => -r.v)), lostSum = rows.filter(r => r.cls === 'lost').reduce((p, r) => p - r.v, 0);
@@ -1344,7 +1344,7 @@ function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.ra
 // Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
 // counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
 // and, on staged maps, the prestrafe out of each stage start. Each moment carries a rough speed value and concrete advice.
-const COACH_KIND = { incline: ['Maxvel incline', '#b48cff'], cmp: ['Top runs', '#e5cc80'], rampTech: ['Ramp technique', '#3db0ff'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
+const COACH_KIND = { incline: ['Maxvel incline', '#b48cff'], cmp: ['Top runs', '#e5cc80'], rampTech: ['Ramp technique', '#3db0ff'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], slope: ['Slope use', '#2bdd66'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
 // turn rates are given as cl_yawspeed (degrees per second while holding +left/+right), rounded to 5
 const yawspd = degPerSec => Math.max(5, Math.round(degPerSec / 5) * 5);
 // ---------- map geometry queries (Source coordinates): a uniform grid over the model's triangles
@@ -1493,7 +1493,7 @@ function* coachSteps(A) {
   const atCap = i => capAxis(i) || T.spd[i] >= mv * 0.995;
   // reaching the cap again before leaving the same ramp (or by the end of a strafe) means the loss cost nothing at the exit
   const recovered = m => {
-    const end = /ramp|slam/i.test(m.kind) ? rideEnd(m.focus) : m.kind === 'wall' ? null : m.i2;
+    const end = /ramp|slam/i.test(m.kind) ? rideEnd(m.focus) : m.kind === 'wall' || m.kind === 'slope' ? null : m.i2;
     if (end == null) return false;
     for (let i = m.focus; i <= Math.min(a1, end + 5, m.focus + Math.round(4 / dt)); i++) if (atCap(i)) return true;
     return false;
@@ -1506,7 +1506,7 @@ function* coachSteps(A) {
   const inQuiet = (a, b) => quiet.some(([q0, q1]) => a <= q1 && b >= q0);
   const push = m => {
     m.focus = m.focus ?? m.i;
-    if (/^(wall|yaw|afk|slam)$/.test(m.kind) && inQuiet(m.kind === 'wall' || m.kind === 'slam' ? m.focus : m.i, m.kind === 'wall' || m.kind === 'slam' ? m.focus : m.i2)) return;
+    if (/^(wall|slope|yaw|afk|slam)$/.test(m.kind) && inQuiet(/^(wall|slope|slam)$/.test(m.kind) ? m.focus : m.i, /^(wall|slope|slam)$/.test(m.kind) ? m.focus : m.i2)) return;
     // a loss that leaves you on the cap anyway (a slam that keeps your height, a seam, an unused strafe) isn't a loss
     if (m.kind !== 'grid' && m.kind !== 'pre' && m.kind !== 'incline' && (capHeld(m.focus - 10, m.focus + 25) || recovered(m))) { absorbed++; return; }
     m.zone = zoneOf(m.focus); m.t = T.t[m.focus] - T.t[a0]; m.worth = worth(m.dv, m.focus); out.push(m);
@@ -1790,13 +1790,35 @@ function* coachSteps(A) {
   // headhits are usually on purpose (they cut the line short), and a bhop touches the floor by design
   const bhopAt = i => { let jump = false; for (let k = i - 3; k <= i + 2; k++) if (F.buttons[k] & KSF.IN.JUMP) jump = true; if (!jump) return false; let g = 0; for (let k = i; k < i + 8 && k <= a1; k++) if (T.kind[k] === K.GROUND || T.kind[k] === K.FLOOR) g++; return g <= 3; };
   for (const l of R.losses) {
-    if (l.i <= a0 || l.i > a1 || !/Wall|Landing/.test(l.kind)) continue;
-    if (/Landing/.test(l.kind) && bhopAt(l.i)) continue;
+    if (l.i <= a0 || l.i > a1 || !/Wall/.test(l.kind)) continue;
     const dv = Math.max(0, l.v0 - l.v1); if (dv < 40) continue;
     push({ kind: 'wall', i: l.i - 30, i2: l.i2 + 6, focus: l.i, dv,
-      title: `${l.kind === 'Landing' ? 'Floor' : l.kind} hit: −${f0(dv)} u/s`,
-      body: `You touched ${l.kind === 'Landing' ? 'the floor' : l.kind === 'Ceiling' ? 'the ceiling' : 'a wall'} at ${f0(l.v0)} u/s and came out at ${f0(l.v1)} u/s.`,
+      title: `${l.kind} hit: −${f0(dv)} u/s`,
+      body: `You touched ${l.kind === 'Ceiling' ? 'the ceiling' : 'a wall'} at ${f0(l.v0)} u/s and came out at ${f0(l.v1)} u/s.`,
       tips: ['Take a slightly wider line here; a few units of room is enough', 'Watch this section in first person to see where the edge comes from'] });
+  }
+
+  // ---- slopes and floors: part of the map (slopes, autobhop zones), so never a "hit". Only how well they were used:
+  //  · the touch: velocity into the surface is lost, so arriving along the slope's fall line keeps it
+  //  · the time on it: every tick on the ground is friction, so leave (hop) on the first tick
+  for (const L of R.landings || []) {
+    if (L.i <= a0 || L.i > a1) continue;
+    const g = R.opt.gravity || 800;
+    const touch = Math.max(0, L.v0 - L.vLand), stay = Math.max(0, L.vLand - L.vOut);
+    const slope = L.slopeDeg >= 3, what = slope ? `the ${L.slopeDeg.toFixed(0)}° slope` : 'the floor', hop = bhopAt(L.i);
+    // a few u/s at the touch is unavoidable; long contact is the avoidable part
+    const touchX = Math.max(0, touch - Math.max(20, L.v0 * 0.02)), stayX = L.ticks > 2 ? stay : 0;
+    const dv = touchX + stayX; if (dv < 40) continue;
+    const tips = [];
+    if (touchX >= 30) tips.push(slope
+      ? `You came down at ${Math.max(0, L.fallDeg).toFixed(0)}° onto a ${L.slopeDeg.toFixed(0)}° slope and lost ${f0(touch)} u/s on contact: the part of your speed pointing into the slope is what goes. Arrive closer to the slope's own angle (drop onto it earlier, or meet it further down where you're falling less steeply)`
+      : `You landed falling at ${Math.max(0, L.fallDeg).toFixed(0)}° and lost ${f0(touch)} u/s on contact: a flatter arrival keeps more of it`);
+    if (stayX >= 20) tips.push(`You stayed on ${what} for ${L.ticks} ticks (${(L.ticks * dt).toFixed(3)} s) and friction took ${f0(stay)} u/s: ${L.jumped ? 'hop on the first tick you touch it (hold jump through the landing; autobhop zones do the rest)' : 'hold jump as you land so you leave on the first tick'}`);
+    tips.push(`Energy (as KSF shows it) went from ${f0(L.eK0)} to ${f0(L.eK1)} through this ${slope ? 'slope' : 'landing'}`);
+    push({ kind: 'slope', i: L.i - 30, i2: L.out + 6, focus: L.i, dv,
+      title: `${hop ? 'Bhop' : slope ? 'Slope' : 'Landing'}: kept ${f0(L.vOut)} of ${f0(L.v0)} u/s`,
+      body: `${slope ? `This ${L.slopeDeg.toFixed(0)}° slope` : hop ? 'This bhop' : 'This floor'} is part of the map, so touching it isn't a mistake. How you used it cost ${f0(dv)} u/s more than a clean ${hop ? 'hop' : 'landing'} would: ${f0(touch)} u/s on contact${L.ticks > 1 ? `, ${f0(stay)} u/s over ${L.ticks} ticks on it` : ''}.`,
+      tips });
   }
 
   // ---- staged maps: the prestrafe out of each stage start decides a lot

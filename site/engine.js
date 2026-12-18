@@ -8,7 +8,7 @@
   const HEADER_SIZE = 184, EVENT_SIZE = 524, FRAME_SIZE = 72;
   const IN = { ATTACK: 1, JUMP: 2, DUCK: 4, FORWARD: 8, BACK: 16, USE: 32, LEFT: 128, RIGHT: 256, MOVELEFT: 512, MOVERIGHT: 1024, ATTACK2: 2048, RELOAD: 8192, SPEED: 131072 };
   const KIND = { AIR: 0, RAMP: 1, GROUND: 2, WALL: 3, FLOOR: 4, OTHER: 5, TELEPORT: 6, CEIL: 7 };
-  const KIND_NAMES = ['Air', 'Ramp', 'Ground', 'Wall', 'Landing', 'Multi-plane', 'Teleport', 'Ceiling'];
+  const KIND_NAMES = ['Air', 'Ramp', 'Ground', 'Wall', 'Slope / floor', 'Multi-plane', 'Teleport', 'Ceiling'];
   const SUB_NAMES = ['', 'Ramp seam', 'Push (trigger/booster)', 'Multi-plane collision'];
 
   function readCString(u8, off, max) {
@@ -476,15 +476,17 @@
       T.board[i] = r.slam ? 2 : 1; T.boardE[i] = r.boardE; T.slamE[i] = r.slamE;
     });
 
-    // ---------------- speed losses (wall/floor hits, teleports) ----------------
+    // ---------------- speed losses (wall hits, multi-plane, teleports) ----------------
+    // Walkable surfaces (slopes and floors, nz ≥ 0.7) are not collisions: on KSF they're part of the map (slopes to land
+    // on, autobhop zones to hop through). They're collected as landings below, to judge how well they were used.
     const losses = [];
     for (let i = 1; i < N; i++) {
       const k = T.kind[i];
       const dv = T.spd3[i] - T.spd3[i - 1];
       if (k === KIND.TELEPORT) { losses.push({ i, t: T.t[i], kind: 'Teleport', dv, v0: T.spd3[i - 1], v1: T.spd3[i], dE: T.dEtot[i] }); continue; }
-      if (k === KIND.WALL || k === KIND.FLOOR || k === KIND.CEIL || k === KIND.OTHER) {
+      if (k === KIND.WALL || k === KIND.CEIL || k === KIND.OTHER) {
         const speedLoss = Math.sqrt(Math.max(0, 2 * (-T.dEclip[i]) + T.spd3[i] ** 2)) - T.spd3[i];
-        if ((k === KIND.OTHER && (T.sub[i] === 2 || Math.abs(dv) > 3 || T.sub[i]===3)) || (k !== KIND.OTHER && speedLoss > 15) || k === KIND.FLOOR) {
+        if ((k === KIND.OTHER && (T.sub[i] === 2 || Math.abs(dv) > 3 || T.sub[i]===3)) || (k !== KIND.OTHER && speedLoss > 15)) {
           losses.push({ i, t: T.t[i], kind: k === KIND.OTHER ? SUB_NAMES[T.sub[i]] : KIND_NAMES[k] + (k === KIND.RAMP ? ' (hard hit)' : ''), dv, v0: T.spd3[i - 1], v1: T.spd3[i], dE: k === KIND.OTHER ? T.dEtot[i] : T.dEclip[i], speedLoss });
         }
       }
@@ -515,7 +517,28 @@
     }
     // under sv_maxvelocity no speed beyond √2·cap can be held horizontally: energy above that only helps while it stays height
     const capCeil = opt.maxvel > 0 ? opt.maxvel * Math.SQRT2 : Infinity;
-    const res = { rec, opt, T, maxvel: opt.maxvel, zRef, capCeil, staged: stagedLog, segments, stages, strafes, ramps: rampsF, losses: lossesM, startI, endI, yawUnit, KIND, KIND_NAMES };
+    // ---------------- landings on slopes and floors (map features, not collisions) ----------------
+    // One entry per contact: from the first tick on the surface to the tick you leave it.
+    const landings = [];
+    for (let i = Math.max(1, startI + 1); i <= Math.min(N - 1, endI); i++) {
+      const k = T.kind[i]; if (k !== KIND.FLOOR && k !== KIND.GROUND) continue;
+      const pk = T.kind[i - 1]; if (pk === KIND.FLOOR || pk === KIND.GROUND || pk === KIND.TELEPORT) continue;
+      let j = i, nz = 0, ground = 0, clip = 0;
+      while (j <= Math.min(N - 1, endI) && (T.kind[j] === KIND.FLOOR || T.kind[j] === KIND.GROUND)) {
+        if (T.nz[j] > 0.69 && (nz === 0 || T.nz[j] < nz)) nz = T.nz[j];
+        if (T.kind[j] === KIND.FLOOR) clip += T.dEclip[j]; else ground++;
+        j++;
+      }
+      const out = Math.min(N - 1, j);
+      if (T.kind[out] === KIND.TELEPORT) { i = j; continue; }
+      let jumped = false; for (let q = i - 3; q <= out; q++) if (q >= 0 && F.buttons[q] & IN.JUMP) jumped = true;
+      const vz0 = F.vz[i - 1], vh0 = Math.hypot(F.vx[i - 1], F.vy[i - 1]);
+      landings.push({ i, i2: out - 1, out, ticks: out - i, ground, jumped, nz: nz || 1, slopeDeg: Math.acos(Math.min(1, nz || 1)) * 180 / Math.PI,
+        v0: T.spd3[i - 1], vLand: T.spd3[i], vOut: T.spd3[out], vh0, vz0, fallDeg: Math.atan2(-vz0, vh0) * 180 / Math.PI, clip, eK0: T.Ek[i - 1], eK1: T.Ek[out] });
+      i = j;
+    }
+
+    const res = { rec, opt, T, landings, maxvel: opt.maxvel, zRef, capCeil, staged: stagedLog, segments, stages, strafes, ramps: rampsF, losses: lossesM, startI, endI, yawUnit, KIND, KIND_NAMES };
     res.stats = (a, b) => segStats(res, a, b);
     return res;
   }
