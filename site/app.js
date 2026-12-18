@@ -1437,11 +1437,15 @@ function seamFromGeo(M, ix, p, n0, n1) {
   // reconstructed from the player's velocity), the nearest plane within 48 u, then the map's exact normal and all
   // triangles of that plane
   const pick = n => {
-    let best = null; const cand = [];
-    ix.near(p, 700, t => { let tn = [Nn[t * 3], Nn[t * 3 + 1], Nn[t * 3 + 2]]; const c = dot(tn, n); if (Math.abs(c) < 0.9975) return; if (c < 0) tn = tn.map(q => -q);
-      const a = I[t * 3] * 3, d = tn[0] * P[a] + tn[1] * P[a + 1] + tn[2] * P[a + 2], off = Math.abs(d - dot(tn, p)); cand.push({ t, tn, d });
-      if (!best || off < best.off) best = { off, tn, d }; });
-    if (!best || best.off > 48) return null;
+    // planes near the crossing (within 48 u), each with its exact normal; the face is the one whose normal is closest
+    // to the measured one (neighbouring faces differ by only a few degrees, so nearest-plane would pick the wrong one)
+    const cand = [], planes = [];
+    ix.near(p, 700, t => { let tn = [Nn[t * 3], Nn[t * 3 + 1], Nn[t * 3 + 2]]; const c = dot(tn, n); if (Math.abs(c) < 0.995) return; if (c < 0) tn = tn.map(q => -q);
+      const a = I[t * 3] * 3, d = tn[0] * P[a] + tn[1] * P[a + 1] + tn[2] * P[a + 2]; cand.push({ t, tn, d });
+      if (Math.abs(d - dot(tn, p)) > 48) return;
+      let pl = planes.find(x => dot(x.tn, tn) > 0.99995 && Math.abs(x.d - d) < 1); if (!pl) planes.push(pl = { tn, d, c: dot(tn, n) }); });
+    if (!planes.length) return null;
+    planes.sort((x, y) => y.c - x.c); const best = planes[0];
     return { n: best.tn, d: best.d, tris: cand.filter(x => dot(x.tn, best.tn) > 0.99995 && Math.abs(x.d - best.d) < 1).map(x => x.t) };
   };
   const f0 = pick(n0), f1 = pick(n1); if (!f0 || !f1) return null;
