@@ -2274,7 +2274,7 @@ V.replay = () => {
   #cine-title{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%) scale(.96);text-align:center;opacity:0;transition:opacity .5s,transform .8s;z-index:4;pointer-events:none;text-shadow:0 2px 12px #000}
   #cine-title.on{opacity:1;transform:translate(-50%,-50%) scale(1)}#cine-title .ct-n{color:#bbb;font:11px Verdana;letter-spacing:2px;text-transform:uppercase;margin-bottom:8px}
   .ct-h{font:bold 28px Arial;color:#fff;margin-top:8px}.ctag{display:inline-block;border:1px solid;padding:1px 7px;border-radius:2px;font:bold 10px Verdana;letter-spacing:1px;text-transform:uppercase;background:#000a}
-  #rv-split{position:absolute;inset:0;pointer-events:none}#rv-split div{position:absolute;top:calc(9% + 8px);font:bold 13px Verdana;color:#fff;text-shadow:0 1px 2px #000;background:#0009;padding:3px 8px;border-radius:3px}
+  #rv-split{position:absolute;inset:0;pointer-events:none}#rv-split div{position:absolute;transform:translateX(-50%);white-space:nowrap;top:calc(9% + 8px);font:bold 13px Verdana;color:#fff;text-shadow:0 1px 2px #000;background:#0009;padding:3px 8px;border-radius:3px}
   .rv.split::after{content:'';position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#e5cc80aa;pointer-events:none}
   .rv.split #cine-card{top:auto;bottom:calc(9% + 8px);right:2%;width:min(420px,46%);max-height:34%}
   #cine-card{position:absolute;right:2%;top:12%;width:min(370px,44%);max-height:74%;overflow:auto;background:linear-gradient(160deg,#0b1626ee,#05080fee);border:1px solid #1f3b5b;border-left:3px solid #ffb100;padding:12px 14px;color:#ddd;font-size:12px;line-height:1.5;opacity:0;transform:translateX(16px);transition:opacity .45s,transform .45s;z-index:4;pointer-events:none;overscroll-behavior:contain}#cine-card.on{pointer-events:auto}
@@ -2583,7 +2583,7 @@ function initReplay() {
       renderer.setViewport(0, 0, w2, vh); renderer.setScissor(0, 0, w2, vh); pov(lerpA(F.x, i, fr), lerpA(F.y, i, fr), lerpA(F.z, i, fr), F.yaw[i], F.pitch[i]); renderer.render(scene, cam);
       const P = L.pts[k]; renderer.setViewport(w2, 0, vw - w2, vh); renderer.setScissor(w2, 0, vw - w2, vh); pov(P[0], P[1], P[2], L.yaw[k], L.pitch[k]); renderer.render(scene, cam);
       renderer.setScissorTest(false); renderer.setViewport(0, 0, vw, vh); cam.aspect = vw / vh; hull.visible = hv;
-      setH($('#rv-split'), `<div style="left:12px">${esc(A.meta.player)} · ${f0(T.spd[i])} u/s</div><div style="left:calc(50% + 12px);color:#e5cc80">${esc(skm.who)} · ${f0(L.spd[k])} u/s</div>`);
+      setH($('#rv-split'), `<div style="left:25%">${esc(A.meta.player)} · ${f0(T.spd[i])} u/s</div><div style="left:75%;color:#e5cc80">${esc(skm.who)} · ${f0(L.spd[k])} u/s</div>`);
     } else { setH($('#rv-split'), ''); cam.updateProjectionMatrix(); renderer.render(scene, cam); }
     for (const G of GH) { const sp = _lab.copy(G.mesh.position).setY(G.mesh.position.y + 50).project(cam), w = vw, hgt = vh; if (sp.z < 1 && Math.abs(sp.x) < 1.2 && Math.abs(sp.y) < 1.2) { G.lab.style.display = ''; G.lab.style.left = ((sp.x + 1) / 2 * w) + 'px'; G.lab.style.top = ((1 - sp.y) / 2 * hgt) + 'px'; } else G.lab.style.display = 'none'; }
     setH(E.g, GH.length ? `<div style="color:#ffb100">${esc(A.meta.player)} <span class="num" style="color:#ddd">${f0(T.spd[i])} u/s · <span style="color:#3db0ff">E ${f0(T.Ek[i])}</span></span></div>` + gRows.join('') + `<div style="color:#888;font-size:10px">ahead / behind ${esc(A.meta.player)} at the last ${A.map && !A.map.linear ? 'stage' : 'checkpoint'}</div>` : '');
