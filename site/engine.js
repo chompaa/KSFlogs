@@ -7,8 +7,8 @@
 
   const HEADER_SIZE = 184, EVENT_SIZE = 524, FRAME_SIZE = 72;
   const IN = { ATTACK: 1, JUMP: 2, DUCK: 4, FORWARD: 8, BACK: 16, USE: 32, LEFT: 128, RIGHT: 256, MOVELEFT: 512, MOVERIGHT: 1024, ATTACK2: 2048, RELOAD: 8192, SPEED: 131072 };
-  const KIND = { AIR: 0, RAMP: 1, GROUND: 2, WALL: 3, FLOOR: 4, OTHER: 5, TELEPORT: 6, CEIL: 7 };
-  const KIND_NAMES = ['Air', 'Ramp', 'Ground', 'Wall', 'Slope / floor', 'Multi-plane', 'Teleport', 'Ceiling'];
+  const KIND = { AIR: 0, RAMP: 1, GROUND: 2, WALL: 3, FLOOR: 4, OTHER: 5, TELEPORT: 6, CEIL: 7, LADDER: 8 };
+  const KIND_NAMES = ['Air', 'Ramp', 'Ground', 'Wall', 'Slope / floor', 'Multi-plane', 'Teleport', 'Ceiling', 'Ladder'];
   const SUB_NAMES = ['', 'Ramp seam', 'Push (trigger/booster)', 'Multi-plane collision'];
 
   function readCString(u8, off, max) {
@@ -476,6 +476,38 @@
       T.board[i] = r.slam ? 2 : 1; T.boardE[i] = r.boardE; T.slamE[i] = r.slamE;
     });
 
+    // ---------------- ladders and trigger bhops ----------------
+    // The stored summary metrics keep the classification above (kind0), so new logs stay comparable with stored ones.
+    T.kind0 = T.kind.slice();
+    // Ladder (MOVETYPE_LADDER): no gravity, velocity set straight from your keys (W + a strafe key looking up climbs
+    // at ~390 u/s). It looks like an unexplained collision tick by tick; a stretch of those, under ladder speed, with
+    // a climb at almost no horizontal speed, is a ladder. The grab (a wall tick) is part of it.
+    const ladders = [];
+    {
+      const sp = i => Math.hypot(F.vx[i], F.vy[i], F.vz[i]), vh = i => Math.hypot(F.vx[i], F.vy[i]);
+      const cand = i => !(F.flags[i] & 1) && (T.kind[i] === KIND.OTHER || T.kind[i] === KIND.WALL) && sp(i) < 430;
+      for (let i = 1; i < N; i++) {
+        if (!cand(i)) continue;
+        let j = i; while (j + 1 < N && cand(j + 1)) j++;
+        // climbing ticks: moving up or down at almost no horizontal speed with gravity switched off (vz held, not −12/tick)
+        let climb = 0; for (let k = Math.max(1, i); k <= j; k++) if (Math.abs(F.vz[k]) > 150 && vh(k) < 80 && Math.abs(F.vz[k] - F.vz[k - 1]) < 3) climb++;
+        if (climb >= 5) {
+          for (let k = i; k <= j; k++) T.kind[k] = KIND.LADDER;
+          const up = []; let pit = [], side = 0, fwd = 0, n = 0, top = i;
+          for (let k = Math.max(1, i); k <= j; k++) if (Math.abs(F.vz[k]) > 150 && vh(k) < 80 && Math.abs(F.vz[k] - F.vz[k - 1]) < 3) { up.push(Math.abs(F.vz[k])); pit.push(F.pitch[k]); n++; if (F.buttons[k] & IN.FORWARD) fwd++; if (F.buttons[k] & (IN.MOVELEFT | IN.MOVERIGHT)) side++; top = k; }
+          up.sort((x, y) => x - y); pit.sort((x, y) => x - y);
+          const out = Math.min(N - 1, j + 1);
+          let jumped = false; for (let k = Math.max(i, j - 3); k <= Math.min(N - 1, out + 1); k++) if (F.buttons[k] & IN.JUMP) jumped = true;
+          ladders.push({ a: i, b: j, out, up: F.vz[top] >= 0, climbTicks: n, climbRate: up[up.length >> 1], climbAvg: (F.z[top] - F.z[i]) / Math.max(dt, (top - i) * dt), pitch: pit[pit.length >> 1], fwdShare: fwd / n, sideShare: side / n,
+            topI: top, exitTicks: j - top, leaveVh: vh(out), leaveVz: F.vz[out], jumped, dz: F.z[out] - F.z[i] });
+        }
+        i = j;
+      }
+    }
+    // Trigger bhops (KSF's autobhop zones): landing and jump in the same tick, so it never shows as on the ground; the
+    // vertical speed snaps up to a jump. It's a hop, not a collision.
+    for (let i = 1; i < N; i++) if (T.kind[i] === KIND.OTHER && F.vz[i - 1] <= 20 && F.vz[i] - F.vz[i - 1] > 150 && F.vz[i] > 240 && F.vz[i] < 320) T.kind[i] = KIND.GROUND;
+
     // ---------------- speed losses (wall hits, multi-plane, teleports) ----------------
     // Walkable surfaces (slopes and floors, nz ≥ 0.7) are not collisions: on KSF they're part of the map (slopes to land
     // on, autobhop zones to hop through). They're collected as landings below, to judge how well they were used.
@@ -543,7 +575,7 @@
       i = j;
     }
 
-    const res = { rec, opt, T, landings, maxvel: opt.maxvel, zRef, capCeil, staged: stagedLog, segments, stages, strafes, ramps: rampsF, losses: lossesM, startI, endI, yawUnit, KIND, KIND_NAMES };
+    const res = { rec, opt, T, landings, ladders, maxvel: opt.maxvel, zRef, capCeil, staged: stagedLog, segments, stages, strafes, ramps: rampsF, losses: lossesM, startI, endI, yawUnit, KIND, KIND_NAMES };
     res.stats = (a, b) => segStats(res, a, b);
     return res;
   }
@@ -585,14 +617,15 @@
     const T = R.T, F = R.rec.frames;
     const s = Object.assign({ a, b, time: (b - a) * R.opt.dt }, accumulate(T, a + 1, b));
     let spdSum = 0, maxSpd = 0, maxSpd3 = 0, dead = 0, airT = 0;
-    const kc = new Array(8).fill(0);
-    const budget = { gravity: 0, airGain: 0, rampGain: 0, push: 0, boarding: 0, riding: 0, steer: 0, cap: 0, teleport: 0,
+    const kc = new Array(9).fill(0);
+    const budget = { gravity: 0, airGain: 0, rampGain: 0, push: 0, boarding: 0, riding: 0, steer: 0, cap: 0, teleport: 0, ladder: 0,
       slam: 0, seam: 0, wall: 0, floor: 0, ground: 0, airErr: 0, rampErr: 0, other: 0 };
     for (let i = a + 1; i <= b; i++) {
       spdSum += T.spd[i]; if (T.spd[i] > maxSpd) maxSpd = T.spd[i]; if (T.spd3[i] > maxSpd3) maxSpd3 = T.spd3[i];
       const k = T.kind[i]; kc[k]++;
       const dz = F.z[i] - F.z[i - 1], dKE = T.dEtot[i] - R.opt.gravity * dz;
       if (k === 6) { budget.teleport += dKE; continue; }
+      if (k === 8) { budget.ladder += dKE; continue; }   // on a ladder your keys set the velocity directly
       if (k === 2) { budget.ground += dKE; continue; }
       budget.gravity += -R.opt.gravity * dz;
       let inputE = 0;
@@ -637,7 +670,7 @@
     let slamE = 0, seamE = 0, wallE = 0, airErr = 0, rampErr = 0, ux = 0, uxMax = 0;
     const F = R.rec.frames, g = R.opt.gravity;
     for (let i = a; i <= b; i++) {
-      const k = T.kind[i]; spd += T.spd[i]; if (T.spd3[i] > top) top = T.spd3[i];
+      const k = (T.kind0 || T.kind)[i]; spd += T.spd[i]; if (T.spd3[i] > top) top = T.spd3[i];
       // integrity: free-air speed gain that gravity, air strafing and the speed cap can't explain (speed hacks, mid-air teleports)
       if (k === 0 && i > 0) {
         const dz = F.z[i] - F.z[i - 1], rest = T.dEtot[i] - g * dz - T.dEacc[i] - (T.capped[i] ? T.capE[i] : 0);

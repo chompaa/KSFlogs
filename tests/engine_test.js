@@ -55,7 +55,7 @@ function checkRun(name, rec, R) {
   // kinds and the cap
   let otherAtCap = 0, otherBooked = 0;
   for (let i = 1; i < N; i++) {
-    ok(T.kind[i] <= 7, name + ': kind ' + T.kind[i] + ' at ' + i);
+    ok(T.kind[i] <= 8, name + ': kind ' + T.kind[i] + ' at ' + i);
     if (T.capE[i] > 1e-6) { ok(false, name + ': capE > 0 at ' + i + ' (' + T.capE[i] + ')'); break; }
     if (T.capE[i] < 0 && !T.capped[i]) { ok(false, name + ': capE without capped at ' + i); break; }
     if (T.kind[i] === K.KIND.OTHER && (Math.abs(Math.abs(F.vx[i]) - mv) < 0.01) !== (Math.abs(Math.abs(F.vy[i]) - mv) < 0.01) && T.dEtot[i] <= 2000) {

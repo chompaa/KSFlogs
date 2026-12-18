@@ -3,7 +3,7 @@
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const C = { s1: '#338ced', s2: '#e76624', s3: '#00a888', s4: '#d28e05', s5: '#e24d8b', s6: '#0aac23', s7: '#9887ef', s8: '#eb6263', mute: '#8a8a8a', ink: '#e6e6e6', lk: '#3db0ff', gr: '#2bdd66', acc: '#ffb100' };
-const KIND_COL = ['#5f6b7c', C.s3, C.s4, C.s8, C.s2, C.s5, C.s7, C.s6];
+const KIND_COL = ['#5f6b7c', C.s3, C.s4, C.s8, C.s2, C.s5, C.s7, C.s6, '#c8a25a'];
 const RAMP = ['#0f4a96', '#1757ac', '#1b64be', '#2370cd', '#257de0', '#338ced', '#519ced', '#6aabf1', '#84b9f3', '#9dc8f7', '#b6d5f8', '#cce3fd'];
 const f0 = v => isFinite(v) ? Math.round(v).toLocaleString('en-US') : '—';
 const f1 = v => isFinite(v) ? v.toFixed(1) : '—';
@@ -1067,7 +1067,7 @@ V.lost = () => {
     { n: 'Air strafe errors', t: 'AIR', v: bud.airErr, c: C.s2, d: 'Ticks where the wish angle was outside the gain window', cls: 'lost' },
     { n: 'Ramp strafe errors', t: 'RMP', v: bud.rampErr, c: C.s3, d: 'Input that cost energy through the clip', cls: 'lost' },
     { n: 'Walls & ceilings', t: 'WAL', v: bud.wall, c: C.s8, cls: 'lost' }, { n: 'Ground friction', t: 'GND', v: bud.ground, c: C.s4, cls: 'lost' },
-    { n: 'Landing on slopes & floors (part of the map)', t: 'LND', v: bud.floor, c: '#3a6b62', d: 'Slopes and autobhop floors are built into KSF maps: touching them is how the map is meant to be ridden. How well you used them is in the coach.', cls: 'spent' }, { n: 'Boarding ramps (clean, required)', t: 'BRD', v: bud.boarding, c: '#3a6b62', cls: 'spent' }, { n: 'Riding ramps (surface clip)', t: 'RID', v: bud.riding, c: '#3a6b62', cls: 'spent' },
+    { n: 'Ladders (part of the map)', t: 'LAD', v: bud.ladder, c: '#3a6b62', d: 'On a ladder your keys set your speed directly; grabbing one stops you. How well you climbed and left it is in the coach.', cls: 'spent' }, { n: 'Landing on slopes & floors (part of the map)', t: 'LND', v: bud.floor, c: '#3a6b62', d: 'Slopes and autobhop floors are built into KSF maps: touching them is how the map is meant to be ridden. How well you used them is in the coach.', cls: 'spent' }, { n: 'Boarding ramps (clean, required)', t: 'BRD', v: bud.boarding, c: '#3a6b62', cls: 'spent' }, { n: 'Riding ramps (surface clip)', t: 'RID', v: bud.riding, c: '#3a6b62', cls: 'spent' },
     { n: 'Steering into ramps', t: 'STR', v: bud.steer, c: '#7a6420', cls: 'spent' }, { n: `sv_maxvelocity cap (${R.maxvel}/axis)`, t: 'CAP', v: bud.cap, c: '#555', cls: 'spent' }, { n: 'Teleports', t: 'TP', v: bud.teleport, c: '#555', cls: 'spent' }
   ].filter(r => r.v < -1);
   const mx = Math.max(1, ...rows.map(r => -r.v)), lostSum = rows.filter(r => r.cls === 'lost').reduce((p, r) => p - r.v, 0);
@@ -1344,7 +1344,7 @@ function stopReplay() { if (RV) { RV.playing = false; cancelAnimationFrame(RV.ra
 // Finds the few places in a run where a realistic change would carry more speed: ramp strafes at ramp-face bends (with a
 // counter-strafe tap when the bend turns against the held key), strafe yaw speed, unused air time, hard boards, collisions
 // and, on staged maps, the prestrafe out of each stage start. Each moment carries a rough speed value and concrete advice.
-const COACH_KIND = { incline: ['Maxvel incline', '#b48cff'], cmp: ['Top runs', '#e5cc80'], rampTech: ['Ramp technique', '#3db0ff'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], slope: ['Slope use', '#2bdd66'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
+const COACH_KIND = { incline: ['Maxvel incline', '#b48cff'], cmp: ['Top runs', '#e5cc80'], rampTech: ['Ramp technique', '#3db0ff'], ramp: ['Ramp strafe', '#3db0ff'], rampHold: ['Ramp line', '#3db0ff'], yaw: ['Yaw speed', '#ffb100'], afk: ['Unused air', '#ff7d3a'], slam: ['Boarding', '#ff5a5a'], wall: ['Collision', '#ff5a5a'], slope: ['Slope use', '#2bdd66'], ladder: ['Ladder', '#c8a25a'], pre: ['Prestrafe', '#2bdd66'], grid: ['Maxvel', '#b48cff'] };
 // turn rates are given as cl_yawspeed (degrees per second while holding +left/+right), rounded to 5
 const yawspd = degPerSec => Math.max(5, Math.round(degPerSec / 5) * 5);
 // ---------- map geometry queries (Source coordinates): a uniform grid over the model's triangles
@@ -1493,7 +1493,7 @@ function* coachSteps(A) {
   const atCap = i => capAxis(i) || T.spd[i] >= mv * 0.995;
   // reaching the cap again before leaving the same ramp (or by the end of a strafe) means the loss cost nothing at the exit
   const recovered = m => {
-    const end = /ramp|slam/i.test(m.kind) ? rideEnd(m.focus) : m.kind === 'wall' || m.kind === 'slope' ? null : m.i2;
+    const end = /ramp|slam/i.test(m.kind) ? rideEnd(m.focus) : m.kind === 'wall' || m.kind === 'slope' ? null : m.i2;   // ladder: the whole climb and exit (i2)
     if (end == null) return false;
     for (let i = m.focus; i <= Math.min(a1, end + 5, m.focus + Math.round(4 / dt)); i++) if (atCap(i)) return true;
     return false;
@@ -1815,6 +1815,31 @@ function* coachSteps(A) {
     push({ kind: 'slope', i: L.i - 30, i2: L.out + 6, focus: L.i, dv,
       title: `${hop && !slope ? 'Bhop' : slope ? 'Slope' : 'Landing'}: ${L.ground} ticks on the ground, −${f0(dv)} u/s`,
       body: `${slope ? `This ${L.slopeDeg.toFixed(0)}° slope` : hop ? 'This bhop' : 'This floor'} is part of the map, so using it isn’t a mistake. Standing on it ${L.ground} ticks instead of one cost ${f0(dv)} u/s to friction.`,
+      tips });
+  }
+
+  // ---- ladders. Learned from the top 10 on surf_water_run_ksf (and true of CS:S ladders anywhere):
+  //  · the climb: W plus a strafe key while looking well up (45–65°) climbs at ~390 u/s; everyone fast does this
+  //  · the exit decides the section: leaving the top sideways (the ladder strafe: keep the strafe key, the ladder carries
+  //    you off to the side) with ~250–270 u/s horizontal and little left going up; leaving mostly upward cost ~0.2 s
+  for (const L of R.ladders || []) {
+    if (L.a <= a0 || L.a > a1 || !L.up || L.climbTicks < 5) continue;
+    const tips = []; let dv = 0;
+    const CLIMB = 390, side = L.sideShare >= 0.6, looking = L.pitch <= -35;
+    if (L.climbRate < CLIMB * 0.93 || !side || !looking) {
+      dv += Math.max(0, CLIMB - L.climbRate);
+      tips.push(`Climb: you went up at ${f0(L.climbRate)} u/s${!side ? ' holding only W' : ''}${!looking ? `, looking ${f0(-L.pitch)}° up` : ''}. Hold W and a strafe key together (W+A or W+D) and look well up (45–65°): that climbs at about ${CLIMB} u/s`);
+    }
+    const exitGood = L.leaveVh >= 245;
+    if (!exitGood) {
+      dv += Math.max(0, 260 - L.leaveVh);
+      tips.push(`Exit: you left the top at ${f0(L.leaveVh)} u/s sideways with ${f0(Math.max(0, L.leaveVz))} u/s still going up. Fast runs leave at 250–270 u/s sideways with only ~120–160 going up: near the top keep the strafe key held and turn toward the side you’ll leave on, so the ladder carries you off sideways (ladder strafe) instead of popping you straight up`);
+    }
+    if (dv < 15) continue;
+    tips.push(`On the ladder ${((L.out - L.a) * dt).toFixed(2)} s, ${f0(L.dz)} units climbed${L.exitTicks ? `, ${L.exitTicks} ticks moving sideways at the top` : ''}${L.jumped ? ', jumped as you came off' : ''}`);
+    push({ kind: 'ladder', i: L.a - 20, i2: L.out + 30, focus: L.a, dv,
+      title: `Ladder: ${!exitGood ? `left the top at ${f0(L.leaveVh)} u/s sideways` : `climbed at ${f0(L.climbRate)} u/s`}`,
+      body: `Ladders are part of the map: grabbing one stops you, and from there your keys set your speed. What decides the time is how fast you climb and how you leave the top.`,
       tips });
   }
 
