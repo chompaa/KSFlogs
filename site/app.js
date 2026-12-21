@@ -437,6 +437,16 @@ function loggedTimesPctl(map, t, self) { // = pctl(t, times of the map's other l
   if (has && isFinite(st) && st !== t) return { p: pctl(t, P.runs.filter(r => r.file !== self).map(r => r.time), false), n }; // stored time differs from this one
   return { p: pctlSorted(t, P.times, false, has && isFinite(st)), n };
 }
+function belowBests(name, cut) {
+  const I = idx(); if (I.pools !== POOLS) { POOLS = new Map(); I.pools = POOLS; }
+  const key = 'bb:' + name; let B = POOLS.get(key);
+  if (!B || B.cut !== cut) {
+    const byPid = new Map(), xs = [];
+    for (const [pid, x] of mapBests(name)) if (x > cut) { byPid.set(pid, x); xs.push(x); }
+    B = { cut, byPid, xs: Float64Array.from(xs).sort() }; POOLS.set(key, B);
+  }
+  return B;
+}
 function timeParse(map, t, rank, self) {
   const lb = lbSorted(map.name), k0 = lb.length, eps = 0.0015;
   let N = Math.max(map.completions || 0, lb.length, 1);
@@ -446,8 +456,12 @@ function timeParse(map, t, rank, self) {
   let est = NaN, upper = false, sample = 0;
   if (!rank) {
     const cut = k0 ? lb[k0 - 1] + eps : -Infinity;
-    const below = mapBests(map.name).filter(([pid, x]) => pid !== selfPid && x > cut).map(([, x]) => x);
-    sample = below.length;
+    // logged players' bests below the top 20, sorted once per map (this ran a full scan per log: quadratic on big maps)
+    const BB = belowBests(map.name, cut), selfB = BB.byPid.get(selfPid), xs = BB.xs;
+    const less = v => { let lo = 0, hi = xs.length; while (lo < hi) { const m = (lo + hi) >> 1; if (xs[m] < v) lo = m + 1; else hi = m; } return lo; };
+    const countLess = v => less(v) - (selfB !== undefined && selfB < v ? 1 : 0);   // others only
+    sample = xs.length - (selfB !== undefined ? 1 : 0);
+    const minOther = xs.length ? (selfB === xs[0] ? (xs.length > 1 ? xs[1] : Infinity) : xs[0]) : Infinity;
     // two estimates: where the time falls among logged players below the top 20, and where the top 20's own curve
     // (rank grows as a power of the gap to the WR) says it lands; with few logged players the curve counts for more
     const wr = map.wr > 0 ? map.wr : lb[0];
@@ -460,8 +474,9 @@ function timeParse(map, t, rank, self) {
     if (!isFinite(fit) && wr > 0 && t > wr && N > 20) { const C = lbCurve(); if (isFinite(C.b)) fit = Math.exp(C.a + C.b * Math.log((t - wr) / wr)) * Math.min(1, Math.sqrt(N / C.nRef)); }
     // logged players with a faster best are certainly ahead, so they set a floor; the curve gives the expected place.
     // (Logged players are mostly strong players, so scaling their share up to the whole leaderboard overshoots badly.)
-    const floor = k0 + 1 + below.filter(x => x < t - eps).length + (k0 === 0 && wr > 0 && t > wr + eps && !below.some(x => x <= wr + eps) ? 1 : 0);
-    const scaled = sample ? k0 + 1 + below.filter(x => x < t - eps).length / sample * (N - k0 - 1) : NaN;
+    const nLess = countLess(t - eps);
+    const floor = k0 + 1 + nLess + (k0 === 0 && wr > 0 && t > wr + eps && !(minOther <= wr + eps) ? 1 : 0);
+    const scaled = sample ? k0 + 1 + nLess / sample * (N - k0 - 1) : NaN;
     const raw = isFinite(fit) ? Math.max(floor, fit) : isFinite(scaled) ? Math.max(floor, scaled) : NaN;
     if (N <= k0 + 1) est = k0 + 1;
     else if (isFinite(raw)) est = Math.min(N, Math.max(floor, Math.round(raw)));
