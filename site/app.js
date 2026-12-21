@@ -2345,7 +2345,7 @@ function inputPattern(F, T, a, b) {
     if (!cur || cur.k !== k) { cur = { k, n: 0, turn: 0 }; parts.push(cur); }
     cur.n++; cur.turn += T.dyaw[i + 1] || 0;
   }
-  const txt = parts.slice(0, 9).map(p => `${p.k === '–' ? 'no key' : p.k} ${(p.n * 0.015).toFixed(2)} s${Math.abs(p.turn) >= 1 ? ` (turned ${Math.abs(p.turn).toFixed(0)}° ${p.turn > 0 ? 'left' : 'right'})` : ''}`);
+  const txt = parts.slice(0, 9).map(p => `${p.k === '–' ? 'no key' : p.k} ${(p.n * 0.015).toFixed(2)} s${Math.abs(p.turn) >= 1 ? ` (+${p.turn > 0 ? 'left' : 'right'} at ≈cl_yawspeed ${yawspd(Math.abs(p.turn) / (p.n * 0.015))})` : ''}`);
   return txt.join(' → ') + (parts.length > 9 ? ' → …' : '');
 }
 // developer hook for checking the coach from the browser console
