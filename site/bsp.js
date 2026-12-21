@@ -12,7 +12,7 @@
   'use strict';
   const SURF_SKY2D = 0x2, SURF_SKY = 0x4, SURF_TRIGGER = 0x40, SURF_NODRAW = 0x80, SURF_HINT = 0x100, SURF_SKIP = 0x200;
   const TEX_MAX = 256, TEX_BUDGET = 4e6;
-  const MODEL_VER = 2;   // 2: models (props) included
+  const MODEL_VER = 3;   // 2: models (props) included; 3: solid props (ramps) before decoration, bigger budget
 
   // ---------------------------------------------------------------- zip (map downloads and the BSP pakfile)
   function zipEntries(u8) {
@@ -318,13 +318,15 @@
         let M = null;
         const base = key.slice(0, -4), mdl = await pakBytes(key), vvd = mdl && await pakBytes(base + '.vvd');
         let vtx = null; for (const ext of ['.dx90.vtx', '.vtx', '.dx80.vtx', '.sw.vtx']) if (!vtx && vvd) vtx = await pakBytes(base + ext);
-        if (mdl && vvd && vtx) try { M = readStudio(mdl, vvd, vtx); if (M) { M.tris = 0; for (const m of M.meshes) { m.mat = await findMat(m.names); M.tris += m.tri.length / 3; } } } catch (e) { M = null; }
+        if (mdl && vvd && vtx) try { M = readStudio(mdl, vvd, vtx); if (M) { M.tris = 0; M.solid = !!(await pakBytes(base + '.phy')); for (const m of M.meshes) { m.mat = await findMat(m.names); M.tris += m.tri.length / 3; } } } catch (e) { M = null; }
         cache.set(key, M);
       }
-      inst.sort((p, q) => ((cache.get(p.key) || {}).tris || 1e9) - ((cache.get(q.key) || {}).tris || 1e9));
+      // solid models first (they have collision, so ramps built as models are among them), then cheapest first
+      const cost = it => { const M = cache.get(it.key); return M ? (M.solid ? 0 : 1e7) + M.tris : 1e9; };
+      inst.sort((p, q) => cost(p) - cost(q));
       for (const it of inst) {
         const M = cache.get(it.key);
-        if (!M || M.tris > 40000 || propTris + M.tris > 250000) continue;
+        if (!M || (M.solid ? M.tris > 150000 || propTris + M.tris > 600000 : M.tris > 40000 || propTris + M.tris > 350000)) continue;
         const R = angleMatrix(it.a), ids = new Int32Array(M.pos.length / 3).fill(-1);
         for (const m of M.meshes) {
           const gk = 'm:' + m.mat; let g = groups.get(gk); if (!g) { g = { td: -1, name: m.mat, idx: [] }; groups.set(gk, g); }
