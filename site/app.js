@@ -162,6 +162,7 @@ async function loadHosted() {
   try {
     // served by GitHub Pages with the site (no API request, cached by the browser); the API copy is the fallback
     let r = await fetch('data/logs-base.json.gz').catch(() => null);
+    if (!r || !r.ok) r = await fetch('https://etuckerman.github.io/KSFlogs/data/logs-base.json.gz').catch(() => null); // copies hosted elsewhere
     if (!r || !r.ok) r = await fetch(`${API}/api/base`);
     if (r.ok) {
       const u8 = new Uint8Array(await r.arrayBuffer());
