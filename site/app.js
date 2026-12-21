@@ -5,11 +5,12 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const C = { s1: '#338ced', s2: '#e76624', s3: '#00a888', s4: '#d28e05', s5: '#e24d8b', s6: '#0aac23', s7: '#9887ef', s8: '#eb6263', mute: '#8a8a8a', ink: '#e6e6e6', lk: '#3db0ff', gr: '#2bdd66', acc: '#ffb100' };
 const KIND_COL = ['#5f6b7c', C.s3, C.s4, C.s8, C.s2, C.s5, C.s7, C.s6, '#c8a25a'];
 const RAMP = ['#0f4a96', '#1757ac', '#1b64be', '#2370cd', '#257de0', '#338ced', '#519ced', '#6aabf1', '#84b9f3', '#9dc8f7', '#b6d5f8', '#cce3fd'];
-const f0 = v => isFinite(v) ? Math.round(v).toLocaleString('en-US') : '—';
-const f1 = v => isFinite(v) ? v.toFixed(1) : '—';
-const f2 = v => isFinite(v) ? v.toFixed(2) : '—';
-const f3 = v => isFinite(v) ? v.toFixed(3) : '—';
-const pc = v => isFinite(v) ? (v * 100).toFixed(1) + '%' : '—';
+// v != null: isFinite(null) is true, and summaries store null for a stat the run has no data for
+const f0 = v => v != null && isFinite(v) ? Math.round(v).toLocaleString('en-US') : '—';
+const f1 = v => v != null && isFinite(v) ? v.toFixed(1) : '—';
+const f2 = v => v != null && isFinite(v) ? v.toFixed(2) : '—';
+const f3 = v => v != null && isFinite(v) ? v.toFixed(3) : '—';
+const pc = v => v != null && isFinite(v) ? (v * 100).toFixed(1) + '%' : '—';
 const sgn = (v, f = f1) => isFinite(v) ? (v > 0 ? '+' : '') + f(v) : '—';
 const NF_K = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }), NF_LOC = new Intl.NumberFormat(); // cached: toLocaleString builds a formatter per call
 const nloc = v => NF_LOC.format(v); // same text as v.toLocaleString()
@@ -211,9 +212,11 @@ const METRICS = [
   { k: 'dead', n: 'Dead air ticks', hi: false, f: f0, d: 'Airborne ticks with no movement key' }
 ];
 function derive(s) {
+  const num = v => v == null ? NaN : v; // null = no data (e.g. no ramp boards); as a number it would count as 0, a perfect score where lower is better
   return Object.assign({}, s, {
-    airEff: (s.v || 0) >= 4 ? s.airEff : NaN, // older summaries stored net gain (could go negative) – not comparable
-    yawDev: isFinite(s.yaw) ? Math.abs(1 - s.yaw) : NaN,
+    sync: num(s.sync), acc: num(s.acc), angDev: num(s.angDev), impMed: num(s.impMed), dead: num(s.dead), avg: num(s.avg),
+    airEff: (s.v || 0) >= 4 ? num(s.airEff) : NaN, // older summaries stored net gain (could go negative) – not comparable
+    yawDev: isFinite(num(s.yaw)) ? Math.abs(1 - s.yaw) : NaN,
     slamRate: s.boards ? 1 - s.slams / s.boards : NaN,
     keepPct: s.avg ? Math.max(0, 1 - (s.lostE * 1000) / (0.5 * s.avg * s.avg) / 20) : NaN
   });
