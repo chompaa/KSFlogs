@@ -3552,12 +3552,12 @@ function homeHero() {
   const P = idx().players.get(ME.pid);
   if (!P) return `<div class="hero"><div class="hero-t"><h1>Welcome, ${esc(myName())}</h1><p>We don’t have any of your logs yet. Upload your .rec replays and your parses, ranks and profile appear here.</p><div class="hero-b"><a class="hbtn pri" href="#uploads">Upload your replays</a><a class="hbtn" href="#about">How parses work</a></div></div></div>`;
   const st = type => { const list = rankedPlayers(type), k = list.findIndex(x => x.P === P); return k < 0 ? null : { rank: k + 1, of: list.length, x: list[k] }; };
-  const lin = st('linear'), stg = st('staged');
+  const all = st('all'), lin = st('linear'), stg = st('staged');
   const recent = P.runs.slice().sort((a, b) => recDate(b.file) - recDate(a.file)).slice(0, 3);
   const t = (l, x) => `<div class="hstat"><div class="hs-v" style="color:${x ? QCOL(x.x.best) : '#555'}">${x ? f1(x.x.best) : '—'}</div><div class="hs-l">${l}</div><div class="hs-s">${x ? `rank <b>#${x.rank}</b> of ${x.of.toLocaleString()}` : 'no maps yet'}</div></div>`;
   return `<div class="hero me"><div class="hero-t"><div style="display:flex;gap:12px;align-items:center">${avatarHtml(48)}<div><h1 style="margin:0">Welcome back, ${esc(myName())}</h1><p style="margin:2px 0 0">Your latest: ${recent.map(r => `<a href="#map/${enc(r.map)}/${enc(P.pid)}">${esc(r.map)}</a> <b style="color:${QCOL(logParse(r).time.p)}">${isFinite(logParse(r).time.p) ? Math.floor(logParse(r).time.p) : '—'}</b>`).join(' · ')}</p></div></div>
     <div class="hero-b"><a class="hbtn pri" href="#player/${enc(P.pid)}">Open my profile</a><a class="hbtn" href="#uploads">Upload new logs</a></div></div>
-    <div class="hero-s">${t('Linear Best Perf. Avg', lin)}${t('Staged Best Perf. Avg', stg)}</div></div>`;
+    <div class="hero-s">${t('Overall Best Perf. Avg', all)}${t('Linear Best Perf. Avg', lin)}${t('Staged Best Perf. Avg', stg)}</div></div>`;
 }
 const heroStat = (v, l) => `<div class="hstat"><div class="hs-v">${v}</div><div class="hs-l">${l}</div></div>`;
 PAGES.about = () => `<div class="doc"><h1>About KSFlogs</h1>
