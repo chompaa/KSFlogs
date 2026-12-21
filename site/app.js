@@ -79,6 +79,9 @@ function logFlag(r) {
     if (map && map.wr && t < map.wr * 0.998) why.push(`faster than the current world record (${tfmt(map.wr)}), so it was probably run on an older version of the map`);
     const snap = !!r.rank && !r.hosted; // bundled ksf.surf snapshot: analysed once, can't be re-analysed
     if (map && s.zones && s.zones.length !== Math.max(1, map.cps || 1) && (s.v || 1) >= 2 && !snap) why.push(`the replay has ${s.zones.length} of the map's ${map.cps} ${map.linear ? 'checkpoint legs' : 'stages'}, so its zones don't match the current map`);
+    // a stage or checkpoint leg that took (almost) no time: the replay missed that zone, so its splits are impossible
+    const zk = s.zones ? s.zones.findIndex(z => !(z[0] >= 2)) : -1;
+    if (zk >= 0) why.push(`${map && map.linear ? 'checkpoint leg' : 'stage'} ${zk + 1} took ${tfmt((s.zones[zk][0] || 0) * 0.015)}, which isn't possible: the replay missed that zone, so its splits can't be compared`);
     if (map && map.wr && t > map.wr * 4) why.push(`over 4× the world record time (AFK or lots of restarts)`);
     if ((s.v || 1) < 2 && !snap) why.push('analysed by an older version of KSFlogs and needs re-analysing');
     f = why.length ? { level: 'yellow', title: 'Bad or outdated log', why } : null;
