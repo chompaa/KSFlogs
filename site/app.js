@@ -1792,7 +1792,7 @@ function* coachSteps(A) {
     if (best.taps === 'strafe') {
       const at = segs.slice(1).filter((_, j) => j % best.m === best.ph), when = at.slice(0, 6).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').join(', ') + (at.length > 6 ? ', …' : '');
       const keyDuring = best.tk === key ? '' : best.tk === 0 ? `, letting go of ${keyName} during it` : `, on ${other} during it`;
-      how = `${hold}${rTxt ? ` turning ${rTxt}` : ''}. At ${best.m === 1 ? 'each face change' : `every ${best.m === 2 ? '2nd' : '3rd'} face change`} (${when}) flick +${best.sg > 0 ? 'left' : 'right'} ${best.th}° over ${best.L} ticks${keyDuring}`;
+      how = `${hold}${rTxt ? ` turning ${rTxt}` : ''}. At ${best.m === 1 ? 'each face change' : `every ${best.m === 2 ? '2nd' : '3rd'} face change`} (${when}) tap +${best.sg > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(best.th / (best.L * dt))} for ${best.L} ticks${keyDuring}`;
     } else if (best.taps === 'opp') how = `${hold}${rTxt ? ` turning ${rTxt}` : ''}. At each face change (${seamWhen}) tap ${other} for 5 ticks, then straight back to ${keyName}`;
     else if (best.taps === 'release') how = `${hold}${rTxt ? ` turning ${rTxt}` : ''}. At each face change (${seamWhen}) let go of ${keyName} for 3 ticks`;
     else how = rTxt ? `${hold} with +${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))} the whole ride` : `${hold} the whole ride, view still`;
