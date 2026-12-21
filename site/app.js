@@ -160,7 +160,9 @@ async function loadHosted() {
   const hostedRow = e => ({ file: e.file, map: e.map, time: e.time, rank: null, player: nameOf(e.file) || fileStem(e.file), s: e.s, hosted: 1, unv: !e.v });
   // the bulk base (every run from KSF's replay dump, gzipped) first; /api/logs then adds the logs stored since
   try {
-    const r = await fetch(`${API}/api/base`);
+    // served by GitHub Pages with the site (no API request, cached by the browser); the API copy is the fallback
+    let r = await fetch('data/logs-base.json.gz').catch(() => null);
+    if (!r || !r.ok) r = await fetch(`${API}/api/base`);
     if (r.ok) {
       const u8 = new Uint8Array(await r.arrayBuffer());
       if (u8[0] === 0x1f && u8[1] === 0x8b) {

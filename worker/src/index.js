@@ -11,7 +11,9 @@
 //                           no D1 reads; each isolate checks two kv rows at most once a minute, and the snapshot is
 //                           brought up to date at most every few minutes after writes (new logs are appended by rowid,
 //                           so only a re-analysis or verification re-reads the whole table)
-//   GET  /api/rec/<file>    the replay bytes
+//   GET  /api/rec/<file>    the replay bytes: the original .rec, or a KSFZ-packed one (the site unpacks it, losslessly)
+//   GET  /api/base          every bulk-imported log (gzipped JSON {logs:[...]}, built offline from KSF's replay dump);
+//                           /api/logs then lists only logs added after it (rowid > kv 'basemax')
 //   GET  /api/usage         stored bytes vs the cap
 //   GET  /api/health
 //   GET  /api/auth/steam?return=<site url>   Sign in through Steam (OpenID 2.0). Steam sends the player back to
@@ -28,7 +30,7 @@
 //                           replace a model built by an older model version; same or newer versions answer {status:'exists'}.
 // Errors are always JSON {error} with a 4xx/5xx status; nothing secret (the admin key, stack traces) is ever returned or logged.
 const NAME = /^replay_css_(\d+)_(\d+)_(\d+)_(\d+)\.rec$/;
-const SNAP = 'index/logs-v1.json', SNAP_TAIL = '],"next":null}', CHECK_MS = 60_000, REBUILD_MS = 5 * 60_000, UPLOADS_PER_DAY = 300;
+const BASE = 'index/base-v1.json.gz', SNAP = 'index/logs-v1.json', SNAP_TAIL = '],"next":null}', CHECK_MS = 60_000, REBUILD_MS = 5 * 60_000, UPLOADS_PER_DAY = 300;
 const JSON_MAX = 256_000;   // PUT meta / import bodies: a summary is at most 64 kB
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -117,6 +119,19 @@ function cors(req, env, extra = {}) {
 const json = (req, env, body, status = 200, extra = {}) => new Response(JSON.stringify(body), { status, headers: cors(req, env, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra }) });
 
 // Cheap structural check of a .rec: header version and a byte length that matches the frame/event counts.
+// A KSFZ-packed upload (codec 2 = deflate, what browsers can make): the packed frames keep the original header and
+// length, so the usual size check runs on the inflated bytes without undoing the transform.
+async function checkPacked(u8, max) {
+  if (u8.length < 16 || (u8[0] | u8[1] << 8 | u8[2] << 16 | u8[3] << 24) >>> 0 !== 0x5A46534B) return null;   // not packed
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), orig = dv.getUint32(8, true);
+  if (u8[4] !== 1 || u8[5] !== 2) return 'Unsupported packed replay';
+  if (orig > max) return 'Too large';
+  let t8;
+  try { t8 = new Uint8Array(await new Response(new Blob([u8.subarray(16)]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()); }
+  catch (e) { return 'Corrupt packed replay'; }
+  if (t8.length !== orig) return 'Corrupt packed replay';
+  return checkRec(t8);
+}
 function checkRec(u8) {
   if (u8.length < 16) return 'File too small';
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -131,7 +146,8 @@ function checkRec(u8) {
   if (version === 2) {
     const frames = dv.getUint32(8, true), events = dv.getUint32(12, true);
     if (frames < 2 || frames > 2_000_000 || events > 10_000) return 'Implausible frame/event count';
-    if (16 + events * 524 + frames * 40 !== u8.length) return 'Size does not match a v2 replay';
+    const used = 16 + events * 524 + frames * 40;   // old recordings may carry leftover whole frames after the counted ones
+    if (used > u8.length || (u8.length - used) % 40 !== 0) return 'Size does not match a v2 replay';
     return { version, frames };
   }
   return 'Unknown replay version ' + version;
@@ -180,7 +196,7 @@ async function upload(req, env, file) {
   const rec = form.get('rec'); if (!rec || typeof rec === 'string') return json(req, env, { error: 'Missing rec' }, 400);
   const u8 = new Uint8Array(await rec.arrayBuffer());
   if (u8.length > max) return json(req, env, { error: 'Too large' }, 413);
-  const chk = checkRec(u8); if (typeof chk === 'string') return json(req, env, { error: chk }, 422);
+  const chk = (await checkPacked(u8, max)) || checkRec(u8); if (typeof chk === 'string') return json(req, env, { error: chk }, 422);
   const mt = form.get('meta'); if (mt !== null && typeof mt !== 'string') return json(req, env, { error: 'Bad meta JSON' }, 400);
   let meta; try { meta = JSON.parse(mt || '{}'); } catch (e) { return json(req, env, { error: 'Bad meta JSON' }, 400); }
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return json(req, env, { error: 'Bad meta JSON' }, 400);
@@ -191,6 +207,7 @@ async function upload(req, env, file) {
     if (admin && !existing.verified) { await ensureKv(env); await env.DB.batch([env.DB.prepare('UPDATE logs SET verified = 1 WHERE file = ?').bind(file), bumpVer(env)]); return json(req, env, { status: 'verified' }); }
     return json(req, env, { status: 'exists' });
   }
+  if (await env.RECS.head('recs/' + file)) return json(req, env, { status: 'exists' });   // in the bulk import
   // hard storage cap, kept under R2's free 10 GB so uploads stop instead of billing (checked before the daily
   // counter so a full store doesn't use up anyone's quota)
   await checkCap(env, u8.length);
@@ -214,9 +231,10 @@ async function updateMeta(req, env, file) {
 const snapRow = r => JSON.stringify({ id: r.id, file: r.file, map: r.map, time: r.time, v: r.verified, s: null }).replace(/"s":null}$/, '"s":' + (r.summary || 'null') + '}');
 const snapMeta = (gen, bytes, n, max) => ({ gen, bytes, n: String(n), max: String(max), built: String(Date.now()) });
 async function rebuildSnapshot(env, gen, bytes) {
-  const { results } = await env.DB.prepare('SELECT rowid AS id, file, map, time, verified, summary FROM logs ORDER BY rowid').all();
+  // rows up to kv 'basemax' are in the bulk base (/api/base); the snapshot lists only what came after
+  const { results } = await env.DB.prepare("SELECT rowid AS id, file, map, time, verified, summary FROM logs WHERE rowid > COALESCE((SELECT v FROM kv WHERE k = 'basemax'), 0) ORDER BY rowid").all();
   const body = '{"logs":[' + results.map(snapRow).join(',') + SNAP_TAIL;
-  const max = results.length ? results[results.length - 1].id : 0;
+  const max = results.length ? results[results.length - 1].id : Math.max(0, +(await kvGet(env, 'basemax')) || 0);
   await env.RECS.put(SNAP, body, { httpMetadata: { contentType: 'application/json' }, customMetadata: snapMeta(gen, bytes, results.length, max) });
   return body;
 }
@@ -271,6 +289,14 @@ async function list(req, env, url) {
   return new Response(body, { headers: cors(req, env, hdr) });
 }
 
+// The bulk base: gzipped JSON stored by the import, passed through untouched (the site gunzips it)
+async function base(req, env) {
+  const obj = await env.RECS.get(BASE, { onlyIf: req.headers });   // If-None-Match → no body (304)
+  if (!obj) return json(req, env, { logs: [], next: null }, 200, { 'Cache-Control': 'public, max-age=60' });
+  const hdr = { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=300', ETag: obj.httpEtag, 'X-Logs': (obj.customMetadata || {}).n || '' };
+  if (!obj.body) return new Response(null, { status: 304, headers: cors(req, env, hdr) });
+  return new Response(obj.body, { headers: cors(req, env, hdr) });
+}
 async function rec(req, env, file) {
   if (!NAME.test(file)) return json(req, env, { error: 'Bad filename' }, 400);
   const obj = await env.RECS.get('recs/' + file);
@@ -529,7 +555,7 @@ async function route(req, env, url) {
   const p = url.pathname, GET = req.method === 'GET', POST = req.method === 'POST';
   let m;
   if (p === '/api/health') return json(req, env, { ok: true });
-  if (p === '/api/usage') { const h = await env.RECS.head(SNAP); return json(req, env, { logs: h ? +(h.customMetadata || {}).n || null : null, bytes: await kvGet(env, 'bytes'), cap: +env.STORAGE_CAP_BYTES || 9.5e9 }, 200, { 'Cache-Control': 'public, max-age=60' }); }
+  if (p === '/api/usage') { const [h, hb] = await Promise.all([env.RECS.head(SNAP), env.RECS.head(BASE)]); return json(req, env, { logs: (h ? +(h.customMetadata || {}).n || 0 : 0) + (hb ? +(hb.customMetadata || {}).n || 0 : 0) || null, bytes: await kvGet(env, 'bytes'), cap: +env.STORAGE_CAP_BYTES || 9.5e9 }, 200, { 'Cache-Control': 'public, max-age=60' }); }
   if (p === '/api/auth/steam') return steamLogin(req, env, url);
   if (p === CALLBACK) return await steamCallback(req, env, url);
   if (p === '/api/me') return await me(req, env);
@@ -541,6 +567,7 @@ async function route(req, env, url) {
   if ((m = /^\/api\/mapzip\/([^/]+)$/.exec(p)) && GET) return await mapZip(req, env, seg(m[1]));
   if ((m = /^\/api\/map\/([^/]+)$/.exec(p)) && GET) return await mapGet(req, env, seg(m[1]));
   if ((m = /^\/api\/map\/([^/]+)$/.exec(p)) && POST) return await mapPut(req, env, seg(m[1]));
+  if (p === '/api/base' && GET) return await base(req, env);
   if (p === '/api/logs' && GET) return await list(req, env, url);
   if ((m = /^\/api\/logs\/([^/]+)$/.exec(p)) && POST) return await upload(req, env, seg(m[1]));
   if ((m = /^\/api\/logs\/([^/]+)\/meta$/.exec(p)) && req.method === 'PUT') return await updateMeta(req, env, seg(m[1]));
