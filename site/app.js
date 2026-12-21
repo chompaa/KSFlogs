@@ -97,7 +97,9 @@ let ALL = null;
 function buildAll() {
   const seen = new Set(), out = [];
   const add = r => { if (!r || !r.s || seen.has(r.file)) return; const fp = fileParts(r.file); if (fp && fp.zone) return; seen.add(r.file); out.push(r); };
-  REF.runs.forEach(add); HOSTED.forEach(add); LOCAL.forEach(add);
+  // a run in the bundled ksf.surf snapshot that is also stored here uses the stored copy (current engine, every stat),
+  // keeping the snapshot's leaderboard rank
+  REF.runs.forEach(r => { const h = HOSTED.get(r.file); add(h && h.s ? Object.assign({}, h, { rank: r.rank }) : r); }); HOSTED.forEach(add); LOCAL.forEach(add);
   return out;
 }
 const allRefRuns = () => ALL || (ALL = buildAll());
