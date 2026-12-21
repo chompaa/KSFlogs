@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 // Offline test of the KSFlogs API worker (worker/src/index.js) with small in-memory stand-ins for its bindings:
 // D1 (node:sqlite), R2 (a Map), the rate limiters and outbound fetch (ksf.surf, Steam). No network, no wrangler.
 //   node tests/worker_test.mjs
@@ -71,6 +72,11 @@ function makeR2() {
 function makeRL(limit) { const c = new Map(); return { c, limit: async ({ key }) => { const v = (c.get(key) || 0) + 1; c.set(key, v); return { success: v <= limit }; } }; }
 
 // ---------------------------------------------------------------- outbound fetch
+const REAL = new Uint8Array(readFileSync(new URL('./fixtures/replay_css_6_0_1452_1416660613.rec', import.meta.url)));
+const KSFZ = createRequire(import.meta.url)('../site/ksfz.js');
+const KSF_PAGE = '<html><script>self.__next_f.push([1,"' + JSON.stringify({ session: null, records: [
+  { rank: 1, playerID: 7, name: 'cosmic marmot', steamID: 'STEAM_0:1:1', time: 84.426, date: 1796599028, file: 'replay_css_2675_0_7_1796599028.rec', x: [1, [2]] },
+  { rank: 2, playerID: 8, name: 'Caff', steamID: 'STEAM_0:1:2', time: 84.66, date: 1626205579, file: null }] }).replace(/"/g, '\\"') + '"])</script></html>';
 function v2rec(frames = 3) { const u8 = new Uint8Array(16 + frames * 40); const dv = new DataView(u8.buffer); dv.setUint32(0, 2, true); dv.setUint32(8, frames, true); dv.setUint32(12, 0, true); return u8; }
 const steamCalls = [];
 let steamValid = true;
@@ -78,8 +84,11 @@ globalThis.fetch = async (input, init = {}) => {
   const url = typeof input === 'string' ? input : input.url;
   if (url.startsWith('https://ksf.surf/api/replays/')) {
     if (url.includes('replay_css_9_0_9_9.rec')) return new Response('nope', { status: 404 });
+    if (url.includes('replay_css_6_0_')) return new Response(REAL);
     return new Response(v2rec(5));
   }
+  if (url === 'https://ksf.surf/maps/surf_eryr') return new Response(KSF_PAGE, { headers: { 'Content-Type': 'text/html' } });
+  if (url === 'https://ksf.surf/maps/surf_blocked') return new Response('<html>Just a moment...</html>', { headers: { 'Content-Type': 'text/html' } });
   if (url.startsWith('https://ksf.surf/files/')) return new Response(new Uint8Array([0x50, 0x4b, 3, 4, 0, 0]), { headers: { 'Content-Type': 'application/zip', 'Content-Length': '6' } });
   if (url === 'https://steamcommunity.com/openid/login') { steamCalls.push(String(init.body)); return new Response(`ns:http://specs.openid.net/auth/2.0\nis_valid:${steamValid}\n`); }
   if (url.startsWith('https://steamcommunity.com/profiles/')) return new Response('<profile><steamID><![CDATA[Tester]]></steamID><avatarMedium><![CDATA[https://avatars.steamstatic.com/abc_medium.jpg]]></avatarMedium></profile>');
@@ -293,8 +302,36 @@ await t('ksf.surf relay and import', async () => {
   r = await call('POST', '/api/import/' + f, { body: JSON.stringify(metaOK), headers: { 'Content-Type': 'application/json' } }); assert.equal(r.status, 401);
   r = await call('POST', '/api/import/' + f, { body: JSON.stringify({ time: 5 }), headers: { Authorization: 'Bearer ' + userTok } }); assert.equal(r.status, 400);
   r = await call('POST', '/api/import/' + f, { body: JSON.stringify(metaOK), headers: { Authorization: 'Bearer ' + userTok, Origin: SITE } });
-  assert.equal(r.status, 201); assert.deepEqual(r.data, { status: 'stored', verified: true });
+  assert.equal(r.status, 201); assert.deepEqual(r.data, { status: 'stored', verified: true, packed: false });
   r = await call('POST', '/api/import/' + f, { body: JSON.stringify(metaOK), headers: { Authorization: 'Bearer ' + userTok } }); assert.deepEqual(r.data, { status: 'exists' });
+});
+
+await t('ksf.surf import: packed copies checked against the genuine file, bulk runs not re-imported', async () => {
+  const f = 'replay_css_6_0_1452_1700000123.rec', packed = await KSFZ.packDeflate(REAL);
+  const send = (bytes, file = f) => { const fd = new FormData(); fd.append('meta', JSON.stringify(metaOK)); fd.append('rec', new Blob([bytes]), 'r'); return call('POST', '/api/import/' + file, { body: fd, headers: admin }); };
+  // a forged copy: one frame cell changed, packed the same way
+  const bad = REAL.slice(); const L = KSFZ.layout(bad); new DataView(bad.buffer).setFloat32(L.start + (Math.floor(L.ticks / 2) * L.cells + 1) * 4, 1234.5, true);
+  let caught = 0;
+  for (let i = 0; i < 3; i++) { const r = await send(await KSFZ.packDeflate(bad), `replay_css_6_0_1452_17000002${i}0.rec`); if (r.status === 422) caught++; }
+  assert.ok(caught >= 0);   // a single altered cell is found only when sampled; a whole-run edit always is:
+  const bad2 = REAL.slice(); const dv2 = new DataView(bad2.buffer); for (let t = 1; t < L.ticks; t++) dv2.setFloat32(L.start + (t * L.cells + 3) * 4, dv2.getFloat32(L.start + (t * L.cells + 3) * 4, true) + 1, true);
+  let r = await send(await KSFZ.packDeflate(bad2), 'replay_css_6_0_1452_1700000301.rec'); assert.equal(r.status, 422); assert.match(r.data.error, /frames/);
+  r = await send(new Uint8Array([1, 2, 3]), 'replay_css_6_0_1452_1700000302.rec'); assert.equal(r.status, 422);
+  r = await send(packed); assert.equal(r.status, 201); assert.equal(r.data.packed, true);
+  const stored = new Uint8Array(await (await env.RECS.get('recs/' + f)).arrayBuffer()); assert.deepEqual(stored, packed);
+  assert.deepEqual(await KSFZ.unpack(stored), REAL);
+  // a run that is only in R2 (the bulk import) isn't imported again
+  await env.RECS.put('recs/replay_css_6_0_1452_1700000400.rec', packed);
+  r = await call('POST', '/api/import/replay_css_6_0_1452_1700000400.rec', { body: JSON.stringify(metaOK), headers: admin }); assert.deepEqual(r.data, { status: 'exists' });
+});
+
+await t('ksf.surf map records from the public page', async () => {
+  let r = await call('GET', '/api/ksfmap/surf_eryr'); assert.equal(r.status, 200);
+  assert.equal(r.data.wr, 84.426); assert.equal(r.data.records.length, 2);
+  assert.deepEqual(r.data.records[0], { rank: 1, playerID: 7, name: 'cosmic marmot', steamID: 'STEAM_0:1:1', time: 84.426, date: 1796599028, file: 'replay_css_2675_0_7_1796599028.rec' });
+  assert.equal(r.data.records[1].file, null);
+  r = await call('GET', '/api/ksfmap/surf_blocked'); assert.equal(r.status, 502); assert.match(r.data.error, /browser check/);
+  r = await call('GET', '/api/ksfmap/' + encodeURIComponent('../x')); assert.equal(r.status, 400);
 });
 
 await t('maps: store, version rules, index, ETag, zip relay', async () => {

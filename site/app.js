@@ -157,7 +157,7 @@ async function loadHosted() {
   loadMaps3D();
   await loadFlags();
   let after = 0;
-  const hostedRow = e => ({ file: e.file, map: e.map, time: e.time, rank: null, player: nameOf(e.file) || fileStem(e.file), s: e.s, hosted: 1, unv: !e.v });
+  const hostedRow = e => { if (e.s && e.s.pn) learnPlayer(e.file, e.s.pn, e.s.ps); return { file: e.file, map: e.map, time: e.time, rank: null, player: nameOf(e.file) || fileStem(e.file), s: e.s, hosted: 1, unv: !e.v }; };
   // the bulk base (every run from KSF's replay dump, gzipped) first; /api/logs then adds the logs stored since
   try {
     // served by GitHub Pages with the site (no API request, cached by the browser); the API copy is the fallback
@@ -453,6 +453,9 @@ function timeParse(map, t, rank, self) {
   let N = Math.max(map.completions || 0, lb.length, 1);
   const selfPid = pidOf(self);
   if (!rank && map.wr && t <= map.wr + eps) rank = 1;
+  // a replay can run one tick longer than the time KSF lists (admin-adjusted times, tick rounding): it is still the WR
+  // when no other logged player is faster on this map
+  if (!rank && map.wr && t <= map.wr + 0.015 + eps && !mapBests(map.name).some(([pid, x]) => pid !== selfPid && x < t - eps)) rank = 1;
   if (!rank && k0 && t <= lb[k0 - 1] + eps) rank = 1 + lb.filter(x => x < t - eps).length;
   let est = NaN, upper = false, sample = 0;
   if (!rank) {
@@ -1659,6 +1662,8 @@ function* coachSteps(A) {
       let best = null, level = null;
       const consider = (res, c) => {
         if (!res || !res.ok) return;
+        // only inputs a person can actually hit: taps need ≥ 8 ticks (0.12 s) between them and room for the flick itself
+        if (c.taps !== 'none' && (c.gap < 8 || (c.L && c.gap < c.L + 4))) return;
         // ranked by energy at the exit, not speed: leaving a little higher and slower can be worth more on the next ramp
         // ...and only the energy you can still turn into speed under sv_maxvelocity counts; extra height above that only breaks ties
         const o = Object.assign({ v: res.v, e: res.e, u: Math.min(res.e, CEIL), rise: res.rise, key }, c), better = (x, y) => !y || x.u > y.u + 0.5 || (x.u > y.u - 0.5 && x.e > y.e + 0.5);
@@ -1668,14 +1673,14 @@ function* coachSteps(A) {
         if (better(o, best)) best = o;
         if (res.rise <= 8 && better(o, level)) level = o;
       };
-      const RMAX = isCurve ? 120 : 45;
+      const RMAX = isCurve ? 120 : 45, gapOf = ts => ts.length < 2 ? Infinity : Math.min(...ts.slice(1).map((t, j) => t - ts[j])), seamGap = gapOf(seamT);
       for (let rate = -RMAX; rate <= RMAX; rate += 2.5) for (const taps of ['none', 'opp', 'release']) {
         consider(run(k => {
           let sm = key;
           if (taps === 'opp' && seamT.some(t => k >= t - 3 && k <= t + 1)) sm = -key;
           if (taps === 'release' && seamT.some(t => k >= t - 2 && k <= t)) sm = 0;
           return { yaw: F.yaw[A0] + rate * (k - A0) * dt, fm: 0, sm };
-        }), { rate, taps });
+        }), { rate, taps, gap: seamGap });
         if (!(++nRun & 31)) yield;
       }
       // rampstrafing: a short yaw burst timed to the face changes (every one, every 2nd or every 3rd), with your key,
@@ -1685,12 +1690,12 @@ function* coachSteps(A) {
         for (const base of bases) for (const m of [1, 2, 3]) for (let ph = 0; ph < m && ph < seamT.length; ph++) {
           const pick = seamT.filter((_, j) => j % m === ph); if (!pick.length) continue;
           for (const th of [1, 2, 3, 4, 6, 8]) for (const sg of [1, -1]) for (const L of [4, 6, 8]) for (const o of [-2, 1]) for (const tk of [key, -key, 0]) {
-            const starts = pick.map(t => t + o - L);
+            const starts = pick.map(t => t + o - L), gap = gapOf(pick);
             consider(run(k => {
               let yaw = F.yaw[A0] + base * (k - A0) * dt, sm = key;
               for (const st of starts) { if (k >= st) yaw += sg * th * Math.min(1, (k - st) / L); if (k >= st && k < st + L) sm = tk; }
               return { yaw, fm: 0, sm };
-            }), { rate: base, taps: 'strafe', m, ph, th, sg, L, o, tk, n: pick.length });
+            }), { rate: base, taps: 'strafe', m, ph, th, sg, L, o, tk, n: pick.length, gap });
             if (!(++nRun & 31)) yield;
           }
         }
@@ -1778,42 +1783,20 @@ function* coachSteps(A) {
     const r = best.rate, rTxt = Math.abs(r) < 1 ? null : `+${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))}`;
     tech = best.taps === 'strafe' ? `rampstrafe ${best.m === 1 ? 'every face change' : best.m === 2 ? 'every 2nd face change' : 'every 3rd face change'}` : best.taps === 'opp' ? 'counter-strafe taps' : best.taps === 'release' ? 'ease off at the seams' : rTxt ? `hold ${keyName} and a yaw` : `hold ${keyName} the whole ramp`;
     dv = gain;
-    const keyLead = keyName !== intoName ? `The ramp is on your ${sideName}, but on this curve strafing into the turn wins: hold ${keyName} (not ${intoName})` : `The ramp is on your ${sideName}: hold ${keyName} (into the ramp)`;
-    // (the taps below interrupt the key, and on a curve the other key is the one into the ramp: say so, don't contradict it)
-    tips.push(`${keyLead} for the whole ${((B0 - A0) * dt).toFixed(2)} s ride${best.taps === 'none' || best.taps === 'strafe' && best.tk === key ? '' : ' apart from the taps below'}${rTxt ? `, turning ${rTxt}` : best.taps === 'strafe' ? ', view still between the taps' : ', view still'}${keyName === intoName ? '. Holding the other key for long would take you off the ramp' : ''}`);
-    tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`);
-    {
-      // every way of riding it, so you can pick the one you're comfortable with, and which one is fastest here
-      const kn = k => k > 0 ? 'D' : 'A', side = sg => sg > 0 ? 'left' : 'right';
-      const list = [
-        methods.turnbind && { n: 'Turnbind', o: methods.turnbind, how: o => `hold ${kn(o.key)} and a turnbind (+${o.rate > 0 ? 'left' : 'right'}) at cl_yawspeed ${yawspd(Math.abs(o.rate))} through the whole ride` },
-        methods.strafe && { n: 'Rampstrafe each face (mouse)', o: methods.strafe, how: o => `hold ${kn(o.key)}${Math.abs(o.rate) >= 1 ? ` turning +${o.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(o.rate))}` : ''} and flick +${side(o.sg)} ${o.th}° over ${o.L} ticks (≈cl_yawspeed ${yawspd(o.th / (o.L * dt))}) ${o.m === 1 ? 'at every face change' : `at every ${o.m === 2 ? '2nd' : '3rd'} face change`}, ${o.o < 0 ? `ending ${-o.o} ticks before` : `ending ${o.o} tick${o.o === 1 ? '' : 's'} after`} the seam` },
-        methods.tapNoKey && { n: 'Outward yaw taps, no strafe key', o: methods.tapNoKey, how: o => `hold ${kn(o.key)}${Math.abs(o.rate) >= 1 ? ` turning +${o.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(o.rate))}` : ''} between taps, and at ${o.m === 1 ? 'every face change' : `every ${o.m === 2 ? '2nd' : '3rd'} face change`} let go of it and tap +${side(o.sg)} ${o.th}° over ${o.L} ticks (≈cl_yawspeed ${yawspd(o.th / (o.L * dt))})` },
-      ].filter(Boolean).sort((p, q) => q.o.u - p.o.u);
-      if (list.length) {
-        const top = list[0].o.u;
-        tips.push(`Ways to ride it (re-simulated; your inputs leave with ${f0(mine.u)}): ` + list.map((x, k) => `${k === 0 ? '★ ' : ''}${x.n}: ${x.how(x.o)} → ${f0(x.o.u)} (${x.o.u >= mine.u ? '+' : ''}${f0(x.o.u - mine.u)}${k ? `, ${f0(top - x.o.u)} behind the best` : ', best here'})`).join(' · '));
-      }
-    }
-    if (best.taps === 'strafe') {
-      const kn = best.tk === key ? keyName : best.tk === 0 ? 'no key' : (keyName === 'A' ? 'D' : 'A'), side = best.sg > 0 ? 'left' : 'right';
-      const at = segs.slice(1).filter((_, j) => j % best.m === best.ph), when = at.slice(0, 6).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').join(', ') + (at.length > 6 ? ', …' : '');
-      tips.push(`Rampstrafe ${best.m === 1 ? 'every face change' : `every ${best.m === 2 ? '2nd' : '3rd'} face change`} (${best.n}×, at ${when} into the ramp): tap +${side} at cl_yawspeed ${yawspd(best.th / (best.L * dt))} for ${best.L} ticks (${(best.L * dt).toFixed(3)} s ≈ ${best.th}°) ${best.o < 0 ? `ending ${-best.o} ticks before` : `ending ${best.o} tick${best.o === 1 ? '' : 's'} after`} the seam, ${best.tk === key ? `keeping ${keyName} held` : `holding ${kn} during the tap, then back to ${keyName}`}`);
-    }
+    // one instruction: the best line a person can hit (the search only keeps hittable inputs)
     const seamWhen = segs.slice(1, 6).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').join(', ') + (segs.length > 6 ? ', …' : '');
-    if (best.taps === 'opp') tips.push(`At each face change (${seamWhen} into the ramp) tap ${keyName === 'A' ? 'D' : 'A'} for 5 ticks (0.075 s) and go straight back to ${keyName}: the short counter-strafe lets the new face take you without clipping`);
-    if (best.taps === 'release') tips.push(`At each face change (${seamWhen} into the ramp) let go of ${keyName} for 3 ticks so you don’t press into the new face`);
-    let turned = 0; for (let i = A0 + 1; i <= B0; i++) turned += T.dyaw[i] || 0;
-    if (alt) tips.push(`For comparison, the best with ${alt.key > 0 ? 'D' : 'A'} held instead (${Math.abs(alt.rate) < 1 ? 'view still' : `+${alt.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(alt.rate))}`}) leaves at ${f0(alt.v)} u/s (energy ${f0(alt.e)})`);
-    if (isCurve) {
-      // how much you climbed the ramp, and the turn rate the curve itself asks for
-      let climbed = 0; for (let i = A0 + 1; i <= B0; i++) if (T.kind[i] === K.RAMP && F.vz[i] > 0) climbed += F.vz[i] * dt;
-      const span = Math.max(dt, (curving[curving.length - 1].r1.a - curving[0].r0.b) * dt), geom = Math.abs(curve) / span, side = curve > 0 ? 'left' : 'right';
-      const lvl = best.rise > 8 ? `No steady turn stays fully level here; the best climbs ${f0(best.rise)} u` : Math.abs(best.rate) < 1 ? `The level line keeps the view still with ${keyName} held: it climbs ${f0(best.rise)} u` : `The level line is +${best.rate > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(best.rate))} with ${keyName} held: it climbs ${f0(best.rise)} u`;
-      tips.unshift(`This ramp curves ${Math.abs(curve).toFixed(0)}° ${side} over ${span.toFixed(2)} s (following it takes about cl_yawspeed ${yawspd(geom)}). ${lvl}; you climbed ${f0(climbed)} u up the ramp, turning ${Math.abs(turned).toFixed(0)}° in ${((B0 - A0) * dt).toFixed(2)} s (about cl_yawspeed ${yawspd(Math.abs(turned) / ((B0 - A0) * dt))})`);
-      if (tech && !/rampstrafe/.test(tech)) tech = 'level yaw through the curve';
-    }
-    tips.push(`You turned ${Math.abs(turned).toFixed(0)}° ${turned >= 0 ? 'left' : 'right'} over the ride${rTxt ? ` (the suggestion turns ${Math.abs(r * (B0 - A0) * dt).toFixed(0)}° ${r > 0 ? 'left' : 'right'})` : ''}: simulated on the faces you rode, your inputs leave at ${f0(mine.v)} u/s with ${f0(mine.e)} energy (real ${f0(T.spd3[B0])} u/s), this leaves at ${f0(best.v)} u/s with ${f0(best.e)} energy${Math.abs(best.v - best.e) > 3 ? ` (energy counts the ${best.e > best.v ? 'extra height' : 'lower exit'} as speed: ${f0(Math.abs(best.e - best.v))} u/s)` : ''}`);
+    const other = keyName === 'A' ? 'D' : 'A', hold = `Hold ${keyName}${keyName !== intoName ? ' (into the turn, not the ramp)' : ''}`;
+    let how;
+    if (best.taps === 'strafe') {
+      const at = segs.slice(1).filter((_, j) => j % best.m === best.ph), when = at.slice(0, 6).map(g => ((g.a - segs[0].a) * dt).toFixed(2) + ' s').join(', ') + (at.length > 6 ? ', …' : '');
+      const keyDuring = best.tk === key ? '' : best.tk === 0 ? `, letting go of ${keyName} during it` : `, on ${other} during it`;
+      how = `${hold}${rTxt ? ` turning ${rTxt}` : ''}. At ${best.m === 1 ? 'each face change' : `every ${best.m === 2 ? '2nd' : '3rd'} face change`} (${when}) flick +${best.sg > 0 ? 'left' : 'right'} ${best.th}° over ${best.L} ticks${keyDuring}`;
+    } else if (best.taps === 'opp') how = `${hold}${rTxt ? ` turning ${rTxt}` : ''}. At each face change (${seamWhen}) tap ${other} for 5 ticks, then straight back to ${keyName}`;
+    else if (best.taps === 'release') how = `${hold}${rTxt ? ` turning ${rTxt}` : ''}. At each face change (${seamWhen}) let go of ${keyName} for 3 ticks`;
+    else how = rTxt ? `${hold} with +${r > 0 ? 'left' : 'right'} at cl_yawspeed ${yawspd(Math.abs(r))} the whole ride` : `${hold} the whole ride, view still`;
+    tips.push(`${how} → leaves with ${f0(best.u)} energy instead of your ${f0(mine.u)} (+${f0(gain)})`);
+    tips.push(`What you did: ${inputPattern(F, T, A0, B0)}`);
+    if (isCurve && tech && !/rampstrafe/.test(tech)) tech = 'level yaw through the curve';
     target = rTxt ? { yaw: Math.abs(r), dir: Math.sign(r) } : { ramp: segs[1] };
     // the seams (slits) on this ramp, to draw on it: where you crossed each face change, along the seam line.
     // The hull touches a plane with its lowest corner, so the surface point is the origin minus 16·(|nx|+|ny|) along n.
@@ -1839,7 +1822,7 @@ function* coachSteps(A) {
     const fx = seams[0];
     push({ kind: 'rampTech', i: first.a - 10, i2: Math.max(last.b, fx.r1.a + 8), focus: fx.r1.a, dv, target, ride: [A0, B0],
       title: `Bumpy ramp (${seams.length} face change${seams.length === 1 ? '' : 's'}): ${tech}`,
-      body: `This ramp changes face ${seams.length} time${seams.length === 1 ? '' : 's'} (bends of ${bends}) in ${dur.toFixed(2)} s and the seams cost ${f0(dvSum)} u/s together. Re-riding these faces with the game’s movement physics, the inputs below leave the ramp with ${f0(dv)} u/s more ${capped ? 'usable ' : ''}energy than yours (speed plus height), on the same exit line.${capped ? ` Only energy up to the ${f0(R.capCeil)} u/s maxvel ceiling is counted: beyond that the cap deletes it as soon as it turns into speed.` : ''}`,
+      body: `${seams.length} face change${seams.length === 1 ? '' : 's'} cost you ${f0(dvSum)} u/s. Re-ridden with the game’s physics, this line keeps ${f0(dv)} more ${capped ? 'usable ' : ''}energy, same exit.${capped ? ` (energy above the ${f0(R.capCeil)} u/s maxvel ceiling isn’t counted)` : ''}`,
       tips });
   }
 
@@ -3053,6 +3036,35 @@ function reportCell(r) {
 // Fetch a top time's replay from ksf.surf (through our API, which caches it), analyse it here, then have the API store it.
 // The API downloads the bytes from ksf.surf itself, so the stored replay is the genuine one.
 const GETTING = new Set();
+// Fetch a ksf.surf replay through the API, analyse it here, and have the API store it (packed: the API checks the
+// packed copy against the genuine file). who: {name, steamID} from ksf.surf when known, kept with the log so players
+// who aren't in our player list still get their name. Returns 'stored' or 'exists'; throws on failure.
+async function importKsfRun(file, meta, who) {
+  const res = await fetch(`${API}/api/ksf/${encodeURIComponent(file)}`);
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+  const buf = await res.arrayBuffer(), run = loadRun(buf, file, meta);
+  if (!run.map) throw new Error('Unknown map for this replay');
+  const e = logEntry(run), tok = adminToken() || ME.tok;
+  if (who && who.name) learnPlayer(file, who.name, who.steamID);
+  const summary = Object.assign({}, e.s, who && who.name ? { pn: String(who.name).slice(0, 64), ps: String(who.steamID || '').slice(0, 32) } : {});
+  const fd = new FormData();
+  fd.append('meta', JSON.stringify({ map: e.map, time: e.time, ticks: e.s.ticks, summary }));
+  const packed = await KSFZ.packDeflate(new Uint8Array(buf)).catch(() => null);
+  if (packed) fd.append('rec', new Blob([packed]), file);
+  const up = await fetch(`${API}/api/import/${encodeURIComponent(file)}`, { method: 'POST', headers: { Authorization: 'Bearer ' + tok }, body: fd });
+  const j = await up.json().catch(() => ({}));
+  if (!up.ok) throw new Error(j.error || 'HTTP ' + up.status);
+  HOSTED.set(file, Object.assign({}, e, { s: summary, hosted: 1, local: 0, unv: false }));
+  if (!S.runs.some(x => x.name === file)) S.runs.push(run);
+  return j.status;
+}
+// a player ksf.surf named who isn't in the bundled player list (new players)
+function learnPlayer(file, name, steam) {
+  const fp = fileParts(file); if (!fp || !name) return;
+  const p = PLAYER_BY_ID.get(fp.playerId);
+  if (!p) { const q = { id: fp.playerId, steam: steam || '', name }; PLAYER_BY_ID.set(fp.playerId, q); if (steam && !PLAYER_BY_STEAM.has(steam)) PLAYER_BY_STEAM.set(steam, q); }
+  else if (!p.name) p.name = name;
+}
 async function requestLog(file) {
   if (GETTING.has(file)) return;
   if (!ME && !adminToken()) { flash('Sign in through Steam (top right) to add ksf.surf replays to KSFlogs', true); return; }
@@ -3060,21 +3072,69 @@ async function requestLog(file) {
   const label = t => document.querySelectorAll(`[data-getrec="${CSS.escape(file)}"]`).forEach(el => el.textContent = t);
   GETTING.add(file); label('Fetching…'); flash('Fetching the replay from ksf.surf…');
   try {
-    const res = await fetch(`${API}/api/ksf/${encodeURIComponent(file)}`);
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
-    const buf = await res.arrayBuffer(), run = loadRun(buf, file, { map: r0.map, player: r0.player });
-    if (!run.map) throw new Error('Unknown map for this replay');
-    const e = logEntry(run), tok = adminToken() || ME.tok;
-    const up = await fetch(`${API}/api/import/${encodeURIComponent(file)}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ map: e.map, time: e.time, ticks: e.s.ticks, summary: e.s }) });
-    const j = await up.json().catch(() => ({}));
-    if (!up.ok) throw new Error(j.error || 'HTTP ' + up.status);
-    HOSTED.set(file, Object.assign({}, e, { hosted: 1, local: 0, unv: false }));
-    if (!S.runs.some(x => x.name === file)) S.runs.push(run);
-    dataChanged(); flash(`Added ${r0.player || 'the run'} on ${e.map} to KSFlogs`);
+    await importKsfRun(file, { map: r0.map, player: r0.player });
+    dataChanged(); flash(`Added ${r0.player || 'the run'} on ${r0.map || 'this map'} to KSFlogs`);
     renderAll();
   } catch (err) { flash('Couldn’t get that replay: ' + err.message, true); label('▶ Get replay'); }
   finally { GETTING.delete(file); }
 }
+// ---------- updates from ksf.surf: a map's public page lists its top 10 with replay files. Checking a map adds the
+// replays KSFlogs doesn't have yet and brings the map's WR time up to date (one request per map; the API caches it
+// for an hour). Anyone signed in can check a map; moderators can check every map.
+const KSFCHK = new Map();   // map → {state, added, at, msg}
+const KSFWR = (() => { try { return JSON.parse(localStorage.getItem('ksflogs.wr') || '{}'); } catch (e) { return {}; } })();
+function applyKsfWr(name, wr) {
+  const map = MAPS.get(name); if (!map || !(wr > 0)) return false;
+  if (map.wr > 0 && Math.abs(map.wr - wr) < 0.0005) return false;
+  map.wr = wr; KSFWR[name] = wr; try { localStorage.setItem('ksflogs.wr', JSON.stringify(KSFWR)); } catch (e) { }
+  return true;
+}
+for (const [n, w] of Object.entries(KSFWR)) { const m = MAPS.get(n); if (m && w > 0 && !(m.wr > 0 && m.wr <= w)) m.wr = w; }   // newer than the bundled list
+async function checkKsfMap(name, quiet) {
+  const st = { state: 'checking', added: 0 }; KSFCHK.set(name, st); if (!quiet) renderAll();
+  try {
+    const r = await fetch(`${API}/api/ksfmap/${encodeURIComponent(name)}`), j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+    const wrChanged = applyKsfWr(name, j.wr);
+    const todo = (j.records || []).filter(x => x.file && !HOSTED.has(x.file));
+    const canStore = !!(ME || adminToken());
+    for (const x of canStore ? todo : []) {
+      if (GETTING.has(x.file)) continue;
+      GETTING.add(x.file);
+      try { if (await importKsfRun(x.file, { map: name }, x) === 'stored') st.added++; }
+      catch (e) { st.msg = e.message; if (/Daily limit|storage|full/i.test(e.message)) break; }
+      finally { GETTING.delete(x.file); }
+    }
+    Object.assign(st, { state: 'done', at: Date.now(), missing: canStore ? 0 : todo.length, wrChanged });
+    if (st.added || wrChanged) dataChanged();
+    if (!quiet) flash(st.added ? `Added ${st.added} new run${st.added === 1 ? '' : 's'} on ${name} from ksf.surf` : !canStore && todo.length ? `${todo.length} new run${todo.length === 1 ? '' : 's'} on ksf.surf: sign in through Steam to add ${todo.length === 1 ? 'it' : 'them'}` : st.msg ? 'Couldn’t add a run: ' + st.msg : `${name} is up to date with ksf.surf`, !!st.msg && !st.added);
+  } catch (e) { Object.assign(st, { state: 'error', msg: e.message }); if (!quiet) flash('Couldn’t check ksf.surf: ' + e.message, true); }
+  if (!quiet) renderAll();
+  return st;
+}
+const ksfCheckBtn = name => { const st = KSFCHK.get(name); return st && st.state === 'checking' ? '<span style="color:#888">checking ksf.surf…</span>' : `<span class="getrec" data-ksfcheck="${esc(name)}"${tipAttr('Look on ksf.surf for runs and replays newer than KSFlogs has, and add them')}>⟳ ${st && st.state === 'done' ? (st.added ? `added ${st.added} · check again` : 'up to date · check again') : 'check ksf.surf for new runs'}</span>`; };
+let KSFALL = null;   // the check-every-map job: {i, n, added, stop}
+async function checkAllKsf() {
+  if (KSFALL) { KSFALL.stop = true; return; }
+  const names = [...MAPS.keys()], job = KSFALL = { i: 0, n: names.length, added: 0, wr: 0, err: 0, stop: false };
+  renderAll();
+  for (const name of names) {
+    if (job.stop) break;
+    const st = await checkKsfMap(name, true); job.i++;
+    job.added += st.added || 0; if (st.wrChanged) job.wr++; if (st.state === 'error') job.err++;
+    if (/Daily limit|storage/i.test(st.msg || '')) { flash('Stopped: ' + st.msg, true); break; }
+    const el = $('#ksfAll'); if (el) el.textContent = `■ stop (${job.i}/${job.n} maps · ${job.added} added)`;
+    if (job.i % 25 === 0) dataChanged();
+    await new Promise(r => setTimeout(r, 700));   // gentle on ksf.surf
+  }
+  KSFALL = null; dataChanged();
+  flash(`ksf.surf check: ${job.i} maps, ${job.added} new run${job.added === 1 ? '' : 's'} added, ${job.wr} WR time${job.wr === 1 ? '' : 's'} updated${job.err ? `, ${job.err} maps couldn’t be read` : ''}`, job.err > job.i / 2);
+  renderAll();
+}
+document.addEventListener('click', e => {
+  const g = e.target.closest('[data-ksfcheck]'); if (g) { e.preventDefault(); e.stopPropagation(); checkKsfMap(g.dataset.ksfcheck); return; }
+  const a = e.target.closest('#ksfAll'); if (a) { e.preventDefault(); checkAllKsf(); }
+}, true);
 // ---------- maps: download from ksf.surf once, keep the compact 3D model on KSFlogs for everyone
 // one download of a stored map model per page, shared by every viewer of that map (a failed one can be retried later)
 const MAPGET = new Map();
@@ -3126,7 +3186,7 @@ const rankCell = r => { if (logFlag(r)) return '<span style="color:#666">—</sp
 function bestPerPlayer(runs) { const m = new Map(); for (const r of runs) { const c = m.get(r.pid); if (!c || r.time < c.time) m.set(r.pid, r); } return [...m.values()].sort((x, y) => x.time - y.time); }
 function zoneNames(map, n) { return Array.from({ length: n }, (_, k) => map && !map.linear ? 'Stage ' + (k + 1) : (k === 0 ? 'Start' : 'CP' + k) + ' → ' + (k === n - 1 ? 'End' : 'CP' + (k + 1))); }
 function mapHeader(map, title) {
-  return `<div class="chead">${mapThumb(map, 56, 256)}<div><h1 class="big">${title || esc(map.name)}</h1><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a>${mapBadge(map)}</div></div></div>`;
+  return `<div class="chead">${mapThumb(map, 56, 256)}<div><h1 class="big">${title || esc(map.name)}</h1><div class="sub">Tier ${map.tier} · ${map.linear ? 'Linear · ' + Math.max(0, map.cps - 1) + ' checkpoints' : 'Staged · ' + map.cps + ' stages'} · WR ${tfmt(map.wr)} · maxvel ${map.maxvel}/axis · <a href="https://ksf.surf/maps/${enc(map.name)}/records?zone=0" target="_blank" rel="noopener">records on ksf.surf ↗</a>${API ? ' · ' + ksfCheckBtn(map.name) : ''}${mapBadge(map)}</div></div></div>`;
 }
 const MB_SORT = [['time', 'Time'], ['skill', 'Skill'], ['sync', 'Sync'], ['acc', 'Strafe Angle %'], ['airEff', 'Gain'], ['impMed', 'Boarding Angle']];
 function flaggedRows(map) {
@@ -3301,7 +3361,7 @@ PAGES.maps = () => {
   const list = [...MAPS.values()].filter(m => (!f.tier || m.tier === f.tier) && (f.type === 'all' || (f.type === 'linear') === m.linear) && (!f.logged || I.byMap.has(m.name)))
     .map(m => { const runs = I.byMap.get(m.name) || [], top = runs.length ? runs.reduce((p, r) => r.time < p.time ? r : p) : null; return { m, logs: runs.length, top }; })
     .sort((x, y) => y.logs - x.logs || y.m.completions - x.m.completions);
-  return `<div class="chead"><div><h1 class="big">Maps${f.tier ? ` · <span style="color:${tierCol(f.tier)}">Tier ${f.tier}</span>` : ''}</h1><div class="sub">Every map in the KSF map list · click a column to sort</div></div></div>` +
+  return `<div class="chead"><div><h1 class="big">Maps${f.tier ? ` · <span style="color:${tierCol(f.tier)}">Tier ${f.tier}</span>` : ''}</h1><div class="sub">Every map in the KSF map list · click a column to sort${API && isMod() ? ` · <span class="getrec" id="ksfAll"${tipAttr('Check every map’s ksf.surf page for new top-10 runs and WR times, and add the new replays (about 12 minutes; one request per map)')}>${KSFALL ? `■ stop (${KSFALL.i}/${KSFALL.n} maps · ${KSFALL.added} added)` : '⟳ check all maps on ksf.surf'}</span>` : ''}</div></div></div>` +
     panel('Maps', '', `<div class="frow" style="padding-top:0">${pills('mf', 'tier', [[0, 'All tiers']].concat([1, 2, 3, 4, 5, 6, 7, 8].map(t => [t, 'T' + t])))}${pills('mf', 'type', [['all', 'All'], ['linear', 'Linear'], ['staged', 'Staged']])}${pills('mf', 'logged', [[true, 'With logs'], [false, 'All maps']])}</div>
       ${list.length ? '<div class="scroll"><table id="t-maps"></table></div>' : '<div style="color:#888">No maps match these filters.</div>'}`) +
     mount('m-maps', () => list.length && sortable($('#t-maps'), list, [

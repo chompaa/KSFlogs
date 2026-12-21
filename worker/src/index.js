@@ -21,8 +21,12 @@
 //                           #signin/<token>. The token is signed here and holds only the public Steam ID, name and avatar.
 //   GET  /api/me            Authorization: Bearer <token> → the signed-in player
 //   GET  /api/ksf/<file>    the replay from ksf.surf's API (relay, cached for a day so ksf.surf sees one request per file)
-//   POST /api/import/<file> JSON {map,time,ticks,summary}; admin or Steam session. Stores a ksf.surf replay as a log: the
-//                           bytes are fetched from ksf.surf here (so they're genuine), the summary comes from the site's engine
+//   POST /api/import/<file> JSON {map,time,ticks,summary}, or multipart meta=<that JSON> + rec=<the replay KSFZ-packed>;
+//                           admin or Steam session. Stores a ksf.surf replay as a log: the bytes are fetched from ksf.surf
+//                           here (so they're genuine), the summary comes from the site's engine. A packed copy is checked
+//                           against the genuine file (head, sizes and a random sample of frame cells) and stored instead
+//   GET  /api/ksfmap/<map>  the map's top 10 from its public ksf.surf page {map, wr, records:[{rank,playerID,name,
+//                           steamID,time,date,file}]} (cached an hour, so ksf.surf sees at most one request per map per hour)
 //   GET  /api/maps          {maps: {<map>: [bytes, modelVersion]}} of the 3D map models stored here
 //   GET  /api/mapzip/<map>  ksf.surf's map zip, streamed through (15–150 MB; rate limited harder than other GETs)
 //   GET  /api/map/<map>     the stored 3D model (gzip), with ETag / If-None-Match
@@ -429,14 +433,74 @@ async function importKsf(req, env, file) {
   const admin = isAdmin(req, env);
   const user = admin ? null : await userFrom(req, env);
   if (!admin && !user) return json(req, env, { error: 'Sign in through Steam to add replays to KSFlogs' }, 401);
-  const cols = parseMeta(await readJson(req), true);
+  let meta, packed = null;
+  if (/multipart\/form-data/i.test(req.headers.get('Content-Type') || '')) {
+    const max = +env.MAX_REC_BYTES || 16e6;
+    let form; try { form = await new Response(await readBody(req, max + 200_000), { headers: { 'Content-Type': req.headers.get('Content-Type') } }).formData(); } catch (e) { return json(req, env, { error: 'Expected multipart form data' }, 400); }
+    const mt = form.get('meta'); try { meta = JSON.parse(typeof mt === 'string' ? mt : ''); } catch (e) { return json(req, env, { error: 'Bad meta JSON' }, 400); }
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return json(req, env, { error: 'Bad meta JSON' }, 400);
+    const rec = form.get('rec'); if (rec && typeof rec !== 'string') packed = new Uint8Array(await rec.arrayBuffer());
+  } else meta = await readJson(req);
+  const cols = parseMeta(meta, true);
   if (await env.DB.prepare('SELECT 1 AS x FROM logs WHERE file = ?').bind(file).first()) return json(req, env, { status: 'exists' });
+  if (await env.RECS.head('recs/' + file)) return json(req, env, { status: 'exists' });   // in the bulk import
   await checkCap(env, 0);
   if (user && await overDaily(env, 'up:', user.sid, UPLOADS_PER_DAY)) return json(req, env, { error: `Daily limit reached (${UPLOADS_PER_DAY} logs per account per day). Try again tomorrow.` }, 429);
   const got = await ksfBytes(env, file); if (got.error) return json(req, env, { error: got.error }, got.status);
-  await checkCap(env, got.u8.length);
-  if (!await storeLog(env, file, m, cols, got.chk.version, got.u8, true)) return json(req, env, { status: 'exists' });
-  return json(req, env, { status: 'stored', verified: true }, 201);
+  let store = got.u8;
+  if (packed) {
+    const ok = await packedMatches(packed, got.u8);
+    if (ok !== true) return json(req, env, { error: 'The packed replay doesn’t match ksf.surf’s file (' + ok + ')' }, 422);
+    store = packed;
+  }
+  await checkCap(env, store.length);
+  if (!await storeLog(env, file, m, cols, got.chk.version, store, true)) return json(req, env, { status: 'exists' });
+  return json(req, env, { status: 'stored', verified: true, packed: store !== got.u8 }, 201);
+}
+// Is `packed` (KSFZ, deflate) the genuine `raw` file? Packing is too slow for the free CPU budget here, so the site packs
+// and this checks it: same length and untouched head, then the transform recomputed from the genuine bytes for a random
+// sample of frame cells (picked after the upload arrived, so a forged copy can't know which cells are checked).
+async function packedMatches(packed, raw) {
+  if (packed.length < 16 || (packed[0] | packed[1] << 8 | packed[2] << 16 | packed[3] << 24) >>> 0 !== 0x5A46534B || packed[4] !== 1 || packed[5] !== 2) return 'not KSFZ deflate';
+  const pv = new DataView(packed.buffer, packed.byteOffset, packed.byteLength), orig = pv.getUint32(8, true), head = pv.getUint32(12, true);
+  if (orig !== raw.length) return 'size';
+  let t8; try { t8 = new Uint8Array(await new Response(new Blob([packed.subarray(16)]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()); } catch (e) { return 'corrupt'; }
+  if (t8.length !== raw.length) return 'size';
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength), ver = dv.getInt32(0, true), ticks = dv.getInt32(8, true), cells = ver >= 3 ? dv.getInt32(16, true) : 10;
+  if (head !== raw.length - ticks * cells * 4 || head < 16) return 'layout';
+  for (let i = 0; i < head; i++) if (t8[i] !== raw[i]) return 'head';
+  const F32 = new Float32Array(1), U32 = new Uint32Array(F32.buffer), INT = new Set([0, 10, 11, 12, 15, 16]), DT = 0.015;
+  const u = (t, c) => dv.getUint32(head + (t * cells + c) * 4, true), f = (t, c) => dv.getFloat32(head + (t * cells + c) * 4, true);
+  const rnd = new Uint32Array(4096); crypto.getRandomValues(rnd);
+  for (let k = 0; k < rnd.length; k += 2) {
+    const t = k < 64 ? Math.min(ticks - 1, k >> 1) : rnd[k] % ticks, c = rnd[k + 1] % cells;   // the first ticks always, then random ones
+    let x;
+    if (t === 0) x = u(t, c);
+    else if (INT.has(c)) x = (u(t, c) - u(t - 1, c)) >>> 0;
+    else if (c >= 1 && c <= 3) { F32[0] = f(t - 1, c) + f(t - 1, c + 6) * DT; x = (u(t, c) ^ U32[0]) >>> 0; }
+    else x = (u(t, c) ^ u(t - 1, c)) >>> 0;
+    const o = head + c * 4 * ticks + t;
+    if (t8[o] !== (x & 255) || t8[o + ticks] !== ((x >>> 8) & 255) || t8[o + 2 * ticks] !== ((x >>> 16) & 255) || t8[o + 3 * ticks] !== (x >>> 24)) return 'frames';
+  }
+  return true;
+}
+// ---------------------------------------------------------------- a map's top 10 from its public ksf.surf page
+// (the page is server-rendered with the records, including replay file names; ksf.surf's JSON API wants a browser
+// proof, which we never try to get around: if the page itself is refused, we say so)
+async function ksfMap(req, env, map) {
+  if (!/^[A-Za-z0-9_.\-]{1,64}$/.test(map)) return json(req, env, { error: 'Bad map name' }, 400);
+  let r;
+  try { r = await fetch(`https://ksf.surf/maps/${encodeURIComponent(map)}`, { headers: { 'User-Agent': KSF_UA }, cf: { cacheTtl: 3600, cacheEverything: true }, signal: AbortSignal.timeout(20_000) }); }
+  catch (e) { return json(req, env, { error: 'ksf.surf could not be reached' }, 502); }
+  if (!r.ok) return json(req, env, { error: r.status === 404 ? 'ksf.surf has no page for this map' : `ksf.surf answered HTTP ${r.status}` }, r.status === 404 ? 404 : 502);
+  const html = new TextDecoder().decode(await readLimited(r.body, 3_000_000, r.headers.get('Content-Length')).catch(() => new Uint8Array(0)));
+  const txt = html.replace(/\\"/g, '"'), at = txt.indexOf('"records":[');
+  if (at < 0) return json(req, env, { error: 'ksf.surf’s page had no records (it may be asking for a browser check)' }, 502);
+  let depth = 0, end = -1;
+  for (let i = at + 10; i < txt.length && i < at + 200_000; i++) { const ch = txt[i]; if (ch === '[') depth++; else if (ch === ']' && --depth === 0) { end = i + 1; break; } }
+  let recs; try { recs = JSON.parse(txt.slice(at + 10, end)); } catch (e) { return json(req, env, { error: 'Couldn’t read ksf.surf’s records' }, 502); }
+  const records = (Array.isArray(recs) ? recs : []).slice(0, 50).map(x => ({ rank: +x.rank || null, playerID: +x.playerID || null, name: String(x.name || '').slice(0, 64), steamID: String(x.steamID || '').slice(0, 32), time: +x.time || null, date: +x.date || null, file: NAME.test(x.file || '') ? x.file : null }));
+  return json(req, env, { map, wr: records[0] ? records[0].time : null, records, at: Date.now() }, 200, { 'Cache-Control': 'public, max-age=900' });
 }
 
 // ---------------------------------------------------------------- maps: ksf.surf's map zips, and the compact 3D model we keep
@@ -561,6 +625,7 @@ async function route(req, env, url) {
   if (p === '/api/me') return await me(req, env);
   if ((m = /^\/api\/ksf\/([^/]+)$/.exec(p)) && GET) return await ksfRelay(req, env, seg(m[1]));
   if ((m = /^\/api\/import\/([^/]+)$/.exec(p)) && POST) return await importKsf(req, env, seg(m[1]));
+  if ((m = /^\/api\/ksfmap\/([^/]+)$/.exec(p)) && GET) return await ksfMap(req, env, seg(m[1]));
   if (p === '/api/maps' && GET) return await mapsList(req, env);
   if (p === '/api/flags' && GET) return await flagsList(req, env);
   if ((m = /^\/api\/flags\/([^/]+)$/.exec(p)) && req.method === 'PUT') return await flagSet(req, env, seg(m[1]));
