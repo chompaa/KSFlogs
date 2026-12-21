@@ -251,7 +251,7 @@ await t('rec download', async () => {
 });
 
 await t('list: snapshot built once, new logs appended without a table scan, re-analysis rebuilds', async () => {
-  const fullScan = () => env.DB.log.filter(s => /FROM logs ORDER BY rowid/.test(s)).length;
+  const fullScan = () => env.DB.log.filter(s => /FROM logs WHERE rowid > COALESCE/.test(s)).length;
   const append = () => env.DB.log.filter(s => /FROM logs WHERE rowid > \?/.test(s)).length;
   let r = await call('GET', '/api/logs?after=0&limit=5000'); assert.equal(r.status, 200);
   assert.deepEqual(r.data.logs.map(l => l.file).sort(), [F1, F2, F3].sort()); assert.equal(r.data.next, null);
@@ -358,6 +358,37 @@ await t('manual flags: only moderators can set them, anyone can read them', asyn
   r = await call('GET', '/api/flags'); assert.equal(r.data.flags[F], undefined);
   r = await call('PUT', '/api/flags/not_a_rec', { body: JSON.stringify({ level: 'red' }), headers: admin }); assert.equal(r.status, 400);
   delete env.MODERATORS;
+});
+
+await t('bulk base: /api/base, snapshot lists only later rows, packed uploads, no re-upload of imported files', async () => {
+  const Z = (await import('../site/ksfz.js')).default || globalThis.KSFZ;
+  const zlib = await import('node:zlib');
+  // the base (written by the import): served as stored, with ETag / 304
+  const baseBody = zlib.gzipSync(JSON.stringify({ logs: [{ file: 'replay_css_500_0_1_1700000500.rec', map: 'surf_x', time: 10, v: 1, s: summary }] }));
+  await env.RECS.put('index/base-v1.json.gz', baseBody, { customMetadata: { n: '1' } });
+  let r = await call('GET', '/api/base'); assert.equal(r.status, 200);
+  const etag = r.headers.get('ETag'); assert.ok(etag);
+  r = await call('GET', '/api/base', { headers: { 'If-None-Match': etag } }); assert.equal(r.status, 304);
+  // basemax: rows up to it are in the base, so the snapshot stops listing them (after a rebuild)
+  const maxId = env.DB.db.prepare('SELECT MAX(rowid) AS m FROM logs').get().m;
+  env.DB.db.prepare("INSERT OR REPLACE INTO kv (k, v) VALUES ('basemax', ?)").run(maxId);
+  env.DB.db.prepare("UPDATE kv SET v = v + 1 WHERE k = 'ver'").run();
+  advance(6 * 60_000);
+  r = await call('GET', '/api/logs'); assert.equal(r.data.logs.length, 0, 'everything so far is in the base');
+  // a packed (deflate) upload is accepted, stored packed, and listed after the base
+  const F5 = 'replay_css_100_0_206_1700000007.rec', raw = v2rec(50), packed = await Z.packDeflate(raw);
+  assert.ok(Z.isPacked(packed));
+  r = await call('POST', '/api/logs/' + F5, { body: formFor(packed, F5, metaOK), headers: admin }); assert.equal(r.status, 201);
+  assert.ok(Z.isPacked(env.RECS.m.get('recs/' + F5).data));
+  advance(6 * 60_000);
+  r = await call('GET', '/api/logs'); assert.deepEqual(r.data.logs.map(l => l.file), [F5]);
+  // a corrupt packed upload is refused
+  const bad = packed.slice(); bad[20] ^= 0xff;
+  r = await call('POST', '/api/logs/replay_css_100_0_207_1700000008.rec', { body: formFor(bad, 'replay_css_100_0_207_1700000008.rec', metaOK), headers: admin }); assert.equal(r.status, 422);
+  // a file that only exists in R2 (the bulk import) is not stored again
+  const F6 = 'replay_css_500_0_1_1700000500.rec'; await env.RECS.put('recs/' + F6, packed);
+  r = await call('POST', '/api/logs/' + F6, { body: formFor(raw, F6, metaOK), headers: admin }); assert.equal(r.data.status, 'exists');
+  env.DB.db.prepare("DELETE FROM kv WHERE k = 'basemax'").run();
 });
 
 console.error = origError;

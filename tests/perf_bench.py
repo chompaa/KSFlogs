@@ -10,7 +10,7 @@ import clickall as C
 import gen_fakelogs
 C.SITE = os.environ.get('SITE_DIR', C.SITE)  # e.g. a git archive of another commit, for before/after numbers
 
-DATA = gen_fakelogs.gen()
+DATA = gen_fakelogs.gen(int(os.environ.get('FAKE_N', '9500')))
 LOGS = DATA['logs']
 PAGE = 5000  # the API pages /api/logs like this
 CDN_DELAY = float(os.environ.get('CDN_DELAY_MS', '150')) / 1000  # simulated CDN latency for three.js / jszip

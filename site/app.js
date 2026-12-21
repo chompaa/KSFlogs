@@ -157,11 +157,23 @@ async function loadHosted() {
   loadMaps3D();
   await loadFlags();
   let after = 0;
+  const hostedRow = e => ({ file: e.file, map: e.map, time: e.time, rank: null, player: nameOf(e.file) || fileStem(e.file), s: e.s, hosted: 1, unv: !e.v });
+  // the bulk base (every run from KSF's replay dump, gzipped) first; /api/logs then adds the logs stored since
+  try {
+    const r = await fetch(`${API}/api/base`);
+    if (r.ok) {
+      const u8 = new Uint8Array(await r.arrayBuffer());
+      if (u8[0] === 0x1f && u8[1] === 0x8b) {
+        const j = JSON.parse(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+        for (const e of j.logs) if (e.s) HOSTED.set(e.file, hostedRow(e));
+      }
+    }
+  } catch (e) { console.warn('Could not load the log base', e); }
   try {
     for (;;) {
       const r = await fetch(`${API}/api/logs?after=${after}&limit=5000`); if (!r.ok) throw new Error('HTTP ' + r.status);
       const j = await r.json();
-      for (const e of j.logs) if (e.s) HOSTED.set(e.file, { file: e.file, map: e.map, time: e.time, rank: null, player: nameOf(e.file) || fileStem(e.file), s: e.s, hosted: 1, unv: !e.v });
+      for (const e of j.logs) if (e.s) HOSTED.set(e.file, hostedRow(e));
       if (!j.next) break; after = j.next;
     }
   } catch (e) { console.warn('Could not load hosted logs', e); flash('Could not reach the KSFlogs server, showing bundled logs only', true); }
@@ -233,7 +245,9 @@ async function uploadBytes(file, buf, entry) {
   if (!API) return { status: 'local' };
   if (!fileParts(file)) return { status: 'skipped', error: 'Filename isn’t a KSF replay name, kept in this browser only' };
   const fd = new FormData();
-  fd.append('rec', new Blob([buf], { type: 'application/octet-stream' }), file);
+  // packed losslessly in the browser first (~4x smaller), so storage goes further; the server checks it the same way
+  let body = buf; try { const p = window.KSFZ && await KSFZ.packDeflate(new Uint8Array(buf)); if (p) body = p; } catch (e) { /* send it as is */ }
+  fd.append('rec', new Blob([body], { type: 'application/octet-stream' }), file);
   fd.append('meta', JSON.stringify({ map: entry.map, time: entry.time, ticks: entry.s.ticks, summary: entry.s }));
   // the admin key stores logs as verified; anyone else needs to be signed in through Steam to store logs
   const h = {}, tok = adminToken() || (ME && ME.tok);
@@ -261,12 +275,15 @@ async function uploadRun(run) {
   try { const j = await uploadBytes(run.name, run.buf, logEntry(run)); dataChanged(); return j; }
   catch (e) { DB.put('recs', run.name, run.buf).then(() => LOCALREC.add(run.name)).catch(() => { }); const signIn = /^Sign in/.test(e.message); flash(signIn ? e.message : 'Upload failed: ' + e.message + ' (kept in this browser)', !signIn); throw e; }
 }
+// stored replays may be KSFZ-packed (lossless, ~4.5x smaller): unpack to the original .rec bytes
+async function unpackAB(ab) { const u8 = new Uint8Array(ab); return window.KSFZ && KSFZ.isPacked(u8) ? (await KSFZ.unpack(u8)).buffer : ab; }
+const recBytes = async r => unpackAB(await r.arrayBuffer());
 async function fetchRec(file) {
   const have = S.runs.find(x => x.name === file); if (have) return have.buf;
   if (LOCALREC.has(file)) { const b = await DB.get('recs', file); if (b) return b; }
-  if (API && HOSTED.has(file)) { const r = await fetch(`${API}/api/rec/${encodeURIComponent(file)}`); if (r.ok) return r.arrayBuffer(); }
-  if (LIB && LIB.some(e => e.file === file)) { const r = await fetch('replays/' + file); if (r.ok) return r.arrayBuffer(); }
-  if (API) { const r = await fetch(`${API}/api/rec/${encodeURIComponent(file)}`); if (r.ok) return r.arrayBuffer(); }
+  if (API && HOSTED.has(file)) { const r = await fetch(`${API}/api/rec/${encodeURIComponent(file)}`); if (r.ok) return recBytes(r); }
+  if (LIB && LIB.some(e => e.file === file)) { const r = await fetch('replays/' + file); if (r.ok) return recBytes(r); }
+  if (API) { const r = await fetch(`${API}/api/rec/${encodeURIComponent(file)}`); if (r.ok) return recBytes(r); }
   throw new Error('This replay isn’t stored on KSFlogs yet');
 }
 function remember(run) {
@@ -506,7 +523,7 @@ async function expandFiles(files) {
     if (/\.zip$/i.test(f.name) && window.JSZip) {
       try { const z = await JSZip.loadAsync(f); for (const e of Object.values(z.files)) if (!e.dir && /\.rec$/i.test(e.name)) out.push({ name: e.name.replace(/^.*\//, ''), read: () => e.async('arraybuffer') }); }
       catch (err) { if (/\.(bsp)/i.test(f.name)) continue; flash('Couldn’t open ' + f.name + ': ' + err.message, true); }
-    } else if (/\.rec$/i.test(f.name)) out.push({ name: f.name, read: () => f.arrayBuffer() });
+    } else if (/\.rec$/i.test(f.name)) out.push({ name: f.name, read: () => f.arrayBuffer().then(unpackAB) });
   }
   return out;
 }
@@ -1333,7 +1350,7 @@ V.compare = () => {
     panel('Speed overlay', '', mount('c-c2', el => new TimeChart(el, { a: RA.startI, b: RA.endI, height: 210, markers: zoneMarkers(), series: [{ name: A.meta.player, color: C.acc, get: i => RA.T.spd[i] }, { name: B.meta.player, color: '#eee', get: i => { const j = RB.startI + (i - RA.startI); return j <= RB.endI ? RB.T.spd[j] : NaN; }, width: 1.1 }] })) + legend([[esc(A.meta.player), C.acc], [esc(B.meta.player), '#eee']])) + mount('m-b', bindB);
 };
 function bindB() {
-  const i = $('#fileB'); if (i) i.onchange = async e => { const f = e.target.files[0]; if (!f) return; try { e.target.value = ''; if (f.name === S.A.name) { flash('That is the log you are viewing. Pick a different one to compare.', true); return; } const r = loadRun(await f.arrayBuffer(), f.name), k = S.runs.findIndex(x => x.name === r.name); if (k >= 0) S.runs[k] = r; else S.runs.push(r); remember(r); S.B = r; renderAll(); } catch (err) { flash(err.message, true); } e.target.value = ''; };
+  const i = $('#fileB'); if (i) i.onchange = async e => { const f = e.target.files[0]; if (!f) return; try { e.target.value = ''; if (f.name === S.A.name) { flash('That is the log you are viewing. Pick a different one to compare.', true); return; } const r = loadRun(await unpackAB(await f.arrayBuffer()), f.name), k = S.runs.findIndex(x => x.name === r.name); if (k >= 0) S.runs[k] = r; else S.runs.push(r); remember(r); S.B = r; renderAll(); } catch (err) { flash(err.message, true); } e.target.value = ''; };
   const pb = $('#pickB'); if (pb) pb.onclick = e => openMenu(e.currentTarget, S.runs.filter(r => r !== S.A).map(r => ({ label: `${esc(r.meta.player)} · ${esc(r.map ? r.map.name : '?')} · ${tfmt(r.sum.ticks * .015)}`, on: r === S.B, act: () => { S.B = r; renderAll(); } })));
 }
 
@@ -2401,7 +2418,7 @@ function bindGhostBar() {
     items.push({ label: '<span style="color:#3db0ff">Upload a .rec to add…</span>', act: () => $('#fileGhost').click() });
     openMenu(e.currentTarget, items);
   };
-  $('#fileGhost').onchange = async e => { for (const f of e.target.files) { try { addGhost(loadRun(await f.arrayBuffer(), f.name)); } catch (err) { flash(err.message, true); } } e.target.value = ''; };
+  $('#fileGhost').onchange = async e => { for (const f of e.target.files) { try { addGhost(loadRun(await unpackAB(await f.arrayBuffer()), f.name)); } catch (err) { flash(err.message, true); } } e.target.value = ''; };
   document.querySelectorAll('[data-rmghost]').forEach(b => b.onclick = () => { const g = ghostList()[+b.dataset.rmghost]; S.ghosts = S.ghosts.filter(x => x !== g); if (S.B === g) S.B = null; renderAll(); });
 }
 let RVT = null;

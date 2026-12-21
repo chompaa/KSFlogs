@@ -79,6 +79,16 @@
     // format v2 (older KSF replays): 16-byte header, same 524-byte events, 40-byte frames without flags/ticks/moves
     const v2 = h.version === 2 && h.eventCount >= 0 && h.frameCount >= 0 && 16 + h.eventCount * EVENT_SIZE + h.frameCount * 40 === len;
     if (v2) return parseV2(dv, u8, h, len, filename);
+    // Some old v2 recordings carry leftover frames after the ones the header counts (4,000 in KSF's dump, an old
+    // recorder bug). The run is entirely within the counted frames (every bookmark is), so read those and ignore the rest.
+    if (h.version === 2 && h.eventCount >= 0 && h.eventCount < 10000 && h.frameCount >= 2) {
+      const used = 16 + h.eventCount * EVENT_SIZE + h.frameCount * 40;
+      if (used < len && (len - used) % 40 === 0) {
+        let inside = true;
+        for (let k = 0; k < h.eventCount && inside; k++) { const t = dv.getInt32(16 + k * EVENT_SIZE, true); if (t < 0 || t > h.frameCount) inside = false; }
+        if (inside) { const r = parseV2(dv, u8, h, used, filename); r.trailingFrames = (len - used) / 40; return r; }
+      }
+    }
     let frameOff = HEADER_SIZE + h.eventCount * EVENT_SIZE;
     let nFrames = h.frameCount;
     let layoutOk = h.eventCount >= 0 && h.eventCount < 1000 && h.frameCount >= 0 && frameOff + nFrames * FRAME_SIZE === len;
